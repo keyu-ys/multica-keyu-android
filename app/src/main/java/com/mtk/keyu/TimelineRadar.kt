@@ -97,15 +97,17 @@ fun buildChatChapters(
     var i = 0
     while (i < msgs.size) {
         val m = msgs[i]
-        if (m.role == "user") {
+        if (m.role == "user" && !m.isWakeupRow) {
             var replies = 0
             var hasErr = m.failed
             var hasArt = m.atts.isNotEmpty()
             var j = i + 1
-            while (j < msgs.size && msgs[j].role != "user") {
-                replies++
-                if (msgs[j].failed) hasErr = true
-                if (msgs[j].atts.isNotEmpty()) hasArt = true
+            while (j < msgs.size && !(msgs[j].role == "user" && !msgs[j].isWakeupRow)) {
+                if (msgs[j].role != "user") {
+                    replies++
+                    if (msgs[j].failed) hasErr = true
+                    if (msgs[j].atts.isNotEmpty()) hasArt = true
+                }
                 j++
             }
             val tone = when {
@@ -139,8 +141,10 @@ fun buildChatChapters(
         }
     }
     if (rounds.size >= 6) return rounds
-    if (msgs.size < 10) return emptyList()
-    return msgs.mapIndexed { idx, m ->
+    val nonWakeupCount = msgs.count { !it.isWakeupRow }
+    if (nonWakeupCount < 10) return emptyList()
+    return msgs.mapIndexedNotNull { idx, m ->
+        if (m.isWakeupRow) return@mapIndexedNotNull null
         val isUser = m.role == "user"
         val hasArt = m.atts.isNotEmpty()
         RadarChapter(

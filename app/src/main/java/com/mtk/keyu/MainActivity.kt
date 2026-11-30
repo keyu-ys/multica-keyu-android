@@ -1617,7 +1617,7 @@ fun ChatHome(
                         pendingTask?.queuedTasks?.mapNotNull { it.messageId.takeIf { id -> id.isNotEmpty() } }?.toSet().orEmpty()
                     }
                     val visibleMsgs = remember(msgs, queuedMsgIds, pendingLocalMsg) {
-                        val base = if (queuedMsgIds.isEmpty()) msgs else msgs.filterNot { it.id in queuedMsgIds }
+                        val base = msgs.filterNot { it.isHiddenSystemMsg || (queuedMsgIds.isNotEmpty() && it.id in queuedMsgIds) }
                         val local = pendingLocalMsg
                         if (local != null) base + local else base
                     }
@@ -1693,8 +1693,8 @@ fun ChatHome(
                                     MessageRow(
                                         api = api,
                                         m = m,
-                                        onShare = if (m.role != "user") { { dismissKeyboard(); shareCollabReq = true to m } } else null,
-                                        onLongPress = if (m.role == "user") { { dismissKeyboard(); msgMenu = m } } else null
+                                        onShare = if (m.role != "user" && !m.isWakeupRow) { { dismissKeyboard(); shareCollabReq = true to m } } else null,
+                                        onLongPress = if (m.role == "user" && !m.isWakeupRow) { { dismissKeyboard(); msgMenu = m } } else null
                                     )
                                     chatShares.filter { it.msgId == m.id }.forEach { sh ->
                                         Spacer(Modifier.height(8.dp))
@@ -2742,6 +2742,24 @@ fun PickedImageThumb(uri: Uri, onRemove: () -> Unit) {
 @Composable
 fun MessageRow(api: Api, m: Msg, onShare: (() -> Unit)? = null, onLongPress: (() -> Unit)? = null) {
     val ctx = LocalContext.current
+    if (m.isWakeupRow) {
+        val t = remember(m.createdAt) { timeLabel(m.createdAt) }
+        Row(
+            Modifier.fillMaxWidth().padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            HorizontalDivider(Modifier.weight(1f), thickness = 0.6.dp, color = Brand.Border)
+            Text(
+                text = if (t.isNotEmpty()) "自动跟进 · $t" else "自动跟进",
+                fontSize = 11.5.sp,
+                color = Brand.Subtle,
+                maxLines = 1
+            )
+            HorizontalDivider(Modifier.weight(1f), thickness = 0.6.dp, color = Brand.Border)
+        }
+        return
+    }
     if (m.role == "user") {
         val bubbleView = LocalView.current
         val bubbleShape = RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp)

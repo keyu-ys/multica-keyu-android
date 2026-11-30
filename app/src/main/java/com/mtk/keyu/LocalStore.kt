@@ -16,7 +16,7 @@ import java.io.File
  */
 object LocalStore {
     private const val DB_NAME = "multica_cache.db"
-    private const val DB_VERSION = 3
+    private const val DB_VERSION = 4
 
     @Volatile private var helper: CacheDbHelper? = null
 
@@ -317,6 +317,7 @@ object LocalStore {
                         if (m.elapsedMs != null) put("elapsed_ms", m.elapsedMs) else putNull("elapsed_ms")
                         put("atts_json", encodeAtts(m.atts))
                         if (m.taskId != null) put("task_id", m.taskId) else putNull("task_id")
+                        put("message_kind", m.messageKind.ifEmpty { "message" })
                     }
                     d.insertWithOnConflict("chat_messages", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
                 }
@@ -340,9 +341,9 @@ object LocalStore {
         return runCatching {
             val out = mutableListOf<Msg>()
             d.rawQuery(
-                """SELECT id, role, content, created_at, failed, elapsed_ms, atts_json, task_id
+                """SELECT id, role, content, created_at, failed, elapsed_ms, atts_json, task_id, message_kind
                    FROM (
-                     SELECT id, role, content, created_at, failed, elapsed_ms, atts_json, task_id
+                     SELECT id, role, content, created_at, failed, elapsed_ms, atts_json, task_id, message_kind
                      FROM chat_messages
                      WHERE scope = ? AND session_id = ?
                      ORDER BY created_at DESC, id DESC
@@ -360,7 +361,8 @@ object LocalStore {
                             failed = c.getInt(4) != 0,
                             elapsedMs = if (c.isNull(5)) null else c.getLong(5),
                             atts = decodeAtts(c.getString(6)),
-                            taskId = if (c.isNull(7)) null else c.getString(7)
+                            taskId = if (c.isNull(7)) null else c.getString(7),
+                            messageKind = if (c.isNull(8)) "message" else c.getString(8).ifEmpty { "message" }
                         )
                     )
                 }
@@ -758,6 +760,7 @@ object LocalStore {
                     elapsed_ms INTEGER,
                     atts_json TEXT NOT NULL,
                     task_id TEXT,
+                    message_kind TEXT NOT NULL DEFAULT 'message',
                     PRIMARY KEY (scope, session_id, id)
                 )"""
             )
@@ -853,6 +856,9 @@ object LocalStore {
                     "ALTER TABLE agents ADD COLUMN instructions TEXT NOT NULL DEFAULT ''",
                     "ALTER TABLE agents ADD COLUMN skills_json TEXT NOT NULL DEFAULT '[]'",
                 ).forEach { sql -> runCatching { db.execSQL(sql) } }
+            }
+            if (oldVersion < 4) {
+                runCatching { db.execSQL("ALTER TABLE chat_messages ADD COLUMN message_kind TEXT NOT NULL DEFAULT 'message'") }
             }
         }
     }

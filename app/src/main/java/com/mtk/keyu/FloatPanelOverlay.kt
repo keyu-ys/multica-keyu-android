@@ -61,7 +61,7 @@ import kotlinx.coroutines.withContext
 /**
  * 极客极简悬浮交互体系：
  * 1. showHub：紧致深色玻璃控制面板（真实智能体头像 + 续聊/新会话目标直显 + 一键停止 + 切换智能体/会话）
- * 2. showSendSheet：纯净白色底部确认 Sheet（发前一键切换续聊已有会话或新建会话 + 缩略图 + 极简开关）
+ * 2. showSendSheet：纯净白色底部确认 Sheet（发前一键切换智能体、续聊已有会话或新建会话 + 缩略图 + 极简开关）
  * 3. showCompletion：完成后悬浮提醒卡片
  * 4. showBanner：顶部灵动岛风格暗色状态条
  */
@@ -747,7 +747,8 @@ private fun SendConfirmSheet(
     val scope = rememberCoroutineScope()
 
     var visible by remember { mutableStateOf(false) }
-    val agentId = remember { prefs.getString("agent", "")!! }
+    var agentId by remember { mutableStateOf(prefs.getString("agent", "")!!) }
+    var agents by remember { mutableStateOf(AppState.invocableAgents()) }
     var targetSessionId by remember {
         mutableStateOf(
             prefs.getString("current_session", "")!!.ifEmpty {
@@ -755,13 +756,21 @@ private fun SendConfirmSheet(
             }
         )
     }
+    var pickingAgent by remember { mutableStateOf(false) }
     var pickingSession by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         visible = true
-        if (AppState.sessions.isEmpty() && api.loggedIn) {
-            io { api.sessions() }.onSuccess {
-                if (targetSessionId.isEmpty() && agentId.isNotEmpty()) {
+        if (api.loggedIn) {
+            io {
+                if (agents.isEmpty()) api.agents()
+                api.sessions()
+            }.onSuccess {
+                agents = AppState.invocableAgents()
+                if (agentId.isNotEmpty() && !AppState.canInvokeAgent(agentId)) {
+                    agentId = agents.firstOrNull()?.id.orEmpty()
+                    targetSessionId = if (agentId.isNotEmpty()) AppState.preferredSessionForAgent(prefs, agentId) else ""
+                } else if (targetSessionId.isEmpty() && agentId.isNotEmpty()) {
                     targetSessionId = AppState.preferredSessionForAgent(prefs, agentId)
                 }
             }
@@ -774,10 +783,18 @@ private fun SendConfirmSheet(
         with(density) { px.toDp() }.coerceAtMost(28.dp)
     }
 
-    val agent = AppState.agent(agentId)
-    val agentName = agent?.name ?: "智能体"
+    val agent = agents.firstOrNull { it.id == agentId } ?: AppState.agent(agentId)
+    val agentName = agent?.name ?: "选择智能体"
     val agentSessions = AppState.sessions.filter { it.agentId == agentId }
     val selectedSession = agentSessions.firstOrNull { it.id == targetSessionId }
+    val recentAgentOrder = AppState.sessions.map { it.agentId }.distinct()
+    val sortedAgents = remember(agents, agentId, recentAgentOrder.size) {
+        agents.sortedWith(
+            compareByDescending<Agent> { it.id == agentId }
+                .thenBy { val idx = recentAgentOrder.indexOf(it.id); if (idx >= 0) idx else Int.MAX_VALUE }
+                .thenBy { it.name.lowercase() }
+        )
+    }
     val items = Outbox.items
     var bubbleAlert by remember { mutableStateOf(prefs.getBoolean("bubble_alert", true)) }
     var sending by remember { mutableStateOf(false) }
@@ -813,19 +830,96 @@ private fun SendConfirmSheet(
                 Spacer(Modifier.height(14.dp))
 
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Avatar(agentName, agent?.avatarUrl, size = 34.dp)
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        agentName,
-                        fontSize = 16.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Brand.Ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
+                    Row(
+                        Modifier
+                            .weight(1f)
+                            .pressOutset(6.dp, 4.dp, RoundedCornerShape(12.dp)) {
+                                if (!sending) {
+                                    pickingAgent = !pickingAgent
+                                    if (pickingAgent) pickingSession = false
+                                }
+                            }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Avatar(agentName, agent?.avatarUrl, size = 34.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            agentName,
+                            fontSize = 16.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Brand.Ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Spacer(Modifier.width(2.dp))
+                        Icon(Icons.Default.KeyboardArrowDown, "切换智能体", tint = Brand.Muted, modifier = Modifier.size(19.dp))
+                    }
+                    Spacer(Modifier.width(4.dp))
                     IconButton(onClick = { if (!sending) onClose() }, modifier = Modifier.size(32.dp)) {
                         Icon(Icons.Default.Close, "关闭", tint = Brand.Muted, modifier = Modifier.size(19.dp))
+                    }
+                }
+
+                AnimatedVisibility(visible = pickingAgent) {
+                    LazyColumn(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp)
+                            .heightIn(max = 190.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Brand.SurfaceAlt)
+                            .border(0.6.dp, Brand.Border, RoundedCornerShape(12.dp))
+                            .padding(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        if (sortedAgents.isEmpty()) {
+                            item(key = "sheet_agent_empty") {
+                                Text(
+                                    "暂无可用智能体",
+                                    fontSize = 13.sp,
+                                    color = Brand.Muted,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
+                                )
+                            }
+                        } else {
+                            items(sortedAgents, key = { it.id }) { a ->
+                                val sel = a.id == agentId
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(if (sel) Brand.LavenderSoft else Color.Transparent)
+                                        .clickable {
+                                            if (a.id != agentId) {
+                                                agentId = a.id
+                                                targetSessionId = AppState.preferredSessionForAgent(prefs, a.id)
+                                                errorMsg = ""
+                                            }
+                                            pickingAgent = false
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Avatar(a.name, a.avatarUrl, size = 26.dp)
+                                    Spacer(Modifier.width(9.dp))
+                                    Text(
+                                        a.name,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (sel) Brand.Navy else Brand.Ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (sel) {
+                                        Spacer(Modifier.width(6.dp))
+                                        Icon(Icons.Default.Check, null, tint = Brand.Navy, modifier = Modifier.size(15.dp))
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -838,7 +932,10 @@ private fun SendConfirmSheet(
                         .clip(RoundedCornerShape(12.dp))
                         .background(Brand.SurfaceAlt)
                         .border(0.6.dp, Brand.Border, RoundedCornerShape(12.dp))
-                        .clickable(enabled = !sending) { pickingSession = !pickingSession }
+                        .clickable(enabled = !sending) {
+                            pickingSession = !pickingSession
+                            if (pickingSession) pickingAgent = false
+                        }
                         .padding(horizontal = 12.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -885,7 +982,6 @@ private fun SendConfirmSheet(
                                     .background(if (isNew) Brand.LavenderSoft else Color.Transparent)
                                     .clickable {
                                         targetSessionId = ""
-                                        prefs.edit().putString("current_session", "").apply()
                                         pickingSession = false
                                     }
                                     .padding(horizontal = 10.dp, vertical = 8.dp),
@@ -906,7 +1002,6 @@ private fun SendConfirmSheet(
                                     .background(if (sel) Brand.LavenderSoft else Color.Transparent)
                                     .clickable {
                                         targetSessionId = s.id
-                                        AppState.rememberAgentSession(prefs, agentId, s.id)
                                         pickingSession = false
                                     }
                                     .padding(horizontal = 10.dp, vertical = 8.dp),
@@ -1026,19 +1121,24 @@ private fun SendConfirmSheet(
                     onClick = {
                         if (agentId.isEmpty()) { errorMsg = "请先选择智能体"; return@Button }
                         if (agent?.canInvoke != true) { errorMsg = "你暂无权限与该智能体对话，请先切换智能体"; return@Button }
+                        pickingAgent = false
+                        pickingSession = false
                         sending = true
                         errorMsg = ""
+                        val sendAgentId = agentId
+                        val sendAgentName = agentName
+                        val sendTargetSid = targetSessionId
                         val snapshot = items.toList()
                         scope.launch {
                             val r = withContext(Dispatchers.IO) {
                                 runCatching {
-                                    var sid = targetSessionId
+                                    var sid = sendTargetSid
                                     val firstNote = snapshot.firstOrNull { it.note.isNotEmpty() }?.note.orEmpty()
                                     val hasCollage = snapshot.any { it.shot?.name?.startsWith("collage_") == true }
                                     if (sid.isEmpty()) {
-                                        sid = api.createSession(agentId, firstNote.ifEmpty { if (hasCollage) "录帧反馈" else "截图意见" }.take(24))
+                                        sid = api.createSession(sendAgentId, firstNote.ifEmpty { if (hasCollage) "录帧反馈" else "截图意见" }.take(24))
                                     }
-                                    AppState.rememberAgentSession(prefs, agentId, sid)
+                                    AppState.rememberAgentSession(prefs, sendAgentId, sid)
                                     val notes = StringBuilder()
                                     val ids = mutableListOf<String>()
                                     snapshot.forEachIndexed { i, it ->
@@ -1060,12 +1160,12 @@ private fun SendConfirmSheet(
                                 if (bubbleAlert && !AppState.notifRunning.value) {
                                     runCatching { ReplyService.start(ctx) }
                                 }
-                                AppState.workingStatus.value = "$agentName 处理中"
+                                AppState.workingStatus.value = "$sendAgentName 处理中"
                                 AppState.notifyBubble()
                                 sentDone = true
                                 Outbox.clear()
                                 delay(600)
-                                onSent(agentName, snapshot.size)
+                                onSent(sendAgentName, snapshot.size)
                             }.onFailure {
                                 errorMsg = if (it is AuthExpired) "登录已失效" else "发送失败：${it.message}"
                             }

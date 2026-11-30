@@ -141,8 +141,26 @@ data class TaskMsg(
 )
 data class CancelResult(val restoredText: String?)
 data class Att(val id: String, val name: String, val type: String, val size: Long = 0L)
-data class Msg(val id: String, val role: String, val content: String, val createdAt: String,
-               val failed: Boolean, val elapsedMs: Long?, val atts: List<Att>, val taskId: String? = null)
+data class Msg(
+    val id: String,
+    val role: String,
+    val content: String,
+    val createdAt: String,
+    val failed: Boolean,
+    val elapsedMs: Long?,
+    val atts: List<Att>,
+    val taskId: String? = null,
+    val messageKind: String = "message",
+) {
+    /** 定时/后台唤醒触发的输入占位消息（服务端隐去正文，只作为自动跟进分隔）。 */
+    val isWakeupRow: Boolean
+        get() = messageKind == "wakeup" ||
+            (role == "user" && messageKind != "onboarding_kickoff" && content.trim().isEmpty() && atts.isEmpty())
+
+    /** 新手引导系统触发消息，不在聊天列表里显示。 */
+    val isHiddenSystemMsg: Boolean
+        get() = messageKind == "onboarding_kickoff"
+}
 data class MsgPage(
     val messages: List<Msg>,
     val hasMore: Boolean,
@@ -538,7 +556,8 @@ class Api(private val prefs: SharedPreferences) {
                 (0 until a.length()).map { a.getJSONObject(it) }.map {
                     Att(it.getString("id"), it.optString("filename"), it.optString("content_type"), it.optLong("size_bytes", 0L))
                 },
-                if (m.isNull("task_id")) null else m.optString("task_id").takeIf { it.isNotEmpty() }
+                if (m.isNull("task_id")) null else m.optString("task_id").takeIf { it.isNotEmpty() },
+                m.optString("message_kind", "message").ifEmpty { "message" }
             )
         }.sortedWith(compareBy<Msg> { it.createdAt }.thenBy { it.id })
         val cur = obj.optJSONObject("next_cursor")
