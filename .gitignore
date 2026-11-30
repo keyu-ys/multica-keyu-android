@@ -28,3 +28,4 @@ keystore.properties
 releases/
 ota-site/
 .archive/
+*.local.md
