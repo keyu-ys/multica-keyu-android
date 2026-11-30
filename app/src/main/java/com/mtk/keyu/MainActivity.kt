@@ -1151,17 +1151,17 @@ fun ChatHome(
                                         )
                                     }
                                     Spacer(Modifier.height(2.dp))
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                         Text(
                                             name,
                                             fontSize = 12.sp,
                                             color = Brand.Muted,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false)
+                                            modifier = Modifier.weight(1f)
                                         )
                                         if (isTyping) {
-                                            Text(" · ", fontSize = 12.sp, color = Brand.Muted)
+                                            Spacer(Modifier.width(8.dp))
                                             CircularProgressIndicator(
                                                 modifier = Modifier.size(11.dp),
                                                 strokeWidth = 1.6.dp,
@@ -1176,9 +1176,8 @@ fun ChatHome(
                                                 fontWeight = FontWeight.Medium,
                                                 maxLines = 1
                                             )
-                                        }
-                                        if (s.unread && !isTyping) {
-                                            Spacer(Modifier.weight(1f))
+                                        } else if (s.unread) {
+                                            Spacer(Modifier.width(8.dp))
                                             Box(
                                                 Modifier
                                                     .size(7.dp)
