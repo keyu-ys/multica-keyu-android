@@ -73,8 +73,10 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -1268,7 +1270,11 @@ fun IssueScreen(
     var loading by remember(issueId) { mutableStateOf(entries.isEmpty()) }
     var error by remember(issueId) { mutableStateOf("") }
     var showDrawer by remember(issueId) { mutableStateOf(false) }
-    var input by remember(issueId) { mutableStateOf(LocalStore.loadDraft(scopeKey, "issue:$issueId")) }
+    var inputField by remember(issueId) {
+        val draft = LocalStore.loadDraft(scopeKey, "issue:$issueId")
+        mutableStateOf(TextFieldValue(draft, TextRange(draft.length)))
+    }
+    val input = inputField.text
     var images by remember(issueId) { mutableStateOf(listOf<Uri>()) }
     var sending by remember(issueId) { mutableStateOf(false) }
     var stopping by remember(issueId) { mutableStateOf(false) }
@@ -1610,7 +1616,10 @@ fun IssueScreen(
         allKnownTargets.map { it.name } + listOf("all", "所有人")
     }
 
-    val rawAtQuery = remember(input, knownTargetNames) { trailingAtQuery(input, knownTargetNames) }
+    val cursorPos = inputField.selection.start.coerceIn(0, input.length)
+    val rawAtQuery = remember(input, cursorPos, knownTargetNames) {
+        trailingAtQuery(input.substring(0, cursorPos), knownTargetNames)
+    }
     val atQuery = if (dismissedAtInput == input) null else rawAtQuery
     val mentionPanelOpen = showMentionPicker || atQuery != null
 
@@ -1639,14 +1648,23 @@ fun IssueScreen(
     }
 
     fun insertMention(target: MentionTarget) {
-        val q = trailingAtQuery(input, knownTargetNames)
-        input = if (q != null) {
-            val cut = input.lastIndexOf('@').coerceAtLeast(0)
-            input.substring(0, cut) + "@${target.name} "
+        val curText = inputField.text
+        val start = inputField.selection.start.coerceIn(0, curText.length)
+        val end = inputField.selection.end.coerceIn(start, curText.length)
+        val before = curText.substring(0, start)
+        val after = curText.substring(end)
+        val q = trailingAtQuery(before, knownTargetNames)
+        val inserted = "@${target.name} "
+        val (newBefore, newText) = if (q != null) {
+            val cut = before.lastIndexOf('@').coerceAtLeast(0)
+            val prefix = before.substring(0, cut) + inserted
+            prefix to (prefix + after)
         } else {
-            val sep = if (input.isNotEmpty() && !input.endsWith(" ") && !input.endsWith("\n")) " " else ""
-            input + sep + "@${target.name} "
+            val sep = if (before.isNotEmpty() && !before.endsWith(" ") && !before.endsWith("\n")) " " else ""
+            val prefix = before + sep + inserted
+            prefix to (prefix + after)
         }
+        inputField = TextFieldValue(newText, TextRange(newBefore.length))
         pickedMentions = pickedMentions + (target.name to target)
         showMentionPicker = false
         dismissedAtInput = null
@@ -2209,10 +2227,10 @@ fun IssueScreen(
                     ) {
                         if (input.isEmpty()) Text(placeholder, fontSize = 13.5.sp, color = Brand.Subtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         BasicTextField(
-                            value = input,
+                            value = inputField,
                             onValueChange = { next ->
-                                input = next
-                                if (dismissedAtInput != null && dismissedAtInput != next) {
+                                inputField = next
+                                if (dismissedAtInput != null && dismissedAtInput != next.text) {
                                     dismissedAtInput = null
                                 }
                             },
@@ -2291,7 +2309,7 @@ fun IssueScreen(
                                     atts = emptyList()
                                 )
                                 pendingLocalComment = optimistic
-                                input = ""
+                                inputField = TextFieldValue("")
                                 images = emptyList()
                                 replyTo = null
                                 suppressedAgentIds = emptySet()
@@ -2330,7 +2348,9 @@ fun IssueScreen(
                                             triggerReload()
                                         }.onFailure { e ->
                                             pendingLocalComment = null
-                                            if (input.isBlank() && rawText.isNotEmpty()) input = rawText
+                                            if (inputField.text.isBlank() && rawText.isNotEmpty()) {
+                                                inputField = TextFieldValue(rawText, TextRange(rawText.length))
+                                            }
                                             if (images.isEmpty() && imgs.isNotEmpty()) images = imgs
                                             if (e is AuthExpired) onAuthExpired()
                                             else AppState.showToast("发送失败：${e.message}", MicroToastIcon.INFO, danger = true)
