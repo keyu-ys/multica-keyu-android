@@ -1076,13 +1076,80 @@ class Api(private val prefs: SharedPreferences) {
         steer: Boolean,
         parentId: String? = null,
         suppressAgentIds: List<String> = emptyList(),
-    ) {
+    ): CommentPostResult {
         val body = JSONObject().put("content", text)
         if (steer) body.put("steer", true)
         if (!parentId.isNullOrEmpty()) body.put("parent_id", parentId)
         if (attachmentIds.isNotEmpty()) body.put("attachment_ids", JSONArray(attachmentIds))
         if (suppressAgentIds.isNotEmpty()) body.put("suppress_agent_ids", JSONArray(suppressAgentIds))
-        call("/api/issues/$issueId/comments", "POST", body)
+        val raw = call("/api/issues/$issueId/comments", "POST", body)
+        return runCatching {
+            val o = JSONObject(raw)
+            CommentPostResult(
+                commentId = o.str("id"),
+                triggerOutcomes = parseTriggerOutcomes(o.optJSONArray("trigger_outcomes"))
+            )
+        }.getOrDefault(CommentPostResult())
+    }
+
+    /** 预览发送该评论后会由服务端触发哪些智能体，以及哪些显式 @ 会被拦截（与桌面/网页端完全同源）。 */
+    fun previewCommentTriggers(
+        issueId: String,
+        content: String,
+        parentId: String? = null,
+    ): CommentTriggerPreview {
+        val body = JSONObject().put("content", content)
+        if (!parentId.isNullOrEmpty()) body.put("parent_id", parentId)
+        val raw = call("/api/issues/$issueId/comments/trigger-preview", "POST", body)
+        val o = JSONObject(raw)
+        val agentsArr = o.optJSONArray("agents") ?: JSONArray()
+        val agents = (0 until agentsArr.length()).mapNotNull { idx ->
+            val a = agentsArr.optJSONObject(idx) ?: return@mapNotNull null
+            val id = a.str("id").trim()
+            if (id.isEmpty()) null else CommentTriggerAgent(
+                id = id,
+                name = a.str("name").ifEmpty { AppState.agentName(id) ?: "智能体" },
+                avatarUrl = a.str("avatar_url"),
+                source = a.str("source"),
+            )
+        }
+        return CommentTriggerPreview(
+            agents = agents,
+            blocked = parseTriggerOutcomes(o.optJSONArray("blocked")),
+        )
+    }
+
+    private fun parseTriggerOutcomes(arr: JSONArray?): List<CommentTriggerOutcome> {
+        if (arr == null || arr.length() == 0) return emptyList()
+        return (0 until arr.length()).mapNotNull { idx ->
+            val o = arr.optJSONObject(idx) ?: return@mapNotNull null
+            val tid = o.str("target_id").trim()
+            if (tid.isEmpty()) null else CommentTriggerOutcome(
+                targetType = o.str("target_type"),
+                targetId = tid,
+                status = o.str("status"),
+                reasonCode = o.str("reason_code"),
+            )
+        }
+    }
+
+    /** 拉取工作区小队列表（过滤已归档），供任务页 @小队 与小队负责人展示。 */
+    fun squads(): List<Squad> {
+        val raw = call("/api/squads")
+        val arr = if (raw.trimStart().startsWith("[")) JSONArray(raw) else JSONObject(raw).optJSONArray("squads") ?: JSONArray()
+        return (0 until arr.length()).mapNotNull { idx ->
+            val o = arr.optJSONObject(idx) ?: return@mapNotNull null
+            if (!o.isNull("archived_at") && o.optString("archived_at").isNotEmpty()) return@mapNotNull null
+            val id = o.str("id").trim()
+            val name = o.str("name").trim()
+            if (id.isEmpty() || name.isEmpty()) null else Squad(
+                id = id,
+                name = name,
+                description = o.str("description").trim(),
+                avatarUrl = o.str("avatar_url"),
+                leaderId = o.str("leader_id").trim(),
+            )
+        }.also { AppState.updateSquads(it) }
     }
 
     fun childIssues(issueId: String): List<ChildIssueBrief> = runCatching {
@@ -1247,3 +1314,30 @@ data class ChildIssueBrief(
 )
 data class InProgressRef(val id: String, val parentId: String)
 data class Member(val userId: String, val name: String, val avatarUrl: String)
+data class Squad(
+    val id: String,
+    val name: String,
+    val description: String = "",
+    val avatarUrl: String = "",
+    val leaderId: String = "",
+)
+data class CommentTriggerAgent(
+    val id: String,
+    val name: String,
+    val avatarUrl: String = "",
+    val source: String = "",
+)
+data class CommentTriggerOutcome(
+    val targetType: String,
+    val targetId: String,
+    val status: String,
+    val reasonCode: String,
+)
+data class CommentTriggerPreview(
+    val agents: List<CommentTriggerAgent> = emptyList(),
+    val blocked: List<CommentTriggerOutcome> = emptyList(),
+)
+data class CommentPostResult(
+    val commentId: String = "",
+    val triggerOutcomes: List<CommentTriggerOutcome> = emptyList(),
+)

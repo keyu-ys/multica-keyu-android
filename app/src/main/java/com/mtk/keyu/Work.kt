@@ -76,14 +76,22 @@ import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -123,6 +131,7 @@ object WorkText {
 
     fun actorName(type: String, id: String, fallback: String = ""): String = when (type) {
         "agent" -> AppState.agentName(id) ?: fallback.ifEmpty { "智能体" }
+        "squad" -> AppState.squadName(id) ?: fallback.ifEmpty { "小队" }
         "member" -> AppState.members[id]?.name ?: fallback.ifEmpty { "同事" }
         "system" -> "系统"
         else -> fallback.ifEmpty { "Multica" }
@@ -130,6 +139,7 @@ object WorkText {
 
     fun actorAvatar(type: String, id: String, fallback: String = ""): String? = when (type) {
         "agent" -> AppState.agent(id)?.avatarUrl
+        "squad" -> AppState.squad(id)?.avatarUrl
         "member" -> AppState.members[id]?.avatarUrl ?: fallback
         else -> null
     }?.ifEmpty { null } ?: fallback.ifEmpty { null }
@@ -292,8 +302,9 @@ fun WorkInbox(
     var loading by remember(scopeKey) { mutableStateOf(items.isEmpty()) }
     var refreshing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
-    var wsTick by remember { mutableIntStateOf(0) }
-    val wsConnected = RealtimeClient.connected.value
+    val inboxRefreshSignal = remember(scopeKey) {
+        MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    }
 
     suspend fun load() {
         val res = coroutineScope {
@@ -301,6 +312,16 @@ fun WorkInbox(
                 if (AppState.members.isEmpty()) {
                     val cachedMembers = LocalStore.loadMembers(scopeKey)
                     if (cachedMembers.isNotEmpty()) AppState.members.putAll(cachedMembers)
+                }
+                if (AppState.allAgents().isEmpty()) {
+                    val cachedAgents = LocalStore.loadAgents(scopeKey)
+                    if (cachedAgents.isNotEmpty()) AppState.updateAgents(cachedAgents)
+                    runCatching { api.agents() }.onSuccess { a ->
+                        if (a.isNotEmpty()) LocalStore.saveAgents(scopeKey, a)
+                    }
+                }
+                if (AppState.allSquads().isEmpty()) {
+                    runCatching { api.squads() }
                 }
                 runCatching { api.members() }.onSuccess { m ->
                     if (m.isNotEmpty()) LocalStore.saveMembers(scopeKey, m)
@@ -372,28 +393,30 @@ fun WorkInbox(
         loading = false
     }
 
-    // 收到 WebSocket 实时事件时立即触发刷新
-    LaunchedEffect(Unit) {
+    // 收到 WebSocket 实时事件时唤醒刷新（忽略高频流式事件，且不取消在途请求）
+    LaunchedEffect(scopeKey) {
         RealtimeClient.events.collect { ev ->
+            if (ev.type == "task:message" || ev.type == "task:progress" || ev.type == "task:usage") return@collect
             if (ev.type.startsWith("inbox:") || ev.type.startsWith("comment:") ||
                 ev.type.startsWith("issue:") || ev.type.startsWith("task:") ||
                 ev.type.startsWith("reaction:") || ev.type.startsWith("issue_reaction:")
             ) {
-                wsTick++
+                inboxRefreshSignal.tryEmit(Unit)
             }
         }
     }
 
-    LaunchedEffect(refreshKey, wsTick, relevantOnly, AppState.resumeTick.intValue) {
+    LaunchedEffect(refreshKey, relevantOnly, AppState.resumeTick.intValue) {
         while (true) {
             load()
-            AppState.foregroundPause(
-                when {
-                    activeTasks.isNotEmpty() -> if (RealtimeClient.connected.value) 10_000L else 5_000L
-                    RealtimeClient.connected.value -> 25_000L
-                    else -> 10_000L
-                }
-            )
+            val delayMs = when {
+                activeTasks.isNotEmpty() -> if (RealtimeClient.connected.value) 10_000L else 5_000L
+                RealtimeClient.connected.value -> 25_000L
+                else -> 10_000L
+            }
+            if (awaitSignalOrForegroundPause(inboxRefreshSignal, delayMs)) {
+                delay(220L)
+            }
         }
     }
 
@@ -1056,16 +1079,68 @@ private fun InboxCard(
 // ============================================================
 
 private data class MentionTarget(
-    val type: String, // "agent" | "member"
+    val type: String, // "agent" | "squad" | "member" | "all"
     val id: String,
     val name: String,
     val avatarUrl: String?,
+    val offline: Boolean = false,
 )
 
-private val TRAILING_AT_RE = Regex("(?:^|\\s)@([^\\s@]{0,20})$")
+private val MENTION_LINK_RE = Regex("\\[([^\\]]+)]\\(mention://(agent|squad|member|all)/([0-9a-fA-F-]+|all)\\)")
+private val NOTE_PREFIX_RE = Regex("^\\s*/note(?:$|\\s)", RegexOption.IGNORE_CASE)
 
-private fun trailingAtQuery(text: String): String? =
-    TRAILING_AT_RE.find(text)?.groupValues?.get(1)
+/**
+ * 等待刷新信号或前台定时休眠（绝不取消外层协程，也不在后台唤醒）：
+ * 返回 true 表示由信号唤醒，false 表示正常超时或从后台回到前台。
+ */
+private suspend fun awaitSignalOrForegroundPause(signal: SharedFlow<Unit>, timeoutMs: Long): Boolean {
+    if (!AppState.appInForegroundState.value) {
+        snapshotFlow { AppState.appInForegroundState.value }.first { it }
+        return false
+    }
+    var fromSignal = false
+    withTimeoutOrNull(timeoutMs) {
+        val bg = snapshotFlow { AppState.appInForegroundState.value }.filter { !it }.map { false }
+        val sig = signal.map { true }
+        fromSignal = merge(sig, bg).first()
+    }
+    if (!AppState.appInForegroundState.value) {
+        snapshotFlow { AppState.appInForegroundState.value }.first { it }
+        return false
+    }
+    return fromSignal
+}
+
+/**
+ * 解析输入框末尾正在输入的 `@` 查询词：
+ * - 允许中文句中直接打 `@`（仅排除邮箱等 ASCII 字母数字/点/下划线紧跟 `@` 的场景）；
+ * - 兼容名字里带空格的对象（如 `UI 助手`、`Code Reviewer`）；
+ * - 已选中或继续输入正文时自动收起面板。
+ */
+private fun trailingAtQuery(text: String, knownNames: Collection<String> = emptyList()): String? {
+    val lastAt = text.lastIndexOf('@')
+    if (lastAt < 0) return null
+    if (lastAt > 0) {
+        val prev = text[lastAt - 1]
+        if (prev == '[' || prev in 'a'..'z' || prev in 'A'..'Z' || prev in '0'..'9' || prev == '.' || prev == '_') {
+            return null
+        }
+    }
+    val after = text.substring(lastAt + 1)
+    if (after.length > 32 || after.contains('\n')) return null
+    // 已是完整协议链接则不再触发
+    if (after.contains("](mention://")) return null
+    if (after.isEmpty()) return ""
+    // 包含空格或中文断句标点时，仅当仍是某个已知目标名前缀/子串才保持面板打开
+    if (after.any { it == ' ' || it == '\t' || it in "，。！？；：、" }) {
+        val trimmed = after.trimEnd()
+        if (trimmed.isEmpty()) return null
+        if (after.endsWith(" ") && knownNames.any { it.equals(trimmed, ignoreCase = true) }) return null
+        val matchesAny = knownNames.any { it.contains(trimmed, ignoreCase = true) }
+        return if (matchesAny) after else null
+    }
+    return after
+}
 
 private fun foldDisplayName(name: String, maxLen: Int = 8): String {
     val clean = name.trim()
@@ -1074,56 +1149,87 @@ private fun foldDisplayName(name: String, maxLen: Int = 8): String {
 }
 
 /**
- * 将输入框里的 `@名字` 转为 Multica 服务端协议 `[@名字](mention://type/id)`，
- * 并按方案 B 计算 `suppress_agent_ids`：默认不唤起负责智能体，仅在显式 `@` 智能体或点亮头像时唤起。
+ * 将输入框里的 `@名字` / `@all` / `@所有人` 转为 Multica 服务端协议 `[@名字](mention://type/id)`。
+ * 遵循服务端原生触发规则，不再默认屏蔽负责智能体。
  */
-private fun resolveMentionsForSend(
+private fun resolveMentionsForProtocol(
     rawText: String,
     picked: Map<String, MentionTarget>,
     knownTargets: List<MentionTarget>,
-    awakenedAgentIds: Set<String>,
-    assigneeAgent: Agent?,
-): Pair<String, List<String>> {
+): String {
+    if (rawText.isBlank() || !rawText.contains('@')) return rawText.trim()
     val byName = LinkedHashMap<String, MentionTarget>()
-    picked.values.forEach { byName[it.name] = it }
-    knownTargets.forEach { byName.putIfAbsent(it.name, it) }
+    picked.values.forEach { byName[it.name.lowercase()] = it }
+    knownTargets.forEach { byName.putIfAbsent(it.name.lowercase(), it) }
+    val allTarget = MentionTarget("all", "all", "all", null)
+    byName.putIfAbsent("all", allTarget)
+    byName.putIfAbsent("所有人", MentionTarget("all", "all", "所有人", null))
 
     val sorted = byName.values.sortedByDescending { it.name.length }
-    val mentionedAgentIds = LinkedHashSet<String>()
     var out = rawText
-
     for (t in sorted) {
         val token = "@${t.name}"
-        if (!out.contains(token)) continue
+        if (!out.contains(token, ignoreCase = true)) continue
         val escaped = Regex.escape(token)
-        // 避免重复替换已经是 [@name](mention://...) 的部分
-        val re = Regex("(?<!\\[)$escaped(?!\\]\\(mention://)")
+        val lastChar = t.name.lastOrNull()
+        val tailBoundary = if (lastChar != null && (lastChar in 'a'..'z' || lastChar in 'A'..'Z' || lastChar in '0'..'9' || lastChar == '_' || lastChar == '-')) {
+            "(?![A-Za-z0-9_-])"
+        } else ""
+        val re = Regex("(?<!\\[)$escaped$tailBoundary(?!\\]\\(mention://)", RegexOption.IGNORE_CASE)
         if (re.containsMatchIn(out)) {
-            out = re.replace(out) { "[@${t.name}](mention://${t.type}/${t.id})" }
-            if (t.type == "agent") mentionedAgentIds.add(t.id)
+            val label = if (t.type == "all") "all" else t.name
+            out = re.replace(out) { "[@$label](mention://${t.type}/${t.id})" }
         }
     }
+    return out.trim()
+}
 
-    // 点亮头像但正文没写 @智能体 时，非负责智能体需要显式补上 mention 才能被服务端唤起
-    val extraPrefix = buildString {
-        for (aid in awakenedAgentIds) {
-            if (aid in mentionedAgentIds) continue
-            if (assigneeAgent != null && aid == assigneeAgent.id) continue
-            val agent = AppState.agent(aid) ?: continue
-            append("[@${agent.name}](mention://agent/$aid) ")
-            mentionedAgentIds.add(aid)
-        }
+private fun commentPreviewSignature(resolvedContent: String, hasImages: Boolean, parentId: String?): String {
+    val trimmed = resolvedContent.trim()
+    if (trimmed.isEmpty() && !hasImages) return "empty"
+    if (NOTE_PREFIX_RE.containsMatchIn(trimmed)) return "note|${parentId.orEmpty()}"
+    val tokens = linkedSetOf<String>()
+    MENTION_LINK_RE.findAll(trimmed).forEach { m ->
+        val type = m.groupValues[2]
+        val id = m.groupValues[3]
+        tokens.add("$type:$id")
     }
-    val finalContent = (extraPrefix + out).trim()
+    return "active|${parentId.orEmpty()}|${tokens.joinToString(",")}"
+}
 
-    // 方案 B：若任务有负责智能体，且用户既未 @ 它也未点亮它，则屏蔽本次自动唤起
-    val suppress = if (
-        assigneeAgent != null &&
-        assigneeAgent.id !in mentionedAgentIds &&
-        assigneeAgent.id !in awakenedAgentIds
-    ) listOf(assigneeAgent.id) else emptyList()
+private fun extractMentionLabels(resolvedContent: String): Map<String, String> {
+    val map = LinkedHashMap<String, String>()
+    MENTION_LINK_RE.findAll(resolvedContent).forEach { m ->
+        val label = m.groupValues[1].removePrefix("@").trim()
+        val type = m.groupValues[2]
+        val id = m.groupValues[3]
+        if (label.isNotEmpty()) map["$type:$id"] = label
+    }
+    return map
+}
 
-    return finalContent to suppress
+private fun blockedShortReason(reasonCode: String): String = when (reasonCode) {
+    "invocation_not_allowed" -> "无权调用"
+    "target_unavailable" -> "不可用"
+    "runtime_offline" -> "运行环境离线"
+    "runtime_unusable" -> "运行环境异常"
+    "runtime_profile_missing" -> "未配置模型"
+    "agent_runtime_required" -> "未绑定运行环境"
+    "runtime_access_denied" -> "无权访问环境"
+    else -> "未能触发"
+}
+
+private fun resolveOutcomeTargetName(
+    outcome: CommentTriggerOutcome,
+    mentionLabels: Map<String, String>,
+): String {
+    val key = "${outcome.targetType}:${outcome.targetId}"
+    mentionLabels[key]?.takeIf { it.isNotBlank() }?.let { return it }
+    return when (outcome.targetType) {
+        "agent" -> AppState.agentName(outcome.targetId) ?: "智能体"
+        "squad" -> AppState.squadName(outcome.targetId) ?: "小队"
+        else -> "目标"
+    }
 }
 
 @Composable
@@ -1168,12 +1274,26 @@ fun IssueScreen(
     var stopping by remember(issueId) { mutableStateOf(false) }
     var steerMode by remember(issueId) { mutableStateOf(true) }
     var replyTo by remember(issueId) { mutableStateOf<TimelineEntry?>(null) }
-    // 方案 B：默认空集合，不主动唤起智能体；点亮头像或 @智能体 时才唤起
-    var awakenedAgentIds by remember(issueId) { mutableStateOf(setOf<String>()) }
+    // 方案 A：由服务端 trigger-preview 决定本次将触发谁；仅当用户主动点 × 才记录单次跳过的 agent id
+    var triggerPreview by remember(issueId) { mutableStateOf(CommentTriggerPreview()) }
+    var suppressedAgentIds by remember(issueId) { mutableStateOf(setOf<String>()) }
     var pickedMentions by remember(issueId) { mutableStateOf(mapOf<String, MentionTarget>()) }
     var showMentionPicker by remember(issueId) { mutableStateOf(false) }
-    var reload by remember(issueId) { mutableIntStateOf(0) }
-    var wsTick by remember(issueId) { mutableIntStateOf(0) }
+    var dismissedAtInput by remember(issueId) { mutableStateOf<String?>(null) }
+    var expectActiveUntilMs by remember(issueId) { mutableLongStateOf(0L) }
+    val timelineTrigger = remember(issueId) {
+        MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    }
+    val activeTrigger = remember(issueId) {
+        MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    }
+    val liveMsgTrigger = remember(issueId) {
+        MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    }
+    fun triggerReload() {
+        timelineTrigger.tryEmit(Unit)
+        activeTrigger.tryEmit(Unit)
+    }
     val listState = rememberLazyListState()
 
     val dismissOnScroll = remember {
@@ -1193,16 +1313,6 @@ fun IssueScreen(
         io { LocalStore.saveDraft(scopeKey, "issue:$issueId", input) }
     }
 
-    // 返回键优先级：右侧抽屉 → @ 面板 → 回复引用条 → 退出任务页
-    BackHandler(onBack = {
-        dismissKeyboard()
-        when {
-            showDrawer -> showDrawer = false
-            showMentionPicker -> showMentionPicker = false
-            replyTo != null -> replyTo = null
-            else -> onBack()
-        }
-    })
     DisposableEffect(issueId) {
         AppState.foregroundIssueId = issueId
         onDispose { if (AppState.foregroundIssueId == issueId) AppState.foregroundIssueId = null }
@@ -1212,16 +1322,27 @@ fun IssueScreen(
         images = (images + uris).distinct().take(6)
     }
 
-    // 订阅 WebSocket 实时事件：仅命中当前任务或相关评论/执行事件时立刻刷新
+    // 订阅 WebSocket 实时事件：按事件类型分流唤醒，高频流式消息只推思考进度，绝不打断时间线与运行态拉取
     LaunchedEffect(issueId) {
         RealtimeClient.events.collect { ev ->
-            val relevant = ev.issueId == issueId ||
-                (ev.issueId.isEmpty() && (
-                    ev.type.startsWith("comment:") || ev.type.startsWith("task:") ||
-                        ev.type.startsWith("activity:") || ev.type.startsWith("reaction:") ||
-                        ev.type.startsWith("issue_reaction:")
-                    ))
-            if (relevant) wsTick++
+            if (ev.issueId.isNotEmpty() && ev.issueId != issueId) return@collect
+            when {
+                ev.type == "task:message" || ev.type == "task:progress" || ev.type == "task:usage" -> {
+                    liveMsgTrigger.tryEmit(Unit)
+                }
+                ev.type.startsWith("task:") -> {
+                    activeTrigger.tryEmit(Unit)
+                    if (ev.type == "task:completed" || ev.type == "task:failed" || ev.type == "task:cancelled") {
+                        timelineTrigger.tryEmit(Unit)
+                    }
+                }
+                ev.type.startsWith("comment:") || ev.type.startsWith("activity:") ||
+                    ev.type.startsWith("reaction:") || ev.type.startsWith("issue_reaction:") ||
+                    ev.type.startsWith("issue:") -> {
+                    timelineTrigger.tryEmit(Unit)
+                    activeTrigger.tryEmit(Unit)
+                }
+            }
         }
     }
 
@@ -1259,21 +1380,42 @@ fun IssueScreen(
         io { api.markIssueInboxRead(issueId, unreadIds) }
     }
 
-    LaunchedEffect(issueId, reload, wsTick, AppState.resumeTick.intValue) {
+    // 主同步循环：并行拉取任务信息、时间线与运行态，WS 信号只排队唤醒、绝不取消在途请求
+    LaunchedEffect(issueId, AppState.resumeTick.intValue) {
         var round = 0
         var lastTail = entries.lastOrNull()?.id.orEmpty()
         while (true) {
-            io {
-                if (AppState.members.isEmpty()) {
-                    val cachedMembers = LocalStore.loadMembers(scopeKey)
-                    if (cachedMembers.isNotEmpty()) AppState.members.putAll(cachedMembers)
+            val fetched = runCatching {
+                coroutineScope {
+                    val prepDef = async(Dispatchers.IO) {
+                        if (AppState.members.isEmpty()) {
+                            val cachedMembers = LocalStore.loadMembers(scopeKey)
+                            if (cachedMembers.isNotEmpty()) AppState.members.putAll(cachedMembers)
+                        }
+                        if (AppState.allAgents().isEmpty()) {
+                            val cachedAgents = LocalStore.loadAgents(scopeKey)
+                            if (cachedAgents.isNotEmpty()) AppState.updateAgents(cachedAgents)
+                            runCatching { api.agents() }.onSuccess { a ->
+                                if (a.isNotEmpty()) LocalStore.saveAgents(scopeKey, a)
+                            }
+                        }
+                        if (AppState.allSquads().isEmpty()) {
+                            runCatching { api.squads() }
+                        }
+                        runCatching { api.members() }.onSuccess { m ->
+                            if (m.isNotEmpty()) LocalStore.saveMembers(scopeKey, m)
+                        }
+                    }
+                    val issDef = async(Dispatchers.IO) {
+                        if (round % 4 == 0 || issue == null) api.issue(issueId) else issue
+                    }
+                    val tlDef = async(Dispatchers.IO) { api.timeline(issueId) }
+                    val actDef = async(Dispatchers.IO) { api.activeIssueTask(issueId) }
+                    prepDef.await()
+                    Triple(issDef.await(), tlDef.await(), actDef.await())
                 }
-                runCatching { api.members() }.onSuccess { m ->
-                    if (m.isNotEmpty()) LocalStore.saveMembers(scopeKey, m)
-                }
-                val iss = if (round % 4 == 0 || issue == null) api.issue(issueId) else issue
-                Triple(iss, api.timeline(issueId), api.activeIssueTask(issueId))
-            }.onSuccess { (iss, tl, act) ->
+            }
+            fetched.onSuccess { (iss, tl, act) ->
                 if (iss != null && iss != issue) {
                     issue = iss
                     WorkCache.setIssue(scopeKey, iss)
@@ -1297,11 +1439,7 @@ fun IssueScreen(
                 if (act?.taskId != active?.taskId) liveMsgs = emptyList()
                 active = act
                 WorkCache.setActiveTask(issueId, act)
-                if (act != null) {
-                    val since = liveMsgs.lastOrNull()?.seq ?: 0
-                    val delta = io { api.taskMessages(act.taskId, since) }.getOrNull().orEmpty()
-                    if (delta.isNotEmpty()) liveMsgs = (liveMsgs + delta).associateBy { it.seq }.values.sortedBy { it.seq }
-                }
+                if (act != null) expectActiveUntilMs = 0L
                 if (tail != lastTail) {
                     val unreadIds = WorkCache.items.filter { !it.read && it.issueId == issueId }.map { it.id }
                     WorkCache.markReadLocally(scopeKey, issueId, WorkCache.items.filter { it.issueId == issueId }.map { it.id })
@@ -1324,26 +1462,77 @@ fun IssueScreen(
             loading = false
             round++
             val nextDelay = when {
-                active != null || sending -> 2_500L
+                active != null || sending -> 6_000L
                 RealtimeClient.connected.value -> 25_000L
                 else -> 8_000L
             }
-            AppState.foregroundPause(nextDelay)
+            if (awaitSignalOrForegroundPause(timelineTrigger, nextDelay)) {
+                delay(180L)
+            }
+        }
+    }
+
+    // 独立运行态快查循环：发送评论或收到 task:* 事件后秒级探明运行态，不被大 timeline 拖慢或打断
+    LaunchedEffect(issueId, AppState.resumeTick.intValue) {
+        while (true) {
+            val now = System.currentTimeMillis()
+            val delayMs = when {
+                active == null && now < expectActiveUntilMs -> 1_200L
+                active != null -> if (RealtimeClient.connected.value) 10_000L else 4_000L
+                RealtimeClient.connected.value -> 30_000L
+                else -> 12_000L
+            }
+            val wokeBySignal = awaitSignalOrForegroundPause(activeTrigger, delayMs)
+            if (wokeBySignal) delay(120L)
+            val prevActive = active
+            val nextAct = io { api.activeIssueTask(issueId) }.getOrNull()
+            if (nextAct?.taskId != prevActive?.taskId) liveMsgs = emptyList()
+            active = nextAct
+            WorkCache.setActiveTask(issueId, nextAct)
+            if (nextAct != null) {
+                expectActiveUntilMs = 0L
+            } else if (prevActive != null) {
+                // 刚从运行中结束：立刻拉一次时间线拿最终回复
+                timelineTrigger.tryEmit(Unit)
+            }
+        }
+    }
+
+    // 独立思考进度增量循环：只拉当前运行任务的 taskMessages，高频 task:message 事件在此消化
+    LaunchedEffect(active?.taskId, AppState.resumeTick.intValue) {
+        val taskId = active?.taskId ?: return@LaunchedEffect
+        while (true) {
+            val since = liveMsgs.lastOrNull()?.seq ?: 0
+            val delta = io { api.taskMessages(taskId, since) }.getOrNull().orEmpty()
+            if (delta.isNotEmpty()) {
+                liveMsgs = (liveMsgs + delta).associateBy { it.seq }.values.sortedBy { it.seq }
+            }
+            val delayMs = if (RealtimeClient.connected.value) 4_000L else 2_500L
+            if (awaitSignalOrForegroundPause(liveMsgTrigger, delayMs)) {
+                delay(450L)
+            }
         }
     }
 
     val iss = issue
-    val assigneeAgent = iss?.takeIf { it.assigneeType == "agent" }?.let { AppState.agent(it.assigneeId) }
-    val runningAgentId = active?.chatSessionId.orEmpty().ifEmpty { assigneeAgent?.id.orEmpty() }
+    val agentsVer = AppState.agentsVersion.intValue
+    val squadsVer = AppState.squadsVersion.intValue
+    val assigneeAgent = remember(iss, agentsVer) {
+        iss?.takeIf { it.assigneeType == "agent" }?.let { AppState.agent(it.assigneeId) }
+    }
+    val assigneeSquad = remember(iss, squadsVer) {
+        iss?.takeIf { it.assigneeType == "squad" }?.let { AppState.squad(it.assigneeId) }
+    }
+    val runningAgentId = active?.chatSessionId.orEmpty().ifEmpty { assigneeAgent?.id ?: assigneeSquad?.leaderId.orEmpty() }
     val runningAgent = runningAgentId.takeIf { it.isNotEmpty() }?.let { AppState.agent(it) } ?: assigneeAgent
-    val runningAgentName = runningAgent?.name ?: "智能体"
+    val runningAgentName = runningAgent?.name ?: assigneeSquad?.name ?: "智能体"
     val allWithLocal = remember(entries, pendingLocalComment) {
         val loc = pendingLocalComment
         if (loc != null) entries + loc else entries
     }
     val byId = remember(allWithLocal) { allWithLocal.associateBy { it.id } }
-    // 回复引用对齐网页端：服务端把讨论里的回复都挂在首条消息下，直接引用 parentId 会显示成「回复首条」，
-    // 与实际在回应的那句话对不上。这里在同一条讨论内、本人上次发言之后往前找：优先找 @ 了本人的那条，其次找最近一条，最后才回退首条。
+    // 回复引用展示：若 parentId 本身就是子回复（精确 reply-to-reply），直接引用该条；
+    // 旧版被折叠到首条的回复则按讨论内最近一条智能体/同事消息智能还原。
     val quoteParentById = remember(allWithLocal) {
         fun rootOf(id: String): String {
             var cur = id
@@ -1361,11 +1550,15 @@ fun IssueScreen(
             val root = rootOf(c.id)
             val prior = seenInThread.getOrPut(root) { mutableListOf() }
             if (c.parentId.isNotEmpty()) {
-                // 只看本人上次在这条讨论发言之后的消息，避免引用到很早以前的旧话
-                val lastOwn = prior.indexOfLast { it.actorType == c.actorType && it.actorId == c.actorId }
-                val others = prior.drop(lastOwn + 1)
-                val mentionMe = if (c.actorId.isNotEmpty()) others.lastOrNull { it.content.contains("/${c.actorId})") } else null
-                val pick = mentionMe ?: others.lastOrNull() ?: byId[c.parentId]
+                val directParent = byId[c.parentId]
+                val pick = if (directParent != null && directParent.parentId.isNotEmpty()) {
+                    directParent
+                } else {
+                    val lastOwn = prior.indexOfLast { it.actorType == c.actorType && it.actorId == c.actorId }
+                    val others = prior.drop(lastOwn + 1)
+                    val mentionMe = if (c.actorId.isNotEmpty()) others.lastOrNull { it.content.contains("/${c.actorId})") } else null
+                    mentionMe ?: others.lastOrNull() ?: directParent
+                }
                 if (pick != null) result[c.id] = pick
             }
             prior += c
@@ -1376,15 +1569,15 @@ fun IssueScreen(
         if (allWithLocal.size > visibleLimit) allWithLocal.takeLast(visibleLimit) else allWithLocal
     }
 
-    // 参与者聚合（负责人优先，其次时间线里发过言的人和智能体；展示用全量，但可 @ / 可唤起严格按权限过滤）
-    val agentsVer = AppState.agentsVersion.intValue
+    // 参与者聚合（负责人优先，其次时间线里发过言的人/智能体/小队；展示用全量，可 @ 智能体按权限过滤）
     val invocableAgents = remember(agentsVer) { AppState.invocableAgents() }
+    val invocableSquads = remember(squadsVer, agentsVer) { AppState.invocableSquads() }
     val allWorkspaceMembers = AppState.members.values.toList()
-    val participants = remember(iss, entries, agentsVer, allWorkspaceMembers.size) {
+    val participants = remember(iss, entries, agentsVer, squadsVer, allWorkspaceMembers.size) {
         val list = mutableListOf<MentionTarget>()
         val seen = HashSet<String>()
         fun add(type: String, id: String, fallbackName: String = "", fallbackAvatar: String = "") {
-            if (id.isEmpty() || type !in setOf("agent", "member")) return
+            if (id.isEmpty() || type !in setOf("agent", "squad", "member")) return
             val key = "$type:$id"
             if (!seen.add(key)) return
             val name = WorkText.actorName(type, id, fallbackName)
@@ -1396,44 +1589,82 @@ fun IssueScreen(
         list
     }
 
-    // 输入框上方的快选头像：仅包含当前用户有权限对话/唤起的智能体（不足则补有权限智能体前 2 个）+ 本任务同事
-    val quickAgents = remember(participants, invocableAgents) {
-        val inTask = participants.filter { it.type == "agent" && AppState.canInvokeAgent(it.id) }
-        val extra = invocableAgents.filter { a -> inTask.none { it.id == a.id } }.take((2 - inTask.size).coerceAtLeast(0))
-            .map { MentionTarget("agent", it.id, it.name, it.avatarUrl) }
-        (inTask + extra).take(4)
-    }
-    val quickMembers = remember(participants, allWorkspaceMembers, myId) {
-        val inTask = participants.filter { it.type == "member" && it.id != myId }
-        val extra = allWorkspaceMembers.filter { m -> m.userId != myId && inTask.none { it.id == m.userId } }
-            .take((3 - inTask.size).coerceAtLeast(0))
-            .map { MentionTarget("member", it.userId, it.name, it.avatarUrl) }
-        (inTask + extra).take(4)
-    }
-    val allKnownTargets = remember(invocableAgents, allWorkspaceMembers, participants) {
+    val allKnownTargets = remember(invocableAgents, invocableSquads, allWorkspaceMembers, participants) {
         val map = LinkedHashMap<String, MentionTarget>()
-        // 只把「有权限的智能体」与「同事」纳入可 @ 解析表；未授权智能体即使手打 @ 也不转成 mention:// 触发协议
-        participants.filter { it.type == "member" || AppState.canInvokeAgent(it.id) }.forEach { map["${it.type}:${it.id}"] = it }
-        invocableAgents.forEach { map.putIfAbsent("agent:${it.id}", MentionTarget("agent", it.id, it.name, it.avatarUrl)) }
+        participants.filter {
+            it.type == "member" ||
+                (it.type == "agent" && AppState.canInvokeAgent(it.id)) ||
+                (it.type == "squad" && AppState.squad(it.id)?.let { s -> s.leaderId.isEmpty() || AppState.canInvokeAgent(s.leaderId) } == true)
+        }.forEach { map["${it.type}:${it.id}"] = it }
+        invocableAgents.forEach {
+            val isOff = !it.runtimeBound || it.status.equals("offline", ignoreCase = true)
+            map.putIfAbsent("agent:${it.id}", MentionTarget("agent", it.id, it.name, it.avatarUrl, offline = isOff))
+        }
+        invocableSquads.forEach {
+            map.putIfAbsent("squad:${it.id}", MentionTarget("squad", it.id, it.name, it.avatarUrl))
+        }
         allWorkspaceMembers.forEach { map.putIfAbsent("member:${it.userId}", MentionTarget("member", it.userId, it.name, it.avatarUrl)) }
         map.values.toList()
     }
+    val knownTargetNames = remember(allKnownTargets) {
+        allKnownTargets.map { it.name } + listOf("all", "所有人")
+    }
 
-    val atQuery = remember(input) { trailingAtQuery(input) }
+    val rawAtQuery = remember(input, knownTargetNames) { trailingAtQuery(input, knownTargetNames) }
+    val atQuery = if (dismissedAtInput == input) null else rawAtQuery
     val mentionPanelOpen = showMentionPicker || atQuery != null
 
+    // 草稿与服务端 trigger-preview 联动：与发送共用同一套协议转换，所见即所得
+    val previewResolvedContent = remember(input, pickedMentions, allKnownTargets) {
+        resolveMentionsForProtocol(input.trim(), pickedMentions, allKnownTargets)
+    }
+    val previewSignature = remember(previewResolvedContent, images.isNotEmpty(), replyTo?.id) {
+        commentPreviewSignature(previewResolvedContent, images.isNotEmpty(), replyTo?.id)
+    }
+    LaunchedEffect(issueId, replyTo?.id) {
+        suppressedAgentIds = emptySet()
+        triggerPreview = CommentTriggerPreview()
+    }
+    LaunchedEffect(issueId, previewSignature, active?.taskId, iss?.assigneeId, iss?.assigneeType) {
+        if (previewSignature == "empty" || previewSignature.startsWith("note|")) {
+            triggerPreview = CommentTriggerPreview()
+            return@LaunchedEffect
+        }
+        delay(260L)
+        val contentForPreview = previewResolvedContent.ifEmpty { "（见图片）" }
+        val res = io { api.previewCommentTriggers(issueId, contentForPreview, replyTo?.id) }.getOrNull()
+        if (res != null) {
+            triggerPreview = res
+        }
+    }
+
     fun insertMention(target: MentionTarget) {
-        val q = trailingAtQuery(input)
+        val q = trailingAtQuery(input, knownTargetNames)
         input = if (q != null) {
-            val cut = input.length - (q.length + 1)
-            input.substring(0, cut.coerceAtLeast(0)) + "@${target.name} "
+            val cut = input.lastIndexOf('@').coerceAtLeast(0)
+            input.substring(0, cut) + "@${target.name} "
         } else {
             val sep = if (input.isNotEmpty() && !input.endsWith(" ") && !input.endsWith("\n")) " " else ""
             input + sep + "@${target.name} "
         }
         pickedMentions = pickedMentions + (target.name to target)
         showMentionPicker = false
+        dismissedAtInput = null
     }
+
+    // 返回键优先级：右侧抽屉 → @ 面板 → 回复引用条 → 退出任务页
+    BackHandler(onBack = {
+        dismissKeyboard()
+        when {
+            showDrawer -> showDrawer = false
+            mentionPanelOpen -> {
+                showMentionPicker = false
+                dismissedAtInput = input
+            }
+            replyTo != null -> replyTo = null
+            else -> onBack()
+        }
+    })
 
     // 汇总本任务时间线中的所有附件（供右侧抽屉「产物与文件」使用）
     val allAttachments = remember(entries) {
@@ -1467,7 +1698,7 @@ fun IssueScreen(
                 if (existed) api.removeCommentReaction(commentId, emoji)
                 else api.addCommentReaction(commentId, emoji)
             }.onSuccess {
-                reload++
+                triggerReload()
             }.onFailure { e ->
                 entries = prev
                 WorkCache.setTimeline(scopeKey, issueId, prev)
@@ -1493,7 +1724,7 @@ fun IssueScreen(
                 if (existed) api.removeIssueReaction(issueId, emoji)
                 else api.addIssueReaction(issueId, emoji)
             }.onSuccess {
-                reload++
+                triggerReload()
             }.onFailure { e ->
                 issue = prev
                 WorkCache.setIssue(scopeKey, prev)
@@ -1607,7 +1838,10 @@ fun IssueScreen(
                             }
                             if (!moved && upTime > 0L && (upTime - down.uptimeMillis) < 280L) {
                                 dismissKeyboard()
-                                if (showMentionPicker) showMentionPicker = false
+                                if (showMentionPicker || atQuery != null) {
+                                    showMentionPicker = false
+                                    dismissedAtInput = input
+                                }
                             }
                         }
                     }
@@ -1623,7 +1857,7 @@ fun IssueScreen(
                     ) {
                         Text("加载失败", color = Brand.InkSoft, fontSize = 14.sp)
                         Text(error.take(80), color = Brand.Subtle, fontSize = 11.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 30.dp, vertical = 4.dp))
-                        TextButton(onClick = { loading = true; reload++ }) { Text("重试", color = Brand.Navy) }
+                        TextButton(onClick = { loading = true; triggerReload() }) { Text("重试", color = Brand.Navy) }
                     }
                     else -> {
                         val workChapters = remember(allWithLocal, myId) {
@@ -1785,18 +2019,25 @@ fun IssueScreen(
                 }
             }
 
-            // @ 成员与智能体选择面板（头像为主、轻折叠名字；仅展示有权限调用的智能体）
+            // @ 提及选择面板（智能体 / 小队 / 同事 / @all）
             AnimatedVisibility(visible = mentionPanelOpen) {
                 MentionPickerPanel(
                     query = atQuery.orEmpty(),
-                    agents = invocableAgents.map { MentionTarget("agent", it.id, it.name, it.avatarUrl) },
+                    agents = invocableAgents.map {
+                        val isOff = !it.runtimeBound || it.status.equals("offline", ignoreCase = true)
+                        MentionTarget("agent", it.id, it.name, it.avatarUrl, offline = isOff)
+                    },
+                    squads = invocableSquads.map { MentionTarget("squad", it.id, it.name, it.avatarUrl) },
                     members = allWorkspaceMembers.filter { it.userId != myId }.map { MentionTarget("member", it.userId, it.name, it.avatarUrl) },
                     onPick = { insertMention(it) },
-                    onClose = { showMentionPicker = false }
+                    onClose = {
+                        showMentionPicker = false
+                        dismissedAtInput = input
+                    }
                 )
             }
 
-            // 底部：运行状态 + 头像快选协作栏 + 输入框
+            // 底部：运行状态 + 按需触发预览条（方案 A）+ 输入框
             HorizontalDivider(color = Brand.Border, thickness = 0.5.dp)
             Column(Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 10.dp, vertical = 7.dp)) {
                 val act = active
@@ -1823,7 +2064,11 @@ fun IssueScreen(
                                 stopping = true
                                 scope.launch {
                                     io { api.cancelTask(act.taskId) }
-                                        .onSuccess { active = null; AppState.showToast("已停止") }
+                                        .onSuccess {
+                                            active = null
+                                            WorkCache.setActiveTask(issueId, null)
+                                            AppState.showToast("已停止")
+                                        }
                                         .onFailure { AppState.showToast(it.message ?: "停止失败", MicroToastIcon.INFO, danger = true) }
                                     stopping = false
                                 }
@@ -1839,100 +2084,92 @@ fun IssueScreen(
                     Spacer(Modifier.height(6.dp))
                 }
 
-                // 头像优先协作快选栏（方案 B：默认静音智能体，点头像点亮唤起；点同事头像直接 @）
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                // 方案 A：按需显形的触发预览条（与服务端 trigger-preview 同步；点 × 单次跳过）
+                val previewAgents = triggerPreview.agents
+                val previewBlocked = triggerPreview.blocked
+                val showPreviewBar = previewAgents.isNotEmpty() || previewBlocked.isNotEmpty()
+                if (showPreviewBar) {
+                    val mentionLabels = remember(previewResolvedContent) { extractMentionLabels(previewResolvedContent) }
+                    val allSkipped = previewAgents.isNotEmpty() && previewAgents.all { it.id in suppressedAgentIds }
                     Row(
                         Modifier
-                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(bottom = 6.dp)
                             .horizontalScroll(rememberScrollState()),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        quickAgents.forEach { ag ->
-                            val on = ag.id in awakenedAgentIds || input.contains("@${ag.name}")
+                        if (previewAgents.isNotEmpty()) {
+                            Text(
+                                if (allSkipped) "已跳过" else "将触发",
+                                fontSize = 11.sp,
+                                color = Brand.Subtle,
+                                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                            )
+                        }
+                        previewAgents.forEach { ag ->
+                            val skipped = ag.id in suppressedAgentIds
+                            val chipShape = CircleShape
+                            Row(
+                                Modifier
+                                    .clip(chipShape)
+                                    .background(if (skipped) Brand.Surface else Color(0xFFEDF3FF))
+                                    .border(
+                                        width = 0.7.dp,
+                                        color = if (skipped) Brand.Border else Color(0xFFCFE0FF),
+                                        shape = chipShape
+                                    )
+                                    .clickable {
+                                        suppressedAgentIds = if (skipped) suppressedAgentIds - ag.id else suppressedAgentIds + ag.id
+                                    }
+                                    .padding(start = 3.dp, end = 7.dp, top = 2.5.dp, bottom = 2.5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(Modifier.alpha(if (skipped) 0.45f else 1f)) {
+                                    Avatar(ag.name, ag.avatarUrl.ifEmpty { AppState.agent(ag.id)?.avatarUrl }, size = 16.dp)
+                                }
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    foldDisplayName(ag.name, 10),
+                                    fontSize = 11.sp,
+                                    fontWeight = if (skipped) FontWeight.Normal else FontWeight.Medium,
+                                    color = if (skipped) Brand.Subtle else Color(0xFF2B5CE6),
+                                    textDecoration = if (skipped) TextDecoration.LineThrough else TextDecoration.None,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    if (skipped) "↺" else "×",
+                                    fontSize = 11.sp,
+                                    color = if (skipped) Brand.Muted else Color(0xFF5B82EA),
+                                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                                )
+                            }
+                        }
+                        previewBlocked.forEach { blk ->
+                            val targetName = foldDisplayName(resolveOutcomeTargetName(blk, mentionLabels), 8)
+                            val reason = blockedShortReason(blk.reasonCode)
                             Row(
                                 Modifier
                                     .clip(CircleShape)
-                                    .background(if (on) Color(0xFFEDF3FF) else Color.Transparent)
-                                    .border(
-                                        width = if (on) 1.dp else 0.7.dp,
-                                        color = if (on) Color(0xFF3370FF) else Brand.Border,
-                                        shape = CircleShape
-                                    )
-                                    .clickable {
-                                        awakenedAgentIds = if (ag.id in awakenedAgentIds) awakenedAgentIds - ag.id else awakenedAgentIds + ag.id
-                                    }
-                                    .padding(
-                                        start = 2.dp,
-                                        end = if (on) 8.dp else 2.dp,
-                                        top = 2.dp,
-                                        bottom = 2.dp
-                                    ),
+                                    .background(Color(0xFFFEF3F2))
+                                    .border(0.7.dp, Color(0xFFFBD5D5), CircleShape)
+                                    .padding(horizontal = 8.dp, vertical = 3.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Box(Modifier.alpha(if (on) 1f else 0.72f)) {
-                                    Avatar(ag.name, ag.avatarUrl, size = 22.dp)
-                                }
-                                if (on) {
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(
-                                        if (quickAgents.size == 1) "唤起" else foldDisplayName(ag.name, 6),
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = Color(0xFF2B5CE6),
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
-                                    )
-                                }
-                            }
-                        }
-
-                        if (quickAgents.isNotEmpty() && quickMembers.isNotEmpty()) {
-                            Box(Modifier.width(0.8.dp).height(14.dp).background(Brand.Border))
-                        }
-
-                        quickMembers.forEach { mb ->
-                            val mentioned = input.contains("@${mb.name}")
-                            Box(
-                                Modifier
-                                    .clip(CircleShape)
-                                    .border(
-                                        width = if (mentioned) 1.2.dp else 0.6.dp,
-                                        color = if (mentioned) Color(0xFF3370FF) else Color.Transparent,
-                                        shape = CircleShape
-                                    )
-                                    .clickable { insertMention(mb) }
-                                    .padding(1.5.dp)
-                            ) {
-                                Box(Modifier.alpha(if (mentioned) 1f else 0.78f)) {
-                                    Avatar(mb.name, mb.avatarUrl, size = 22.dp)
-                                }
+                                Text(
+                                    "$targetName · $reason",
+                                    fontSize = 11.sp,
+                                    color = Brand.Danger,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                                )
                             }
                         }
                     }
-
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        "@",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (mentionPanelOpen) Color.White else Color(0xFF2B5CE6),
-                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(if (mentionPanelOpen) Color(0xFF3370FF) else Color(0xFFEDF3FF))
-                            .clickable {
-                                if (!mentionPanelOpen) dismissKeyboard()
-                                showMentionPicker = !showMentionPicker
-                            }
-                            .padding(horizontal = 10.dp, vertical = 5.dp)
-                    )
                 }
 
                 replyTo?.let { r ->
@@ -1961,9 +2198,11 @@ fun IssueScreen(
                         contentAlignment = Alignment.Center
                     ) { Icon(Icons.Default.Add, "图片", tint = Brand.Muted, modifier = Modifier.size(22.dp)) }
                     Spacer(Modifier.width(4.dp))
-                    val anyAgentActive = awakenedAgentIds.isNotEmpty() ||
-                        invocableAgents.any { input.contains("@${it.name}") }
-                    val placeholder = if (anyAgentActive) "发消息并唤起智能体…" else "群聊发言，@ 或点头像可唤起…"
+                    val placeholder = when {
+                        replyTo != null -> "回复 ${foldDisplayName(WorkText.actorName(replyTo!!.actorType, replyTo!!.actorId, replyTo!!.actorName), 8)}…"
+                        assigneeAgent != null || assigneeSquad != null -> "发消息，@ 可提及他人…"
+                        else -> "输入消息，@ 可提及智能体或同事…"
+                    }
                     Box(
                         Modifier.weight(1f).heightIn(min = 36.dp).background(Brand.Surface, RoundedCornerShape(18.dp)).padding(horizontal = 14.dp, vertical = 8.dp),
                         contentAlignment = Alignment.CenterStart
@@ -1973,8 +2212,8 @@ fun IssueScreen(
                             value = input,
                             onValueChange = { next ->
                                 input = next
-                                if (trailingAtQuery(next) == null && !showMentionPicker) {
-                                    showMentionPicker = false
+                                if (dismissedAtInput != null && dismissedAtInput != next) {
+                                    dismissedAtInput = null
                                 }
                             },
                             textStyle = TextStyle(fontSize = 14.sp, color = Brand.Ink, lineHeight = 20.sp),
@@ -1984,22 +2223,58 @@ fun IssueScreen(
                         )
                     }
                     Spacer(Modifier.width(6.dp))
+                    Box(
+                        Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(if (mentionPanelOpen) Color(0xFF3370FF) else Color(0xFFEDF3FF))
+                            .clickable {
+                                if (mentionPanelOpen) {
+                                    showMentionPicker = false
+                                    dismissedAtInput = input
+                                } else {
+                                    dismissKeyboard()
+                                    dismissedAtInput = null
+                                    showMentionPicker = true
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "@",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (mentionPanelOpen) Color.White else Color(0xFF2B5CE6),
+                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
                     val canSend = (input.isNotBlank() || images.isNotEmpty()) && !sending && iss != null
                     Box(
                         Modifier.size(36.dp).clip(CircleShape).background(if (canSend) Brand.Ink else Color(0xFFD6DAE2))
                             .clickable(enabled = canSend) {
                                 val rawText = input.trim()
                                 val imgs = images
-                                val parent = replyTo?.let { it.parentId.ifEmpty { it.id } }
+                                // 透传精确的被回复评论 ID，不折叠到线程首条，保留服务端 thread_parent 触发信号
+                                val parent = replyTo?.id
                                 val steer = active?.canSupplement == true && steerMode
-                                val (resolvedContent, suppressIds) = resolveMentionsForSend(
+                                val resolvedContent = resolveMentionsForProtocol(
                                     rawText = rawText,
                                     picked = pickedMentions,
-                                    knownTargets = allKnownTargets,
-                                    awakenedAgentIds = awakenedAgentIds,
-                                    assigneeAgent = assigneeAgent
+                                    knownTargets = allKnownTargets
                                 )
                                 val sendContent = resolvedContent.ifEmpty { "（见图片）" }
+                                // 仅在用户主动点 × 跳过预览芯片时传 suppress_agent_ids，否则完全遵循服务端原生规则
+                                val suppressIds = suppressedAgentIds.filter { sid ->
+                                    triggerPreview.agents.any { it.id == sid }
+                                }
+                                val hasOnlyHumanMention = MENTION_LINK_RE.findAll(sendContent).toList().let { list ->
+                                    list.any { it.groupValues[2] == "member" || it.groupValues[2] == "all" } &&
+                                        list.none { it.groupValues[2] == "agent" || it.groupValues[2] == "squad" }
+                                }
+                                val previewExpectsTrigger = triggerPreview.agents.any { it.id !in suppressIds } ||
+                                    (triggerPreview.agents.isEmpty() && !hasOnlyHumanMention && (assigneeAgent != null || assigneeSquad != null) && !NOTE_PREFIX_RE.containsMatchIn(sendContent))
+                                val sentMentionLabels = extractMentionLabels(sendContent)
                                 val optimistic = TimelineEntry(
                                     id = "local_pending_${System.currentTimeMillis()}",
                                     kind = "comment",
@@ -2019,9 +2294,11 @@ fun IssueScreen(
                                 input = ""
                                 images = emptyList()
                                 replyTo = null
-                                awakenedAgentIds = emptySet()
+                                suppressedAgentIds = emptySet()
+                                triggerPreview = CommentTriggerPreview()
                                 pickedMentions = emptyMap()
                                 showMentionPicker = false
+                                dismissedAtInput = null
                                 sending = true
                                 scope.launch { runCatching { listState.animateScrollToItem(0) } }
                                 scope.launch {
@@ -2036,8 +2313,21 @@ fun IssueScreen(
                                                 api.uploadForIssue(issueId, name, mime, ctx.contentResolver.openInputStream(u)!!.use { it.readBytes() })
                                             }
                                             api.comment(issueId, sendContent, ids, steer, parent, suppressIds)
-                                        }.onSuccess {
-                                            reload++
+                                        }.onSuccess { postRes ->
+                                            val blocked = postRes.triggerOutcomes.filter { it.status == "blocked" }
+                                            val triggered = postRes.triggerOutcomes.any {
+                                                it.status in setOf("queued", "coalesced", "deferred", "steered")
+                                            }
+                                            if (blocked.isNotEmpty()) {
+                                                val first = blocked.first()
+                                                val name = foldDisplayName(resolveOutcomeTargetName(first, sentMentionLabels), 10)
+                                                val reason = blockedShortReason(first.reasonCode)
+                                                AppState.showToast("未触发 $name：$reason", MicroToastIcon.INFO, danger = true)
+                                            }
+                                            if (triggered || (previewExpectsTrigger && blocked.isEmpty())) {
+                                                expectActiveUntilMs = System.currentTimeMillis() + 12_000L
+                                            }
+                                            triggerReload()
                                         }.onFailure { e ->
                                             pendingLocalComment = null
                                             if (input.isBlank() && rawText.isNotEmpty()) input = rawText
@@ -2144,7 +2434,7 @@ fun IssueScreen(
                 onDismiss = { inAppShareTarget = null },
                 onSentInCurrentIssue = { names ->
                     inAppShareTarget = null
-                    reload++
+                    triggerReload()
                     AppState.showToast("已发站内消息提醒 $names")
                 },
                 onCreatedNewIssue = { createdIss, names ->
@@ -2185,6 +2475,7 @@ fun IssueScreen(
 private fun MentionPickerPanel(
     query: String,
     agents: List<MentionTarget>,
+    squads: List<MentionTarget>,
     members: List<MentionTarget>,
     onPick: (MentionTarget) -> Unit,
     onClose: () -> Unit,
@@ -2193,8 +2484,14 @@ private fun MentionPickerPanel(
     val filteredAgents = remember(agents, q) {
         if (q.isEmpty()) agents else agents.filter { it.name.contains(q, ignoreCase = true) }
     }
+    val filteredSquads = remember(squads, q) {
+        if (q.isEmpty()) squads else squads.filter { it.name.contains(q, ignoreCase = true) }
+    }
     val filteredMembers = remember(members, q) {
         if (q.isEmpty()) members else members.filter { it.name.contains(q, ignoreCase = true) }
+    }
+    val showAll = remember(q) {
+        q.isEmpty() || "all".contains(q, ignoreCase = true) || "所有人".contains(q)
     }
     Column(
         Modifier
@@ -2205,7 +2502,7 @@ private fun MentionPickerPanel(
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                if (q.isEmpty()) "选择要 @ 的智能体或同事" else "匹配「@$q」",
+                if (q.isEmpty()) "提及" else "匹配「@$q」",
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.Medium,
                 color = Brand.Muted,
@@ -2218,7 +2515,7 @@ private fun MentionPickerPanel(
         }
         if (filteredAgents.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
-            Text("智能体 · 选中即唤起", fontSize = 10.5.sp, color = Brand.Subtle)
+            Text("智能体", fontSize = 10.5.sp, color = Brand.Subtle)
             Spacer(Modifier.height(6.dp))
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -2233,7 +2530,52 @@ private fun MentionPickerPanel(
                             .padding(vertical = 4.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Avatar(t.name, t.avatarUrl, size = 36.dp)
+                        Box(Modifier.alpha(if (t.offline) 0.55f else 1f)) {
+                            Avatar(t.name, t.avatarUrl, size = 36.dp)
+                            if (t.offline) {
+                                Box(
+                                    Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White)
+                                        .padding(1.5.dp)
+                                ) {
+                                    Box(Modifier.fillMaxSize().clip(CircleShape).background(Color(0xFFB4B9C5)))
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            t.name,
+                            fontSize = 10.5.sp,
+                            color = if (t.offline) Brand.Subtle else Brand.InkSoft,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            }
+        }
+        if (filteredSquads.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Text("小队", fontSize = 10.5.sp, color = Brand.Subtle)
+            Spacer(Modifier.height(6.dp))
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                filteredSquads.forEach { t ->
+                    Column(
+                        Modifier
+                            .width(58.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onPick(t) }
+                            .padding(vertical = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Avatar(t.name, t.avatarUrl, size = 34.dp)
                         Spacer(Modifier.height(4.dp))
                         Text(
                             t.name,
@@ -2247,14 +2589,43 @@ private fun MentionPickerPanel(
                 }
             }
         }
-        if (filteredMembers.isNotEmpty()) {
-            Spacer(Modifier.height(10.dp))
-            Text("同事 · 仅通知对方，不打扰智能体", fontSize = 10.5.sp, color = Brand.Subtle)
+        if (filteredMembers.isNotEmpty() || showAll) {
+            Spacer(Modifier.height(8.dp))
+            Text("同事", fontSize = 10.5.sp, color = Brand.Subtle)
             Spacer(Modifier.height(6.dp))
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                if (showAll) {
+                    Column(
+                        Modifier
+                            .width(54.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onPick(MentionTarget("all", "all", "all", null)) }
+                            .padding(vertical = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(
+                            Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFEDF3FF)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("@", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF2B5CE6))
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "所有人",
+                            fontSize = 10.5.sp,
+                            color = Brand.InkSoft,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
                 filteredMembers.forEach { t ->
                     Column(
                         Modifier
@@ -2278,8 +2649,8 @@ private fun MentionPickerPanel(
                 }
             }
         }
-        if (filteredAgents.isEmpty() && filteredMembers.isEmpty()) {
-            Text("没有匹配的成员或智能体", fontSize = 12.sp, color = Brand.Subtle, modifier = Modifier.padding(vertical = 10.dp))
+        if (filteredAgents.isEmpty() && filteredSquads.isEmpty() && filteredMembers.isEmpty() && !showAll) {
+            Text("无匹配对象", fontSize = 12.sp, color = Brand.Subtle, modifier = Modifier.padding(vertical = 10.dp))
         }
     }
 }

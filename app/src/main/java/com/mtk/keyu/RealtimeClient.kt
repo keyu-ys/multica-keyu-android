@@ -122,6 +122,7 @@ object RealtimeClient {
                         .ifEmpty { p?.optJSONObject("issue")?.optString("id").orEmpty() }
                         .ifEmpty { p?.optJSONObject("comment")?.optString("issue_id").orEmpty() }
                         .ifEmpty { p?.optJSONObject("item")?.optString("issue_id").orEmpty() }
+                        .ifEmpty { p?.optJSONObject("task")?.optString("issue_id").orEmpty() }
                     val sessionId = p?.optString("chat_session_id").orEmpty()
                         .ifEmpty { p?.optString("session_id").orEmpty() }
                         .ifEmpty { p?.optJSONObject("session")?.optString("id").orEmpty() }

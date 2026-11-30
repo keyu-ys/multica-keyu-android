@@ -254,6 +254,22 @@ object AppState {
     fun invocableAgents(): List<Agent> = synchronized(agentMap) { agentMap.values.filter { it.canInvoke } }
     fun canInvokeAgent(id: String): Boolean = synchronized(agentMap) { agentMap[id]?.canInvoke == true }
 
+    private val squadMap = linkedMapOf<String, Squad>()
+    val squadsVersion = mutableIntStateOf(0)
+    fun updateSquads(list: List<Squad>) {
+        synchronized(squadMap) {
+            squadMap.clear()
+            list.forEach { squadMap[it.id] = it }
+        }
+        onMain { squadsVersion.intValue++ }
+    }
+    fun squad(id: String): Squad? = synchronized(squadMap) { squadMap[id] }
+    fun squadName(id: String): String? = synchronized(squadMap) { squadMap[id]?.name }
+    fun allSquads(): List<Squad> = synchronized(squadMap) { squadMap.values.toList() }
+    fun invocableSquads(): List<Squad> = synchronized(squadMap) {
+        squadMap.values.filter { s -> s.leaderId.isEmpty() || canInvokeAgent(s.leaderId) }
+    }
+
     private val runtimeMap = linkedMapOf<String, AgentRuntime>()
     val runtimesVersion = mutableIntStateOf(0)
     val runtimeModelsCache = java.util.concurrent.ConcurrentHashMap<String, RuntimeModelCatalog>()
