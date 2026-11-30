@@ -7,6 +7,7 @@ import android.content.SharedPreferences
 import android.content.pm.ServiceInfo
 import android.os.IBinder
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import java.io.File
 
 /**
@@ -19,16 +20,21 @@ class ReplyService : Service() {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private lateinit var prefs: SharedPreferences
     private lateinit var api: Api
-    private val seen = mutableSetOf<String>()
+    private val lastSeenSessionAt = mutableMapOf<String, String>()
+    private var sessionsPrimed = false
     private val autoInstalled = mutableSetOf<String>()
     private val seenInbox = mutableSetOf<String>()
+    private var newestInboxAt = ""
     private var inboxPrimed = false
+    private val wake = Channel<Unit>(Channel.CONFLATED)
+    @Volatile private var inboxDirty = true
 
     override fun onCreate() {
         super.onCreate()
         android.util.Log.i("MFLOAT", "ReplyService onCreate")
         Notify.ensure(this)
         prefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
+        AppState.hydrateMuted(prefs)
         api = Api(prefs)
         AppState.notifRunning.value = true
         startForeground(1, Notify.ongoing(this, "后台接收智能体回复"), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
@@ -40,31 +46,75 @@ class ReplyService : Service() {
             api.refresh()
             api.agents()
             val list = api.sessions()
-            list.forEach { if (it.unread) seen.add("${it.id}@${it.updatedAt}") }
-            updateUnread(list.count { it.unread })
+            list.forEach { lastSeenSessionAt[it.id] = it.updatedAt }
+            sessionsPrimed = true
+            updateUnread(list.count { it.unread && !AppState.isSessionMuted(prefs, it.id) })
+        }.onFailure { e ->
+            android.util.Log.w("MFLOAT", "ReplyService prime error: ${e.message}")
+        }
+        // 实时通道收到聊天/任务/收件箱事件时立刻唤醒，平时只做低频兜底轮询
+        launch {
+            RealtimeClient.events.collect { ev ->
+                val t = ev.type
+                if (t.startsWith("inbox:")) inboxDirty = true
+                if (t.startsWith("chat:") || t.startsWith("task:") || t.startsWith("inbox:")) wake.trySend(Unit)
+            }
         }
         var round = 0
+        var lastPollMs = 0L
+        var lastAgentsMs = System.currentTimeMillis()
+        var lastOtaMs = 0L
+        var lastInboxMs = 0L
         while (isActive) {
-            val fast = (System.currentTimeMillis() - AppState.lastSentAtMs) < 180_000L || AppState.workingStatus.value != null
-            delay(if (fast) 4_000L else 15_000L)
+            if (api.loggedIn && !RealtimeClient.connected.value) RealtimeClient.start(prefs)
+            val live = RealtimeClient.connected.value
+            val fast = (System.currentTimeMillis() - AppState.lastSentAtMs) < 180_000L ||
+                AppState.workingStatus.value != null ||
+                AppState.runningTasks.isNotEmpty() ||
+                AppState.bubbleRunning.value
+            // 实时通道在线：30 秒兜底；不在线：沿用原来的 4 / 12 秒轮询
+            val wait = if (live) 30_000L else if (fast) 4_000L else 12_000L
+            val woke = withTimeoutOrNull(wait) { wake.receive() } != null
+            if (woke) delay(800L) // 合并一串连发事件，只拉一次
+            val gap = System.currentTimeMillis() - lastPollMs
+            if (gap < 2_000L) delay(2_000L - gap)
+            lastPollMs = System.currentTimeMillis()
             round++
             if (!api.loggedIn) continue
             runCatching {
-                if (round % 40 == 0) api.agents()
-                if (round == 1 || round % 15 == 0) {
+                val now = System.currentTimeMillis()
+                if (now - lastAgentsMs >= 5 * 60_000L) { lastAgentsMs = now; api.agents() }
+                if (lastOtaMs == 0L || now - lastOtaMs >= 5 * 60_000L) {
+                    lastOtaMs = now
                     launch { AutoUpdater.check(this@ReplyService, api, prefs, manual = false) }
                 }
-                if (round % 2 == 1) runCatching { pollInbox() }
+                val needInbox = inboxDirty || now - lastInboxMs >= 60_000L || (!live && round % 2 == 1)
+                if (needInbox) {
+                    inboxDirty = false
+                    lastInboxMs = now
+                    runCatching { pollInbox() }
+                }
                 val sessions = api.sessions()
                 api.pendingTasks()
-                updateUnread(sessions.count { it.unread })
-                for (s in sessions) {
-                    val key = "${s.id}@${s.updatedAt}"
-                    if (!s.unread || key in seen) continue
-                    seen.add(key)
+                updateUnread(sessions.count { it.unread && !AppState.isSessionMuted(prefs, it.id) })
 
-                    // 前台正查看该会话时免打扰
-                    if (AppState.appInForeground && AppState.foregroundSessionId == s.id) {
+                if (!sessionsPrimed) {
+                    sessions.forEach { lastSeenSessionAt[it.id] = it.updatedAt }
+                    sessionsPrimed = true
+                    return@runCatching
+                }
+
+                for (s in sessions) {
+                    val prevAt = lastSeenSessionAt[s.id]
+                    if (prevAt == s.updatedAt) continue
+                    lastSeenSessionAt[s.id] = s.updatedAt
+
+                    // 只要本设备观测到新的智能体回复（lastRole == "assistant"），即使网页端或其他设备已标已读，
+                    // 只要本机未停留在前台查看该会话且未免打扰，仍照常触发本机通知与悬浮弹窗
+                    val isNewAssistantReply = s.lastRole == "assistant" || (s.lastRole.isEmpty() && s.unread)
+                    if (!isNewAssistantReply) continue
+
+                    if ((AppState.appInForeground && AppState.foregroundSessionId == s.id) || AppState.isSessionMuted(prefs, s.id)) {
                         AppState.workingStatus.value = null
                         continue
                     }
@@ -75,13 +125,15 @@ class ReplyService : Service() {
                     val agentName = AppState.agentName(s.agentId)
                         ?: runCatching { api.agents(); AppState.agentName(s.agentId) }.getOrNull()
                         ?: "智能体"
-                    val summary = Notify.cleanSummary(lastMsg?.content.orEmpty(), apkAtt != null, imgCount)
+                    val rawSummary = lastMsg?.content?.ifBlank { s.lastContent } ?: s.lastContent
+                    val summary = Notify.cleanSummary(rawSummary, apkAtt != null, imgCount)
 
+                    android.util.Log.i("MFLOAT", "New reply detected sid=${s.id} bubble=${AppState.bubbleRunning.value} fg=${AppState.appInForeground} unread=${s.unread}")
                     AppState.workingStatus.value = null
-                    Notify.reply(this@ReplyService, s.id, agentName, s.title, summary)
+                    runCatching { Notify.reply(this@ReplyService, s.id, agentName, s.title, summary) }
 
-                    // 悬浮球开启且开启了气泡提醒 → 球变翠绿 ✓ 并弹出完成提醒气泡
-                    if (AppState.bubbleRunning.value && prefs.getBoolean("bubble_alert", true)) {
+                    // 悬浮球开启且开启了气泡提醒 → 球变翠绿 ✓ 并弹出完成提醒气泡（切到其他 App 时也能即时看到）
+                    if (AppState.bubbleRunning.value && prefs.getBoolean("bubble_alert", true) && !AppState.appInForeground) {
                         val agentObj = AppState.agent(s.agentId)
                         val notice = AppState.CompletionNotice(
                             sessionId = s.id,
@@ -107,20 +159,56 @@ class ReplyService : Service() {
         }
     }
 
-    /** 收件箱：只对「与我相关」的新未读发通知；首轮只记录不提醒，避免开机刷屏。 */
+    /** 收件箱：只对「与我相关」的新动态发通知与悬浮提醒；首轮只记录基线不刷屏。 */
     private fun pollInbox() {
         runCatching { api.members() }
-        val items = api.inbox()
+        val items = WorkCache.applyRecentReads(api.inbox())
         WorkCache.items = items
         AppState.workUnread.intValue = workUnreadOf(items)
-        val fresh = items.filter { !it.read && WorkText.isRelevant(it) && it.id !in seenInbox }
-        fresh.forEach { seenInbox.add(it.id) }
-        if (!inboxPrimed) { inboxPrimed = true; return }
+        val myUserId = prefs.getString("user_id", "").orEmpty()
+        if (!inboxPrimed) {
+            items.forEach { seenInbox.add(it.id) }
+            newestInboxAt = items.maxOfOrNull { it.createdAt }.orEmpty()
+            inboxPrimed = true
+            return
+        }
+        val fresh = items.filter { item ->
+            item.id !in seenInbox &&
+                WorkText.isRelevant(item) &&
+                !(item.actorType == "member" && myUserId.isNotEmpty() && item.actorId == myUserId) &&
+                (!item.read || (newestInboxAt.isNotEmpty() && item.createdAt > newestInboxAt))
+        }
+        items.forEach { seenInbox.add(it.id) }
+        val maxAt = items.maxOfOrNull { it.createdAt }.orEmpty()
+        if (maxAt > newestInboxAt) newestInboxAt = maxAt
         if (!prefs.getBoolean("work_notify", true)) return
         fresh.groupBy { it.issueId.ifEmpty { it.id } }.values.forEach { group ->
             val latest = group.maxBy { it.createdAt }
             if (AppState.appInForeground && AppState.foregroundIssueId == latest.issueId && latest.issueId.isNotEmpty()) return@forEach
-            Notify.work(this, latest)
+            if (AppState.isIssueMuted(prefs, latest.issueId.ifEmpty { latest.id })) return@forEach
+            android.util.Log.i("MFLOAT", "New work event issue=${latest.issueId} bubble=${AppState.bubbleRunning.value} fg=${AppState.appInForeground}")
+            runCatching { Notify.work(this, latest) }
+
+            // 悬浮助手运行且在后台时，工作模块的新回复/@我也同步弹出悬浮提醒卡片
+            if (AppState.bubbleRunning.value && prefs.getBoolean("bubble_alert", true) && !AppState.appInForeground) {
+                val actor = WorkText.actorName(latest.actorType, latest.actorId)
+                val avatar = WorkText.actorAvatar(latest.actorType, latest.actorId).orEmpty()
+                val title = latest.title.ifEmpty { "工作动态" }
+                val summary = if (latest.body.isNotBlank() && latest.type in setOf("new_comment", "mentioned")) {
+                    "$title · " + Notify.cleanSummary(latest.body, false, 0)
+                } else {
+                    "$title · ${WorkText.inboxVerb(latest)}"
+                }
+                val notice = AppState.CompletionNotice(
+                    issueId = latest.issueId,
+                    agentName = actor,
+                    avatarUrl = avatar,
+                    summary = summary
+                )
+                AppState.completionNotice.value = notice
+                AppState.notifyBubble()
+                FloatPanelOverlay.showCompletion(applicationContext, notice)
+            }
         }
     }
 
@@ -174,6 +262,7 @@ class ReplyService : Service() {
 
     override fun onDestroy() {
         AppState.notifRunning.value = false
+        if (!AppState.appInForeground) RealtimeClient.stop()
         scope.cancel()
         super.onDestroy()
     }

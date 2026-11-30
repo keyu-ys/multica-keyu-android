@@ -23,8 +23,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -34,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -92,6 +94,10 @@ private class HeightBridge(private val onHeight: (Int) -> Unit) {
 /** 沙箱 WebView：无本地文件/内容访问、不允许页面内跳转（用户点链接时交给系统浏览器）。 */
 @SuppressLint("SetJavaScriptEnabled")
 private fun sandboxWebView(ctx: Context, zoomable: Boolean, onHeight: ((Int) -> Unit)?): WebView = WebView(ctx).apply {
+    layoutParams = android.view.ViewGroup.LayoutParams(
+        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+        android.view.ViewGroup.LayoutParams.MATCH_PARENT
+    )
     setBackgroundColor(AColor.WHITE)
     isVerticalScrollBarEnabled = zoomable
     isHorizontalScrollBarEnabled = false
@@ -126,11 +132,12 @@ private const val BASE_URL = "https://preview.multica.local/"
 
 /**
  * 富代码块卡片（与网页端一致的两种：```html 网页预览、```mermaid 流程图）。
- * 标题栏常驻：类型/标题 · 预览|源码 切换 · 复制 · 全屏。预览高度跟随内容，最高 520dp，更长的点全屏看。
+ * 极简原生顶栏：标题 · 源码切换图标 · 全屏图标，去掉网页式小文字按钮。
  */
 @Composable
 fun RichFenceCard(kind: String, body: String, title: String?) {
     val ctx = LocalContext.current
+    val view = LocalView.current
     val isMermaid = kind == "mermaid"
     val doc = remember(body, kind) { if (isMermaid) mermaidDocument(body) else wrapHtmlDocument(body) }
     val key = remember(doc) { doc.hashCode() }
@@ -140,95 +147,179 @@ fun RichFenceCard(kind: String, body: String, title: String?) {
     var copied by remember(key) { mutableStateOf(false) }
     LaunchedEffect(copied) { if (copied) { delay(1400); copied = false } }
     val shape = RoundedCornerShape(12.dp)
+    val cardTitle = title?.takeIf { it.isNotBlank() } ?: if (isMermaid) "流程图" else "交互预览"
 
-    Column(Modifier.fillMaxWidth().clip(shape).border(1.dp, Brand.Border, shape).background(Color.White)) {
+    Column(Modifier.fillMaxWidth().clip(shape).border(0.8.dp, Brand.Border, shape).background(Color.White)) {
         Row(
-            Modifier.fillMaxWidth().background(Color(0xFFF4F5F8)).padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+            Modifier.fillMaxWidth().background(Color.White).padding(start = 12.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                title?.takeIf { it.isNotBlank() } ?: if (isMermaid) "流程图" else "HTML 预览",
-                fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Brand.InkSoft,
+                cardTitle,
+                fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = Brand.InkSoft,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
             )
-            Row(Modifier.clip(RoundedCornerShape(7.dp)).background(Color(0xFFE6E8EF)).padding(2.dp)) {
-                listOf(false to "预览", true to "源码").forEach { (src, label) ->
-                    Text(
-                        label, fontSize = 11.sp,
-                        color = if (showSource == src) Brand.Navy else Brand.Muted,
-                        fontWeight = if (showSource == src) FontWeight.SemiBold else FontWeight.Normal,
-                        modifier = Modifier.clip(RoundedCornerShape(5.dp))
-                            .background(if (showSource == src) Color.White else Color.Transparent)
-                            .clickable { showSource = src }
-                            .padding(horizontal = 8.dp, vertical = 2.dp)
-                    )
+            if (showSource) {
+                val copyTint = if (copied) Brand.Success else Brand.InkSoft
+                Box(
+                    Modifier
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Brand.Surface)
+                        .clickable {
+                            view.tickHaptic()
+                            (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText(kind, body))
+                            copied = true
+                            AppState.showToast("已复制")
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (copied) AppIcons.Check(copyTint, 13.dp) else AppIcons.CopyDoc(copyTint, 14.dp)
                 }
+                Spacer(Modifier.width(6.dp))
             }
-            ChromeButton(if (copied) "已复制" else "复制", if (copied) Brand.Success else Brand.Navy) {
-                (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText(kind, body))
-                copied = true
+            Box(
+                Modifier
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (showSource) Brand.LavenderSoft else Brand.Surface)
+                    .clickable {
+                        view.tickHaptic()
+                        showSource = !showSource
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                AppIcons.CodeBrackets(if (showSource) Brand.Navy else Brand.InkSoft, 14.dp)
             }
-            ChromeButton("全屏", Brand.Navy) { full = true }
+            Spacer(Modifier.width(6.dp))
+            Box(
+                Modifier
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Brand.Surface)
+                    .clickable {
+                        view.tickHaptic()
+                        full = true
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                AppIcons.Expand(Brand.InkSoft, 14.dp)
+            }
         }
+        HorizontalDivider(color = Brand.Border, thickness = 0.5.dp)
         if (showSource) {
+            val srcHScroll = rememberScrollState()
             Text(
                 body, fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 18.sp, color = Brand.InkSoft,
-                modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState())
-                    .horizontalScroll(rememberScrollState()).padding(12.dp)
+                modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp)
+                    .claimHorizontalGestures(enabled = srcHScroll.maxValue > 0)
+                    .verticalScroll(rememberScrollState())
+                    .horizontalScroll(srcHScroll).padding(12.dp)
             )
         } else {
             val h = if (heightDp > 0) heightDp.coerceIn(48, 520) else 140
-            Box(Modifier.fillMaxWidth().height(h.dp)) {
+            Box(Modifier.fillMaxWidth().height(h.dp).claimHorizontalGestures(enabled = true)) {
                 AndroidView(
                     factory = { c ->
+                        val touchSlop = android.view.ViewConfiguration.get(c).scaledTouchSlop
+                        var sx = 0f
+                        var sy = 0f
                         sandboxWebView(c, zoomable = false) { px ->
                             if (px > 0) { heightDp = px + 2; webHeightCache[key] = px + 2 }
-                        }.also { it.loadDataWithBaseURL(BASE_URL, doc, "text/html", "utf-8", null) }
+                        }.also { wv ->
+                            wv.setOnTouchListener { v, ev ->
+                                when (ev.actionMasked) {
+                                    android.view.MotionEvent.ACTION_DOWN -> {
+                                        sx = ev.x; sy = ev.y
+                                    }
+                                    android.view.MotionEvent.ACTION_MOVE -> {
+                                        val dx = kotlin.math.abs(ev.x - sx)
+                                        val dy = kotlin.math.abs(ev.y - sy)
+                                        if (dx > touchSlop && dx > dy * 1.15f) {
+                                            v.parent?.requestDisallowInterceptTouchEvent(true)
+                                        }
+                                    }
+                                    android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                                        v.parent?.requestDisallowInterceptTouchEvent(false)
+                                    }
+                                }
+                                false
+                            }
+                            wv.loadDataWithBaseURL(BASE_URL, doc, "text/html", "utf-8", null)
+                        }
                     },
                     onRelease = { it.destroy() },
                     modifier = Modifier.fillMaxSize()
                 )
                 if (heightDp == 0) CircularProgressIndicator(Modifier.align(Alignment.Center).size(18.dp), strokeWidth = 2.dp, color = Brand.Lavender)
                 if (heightDp > 520) {
-                    Text(
-                        "内容较长 · 全屏查看", fontSize = 11.sp, color = Brand.Navy, fontWeight = FontWeight.Medium,
-                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp)
-                            .clip(RoundedCornerShape(10.dp)).background(Color(0xEEFFFFFF)).border(0.6.dp, Brand.Border, RoundedCornerShape(10.dp))
-                            .clickable { full = true }.padding(horizontal = 10.dp, vertical = 3.dp)
-                    )
+                    Row(
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 8.dp)
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(Color(0xF2FFFFFF))
+                            .border(0.6.dp, Brand.Border, RoundedCornerShape(99.dp))
+                            .clickable {
+                                view.tickHaptic()
+                                full = true
+                            }
+                            .padding(horizontal = 11.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        AppIcons.Expand(Brand.Navy, 12.dp)
+                        Text("展开全屏", fontSize = 11.sp, color = Brand.Navy, fontWeight = FontWeight.Medium)
+                    }
                 }
             }
         }
     }
     if (full) {
         Dialog(onDismissRequest = { full = false }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-            Column(Modifier.fillMaxSize().background(Color.White)) {
-                Row(
-                    Modifier.fillMaxWidth().statusBarsPadding().padding(start = 16.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(title?.takeIf { it.isNotBlank() } ?: if (isMermaid) "流程图" else "HTML 预览", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Brand.Ink, modifier = Modifier.weight(1f))
-                    IconButton(onClick = { full = false }, modifier = Modifier.size(34.dp).clip(CircleShape).background(Brand.Surface)) {
-                        Icon(Icons.Default.Close, "关闭", tint = Brand.Ink, modifier = Modifier.size(18.dp))
+            LightDialogSystemBars()
+            Box(Modifier.fillMaxSize()) {
+                Column(Modifier.fillMaxSize().background(Color.White)) {
+                    Row(
+                        Modifier.fillMaxWidth().statusBarsPadding().padding(start = 4.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = { full = false }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Brand.Ink)
+                        }
+                        Text(cardTitle, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Brand.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        IconButton(onClick = {
+                            view.tickHaptic()
+                            showSource = !showSource
+                        }) {
+                            AppIcons.CodeBrackets(if (showSource) Brand.Navy else Brand.InkSoft, 18.dp)
+                        }
+                        val copyTint = if (copied) Brand.Success else Brand.InkSoft
+                        IconButton(onClick = {
+                            view.tickHaptic()
+                            (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText(kind, body))
+                            copied = true
+                            AppState.showToast("已复制")
+                        }) {
+                            if (copied) AppIcons.Check(copyTint, 16.dp) else AppIcons.CopyDoc(copyTint, 18.dp)
+                        }
+                    }
+                    HorizontalDivider(color = Brand.Border, thickness = 0.5.dp)
+                    if (showSource) {
+                        Text(
+                            body, fontFamily = FontFamily.Monospace, fontSize = 12.5.sp, lineHeight = 19.sp, color = Brand.InkSoft,
+                            modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState()).padding(14.dp)
+                        )
+                    } else {
+                        AndroidView(
+                            factory = { c -> sandboxWebView(c, zoomable = true, onHeight = null).also { it.loadDataWithBaseURL(BASE_URL, doc, "text/html", "utf-8", null) } },
+                            onRelease = { it.destroy() },
+                            modifier = Modifier.weight(1f).fillMaxSize()
+                        )
                     }
                 }
-                AndroidView(
-                    factory = { c -> sandboxWebView(c, zoomable = true, onHeight = null).also { it.loadDataWithBaseURL(BASE_URL, doc, "text/html", "utf-8", null) } },
-                    onRelease = { it.destroy() },
-                    modifier = Modifier.fillMaxSize()
-                )
+                MicroToastHost()
             }
         }
     }
 }
-
-@Composable
-internal fun ChromeButton(label: String, color: Color, onClick: () -> Unit) {
-    Text(
-        label, fontSize = 11.sp, color = color, fontWeight = FontWeight.Medium,
-        modifier = Modifier.padding(start = 4.dp).clip(RoundedCornerShape(6.dp)).clickable(onClick = onClick).padding(horizontal = 6.dp, vertical = 3.dp)
-    )
-}
-
-@Suppress("unused")
-private fun Uri.isWeb() = scheme == "http" || scheme == "https"

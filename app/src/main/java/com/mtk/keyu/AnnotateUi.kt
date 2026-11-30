@@ -16,6 +16,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -23,6 +25,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -45,10 +48,19 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+
+data class CollageSession(
+    val frames: List<FrameCollage.CapturedFrame>,
+    val totalDurationMs: Long,
+    val tempDir: File?
+)
 
 private enum class DrawTool { PEN, RECT }
 private data class Mark(val tool: DrawTool, val color: Color, val points: List<Offset>)
@@ -59,9 +71,9 @@ private val MarkColors = listOf(
     Color(0xFFB2BEE2), // 品牌淡紫
 )
 
-/** 极简沉浸式全屏截图标注页：等比画布精准圈注 + 极简文字表达。 */
+/** 极简沉浸式全屏截图标注页：支持单图圈注与连续录帧拼图（可切换密度档位、剔除多余帧并圈注）。 */
 @Composable
-fun AnnotateUi(shotPath: String?, onClose: () -> Unit) {
+fun AnnotateUi(shotPath: String?, collage: CollageSession? = null, onClose: () -> Unit) {
     val ctx = LocalContext.current
     val density = LocalDensity.current
     val focusManager = LocalFocusManager.current
@@ -70,8 +82,22 @@ fun AnnotateUi(shotPath: String?, onClose: () -> Unit) {
         focusManager.clearFocus(force = true)
         keyboard?.hide()
     }
-    val shot = remember(shotPath) { shotPath?.let { File(it) }?.takeIf { it.exists() } }
-    val bmp = remember(shot) { shot?.let { BitmapFactory.decodeFile(it.absolutePath)?.asImageBitmap() } }
+
+    var currentShot by remember(shotPath) { mutableStateOf(shotPath?.let { File(it) }?.takeIf { it.exists() }) }
+    var bmp by remember(shotPath) { mutableStateOf(currentShot?.let { BitmapFactory.decodeFile(it.absolutePath)?.asImageBitmap() }) }
+
+    // 录帧拼图状态：默认标准档 ≤9 格，支持切 4 / 9 / 12 格与单帧剔除
+    var maxFrames by remember(collage) { mutableIntStateOf(9) }
+    var excludedIds by remember(collage) { mutableStateOf<Set<Int>>(emptySet()) }
+    var restitching by remember(collage) { mutableStateOf(false) }
+    var collageInitialized by remember(collage) { mutableStateOf(false) }
+
+    val selectedFrames = remember(collage, maxFrames, excludedIds) {
+        collage?.let { FrameCollage.selectFrames(it.frames, excludedIds, maxFrames) } ?: emptyList()
+    }
+    val selectedOrderById = remember(selectedFrames) {
+        selectedFrames.mapIndexed { idx, f -> f.id to (idx + 1) }.toMap()
+    }
 
     var tool by remember { mutableStateOf(DrawTool.PEN) }
     var activeColor by remember { mutableStateOf(MarkColors[0]) }
@@ -79,6 +105,35 @@ fun AnnotateUi(shotPath: String?, onClose: () -> Unit) {
     var activePoints by remember { mutableStateOf<List<Offset>>(emptyList()) }
     var note by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
+
+    LaunchedEffect(collage, maxFrames, excludedIds) {
+        if (collage == null) return@LaunchedEffect
+        if (!collageInitialized) {
+            collageInitialized = true
+            return@LaunchedEffect
+        }
+        val toRender = FrameCollage.selectFrames(collage.frames, excludedIds, maxFrames)
+        if (toRender.isEmpty()) return@LaunchedEffect
+        restitching = true
+        val prevFile = currentShot
+        val nextPair = withContext(Dispatchers.IO) {
+            val dir = File(ctx.cacheDir, "shots").apply { mkdirs() }
+            val out = File(dir, "collage_${System.currentTimeMillis()}.jpg")
+            val rendered = FrameCollage.renderCollage(toRender, collage.totalDurationMs, out)
+            val decoded = rendered?.let { BitmapFactory.decodeFile(it.absolutePath)?.asImageBitmap() }
+            if (rendered != null && decoded != null) rendered to decoded else null
+        }
+        if (nextPair != null) {
+            currentShot = nextPair.first
+            bmp = nextPair.second
+            marks.clear()
+            activePoints = emptyList()
+            if (prevFile != null && prevFile.absolutePath != nextPair.first.absolutePath) {
+                prevFile.delete()
+            }
+        }
+        restitching = false
+    }
 
     val statusBarTopDp = remember {
         val resId = ctx.resources.getIdentifier("status_bar_height", "dimen", "android")
@@ -92,6 +147,11 @@ fun AnnotateUi(shotPath: String?, onClose: () -> Unit) {
     }
 
     val indexNum = Outbox.items.size + 1
+
+    fun cleanupTemps(deleteCurrent: Boolean) {
+        if (deleteCurrent) currentShot?.delete()
+        collage?.tempDir?.deleteRecursively()
+    }
 
     fun flatten(): File? {
         val b = bmp?.asAndroidBitmap() ?: return null
@@ -123,8 +183,12 @@ fun AnnotateUi(shotPath: String?, onClose: () -> Unit) {
             }
         }
         val dir = File(ctx.cacheDir, "shots").apply { mkdirs() }
-        val f = File(dir, "annotated_${System.currentTimeMillis()}.png")
-        f.outputStream().use { out.compress(Bitmap.CompressFormat.PNG, 94, it) }
+        val isCollage = collage != null
+        val f = File(dir, if (isCollage) "collage_annotated_${System.currentTimeMillis()}.jpg" else "annotated_${System.currentTimeMillis()}.png")
+        f.outputStream().use {
+            if (isCollage) out.compress(Bitmap.CompressFormat.JPEG, 86, it)
+            else out.compress(Bitmap.CompressFormat.PNG, 94, it)
+        }
         out.recycle()
         return f
     }
@@ -134,7 +198,7 @@ fun AnnotateUi(shotPath: String?, onClose: () -> Unit) {
         if (bmp == null && trimmed.isEmpty()) return false
         val f = if (bmp != null) flatten() else null
         Outbox.add(f, trimmed)
-        shot?.delete()
+        cleanupTemps(deleteCurrent = true)
         return true
     }
 
@@ -151,11 +215,15 @@ fun AnnotateUi(shotPath: String?, onClose: () -> Unit) {
                 fontSize = 15.sp,
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
-                    .clickable { shot?.delete(); onClose() }
+                    .clickable { cleanupTemps(deleteCurrent = true); onClose() }
                     .padding(horizontal = 4.dp, vertical = 6.dp)
             )
             Text(
-                if (bmp != null) "截图 $indexNum" else "速记 $indexNum",
+                when {
+                    collage != null -> "录帧拼图 ${selectedFrames.size}/${collage.frames.size}"
+                    bmp != null -> "截图 $indexNum"
+                    else -> "速记 $indexNum"
+                },
                 color = Color.White,
                 fontSize = 15.5.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -178,6 +246,41 @@ fun AnnotateUi(shotPath: String?, onClose: () -> Unit) {
             }
         }
 
+        if (collage != null && collage.frames.size > 4) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFF181B22))
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    DrawToolChip("精简 ≤4", maxFrames == 4) { maxFrames = 4 }
+                    DrawToolChip("标准 ≤9", maxFrames == 9) { maxFrames = 9 }
+                    DrawToolChip("详细 ≤12", maxFrames == 12) { maxFrames = 12 }
+                }
+                if (restitching) {
+                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.6.dp, color = Brand.Lavender)
+                } else if (excludedIds.isNotEmpty()) {
+                    Text(
+                        "恢复全部",
+                        color = Brand.Lavender,
+                        fontSize = 12.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { excludedIds = emptySet() }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+        }
+
         Box(
             Modifier
                 .weight(1f)
@@ -185,16 +288,18 @@ fun AnnotateUi(shotPath: String?, onClose: () -> Unit) {
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { dismissKeyboard() },
             contentAlignment = Alignment.Center
         ) {
-            if (bmp != null) {
-                val ratio = bmp.width.toFloat() / bmp.height.toFloat()
+            val curBmp = bmp
+            if (curBmp != null) {
+                val ratio = (curBmp.width.toFloat() / curBmp.height.toFloat()).coerceIn(0.25f, 4f)
+                val corner = if (collage != null) 10.dp else 18.dp
                 Box(
                     Modifier
-                        .padding(horizontal = 20.dp, vertical = 6.dp)
-                        .aspectRatio(ratio, matchHeightConstraintsFirst = true)
-                        .clip(RoundedCornerShape(18.dp))
-                        .border(1.dp, Color(0x30FFFFFF), RoundedCornerShape(18.dp))
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .aspectRatio(ratio, matchHeightConstraintsFirst = ratio < 1f)
+                        .clip(RoundedCornerShape(corner))
+                        .border(1.dp, Color(0x30FFFFFF), RoundedCornerShape(corner))
                 ) {
-                    Image(bmp, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
+                    Image(curBmp, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
                     Canvas(
                         Modifier
                             .fillMaxSize()
@@ -258,6 +363,79 @@ fun AnnotateUi(shotPath: String?, onClose: () -> Unit) {
             }
         }
 
+        // 录帧候选帧条：点按单帧可一键剔除或恢复
+        if (collage != null && collage.frames.size > 1) {
+            LazyRow(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
+                contentPadding = PaddingValues(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                items(collage.frames, key = { it.id }) { frame ->
+                    val isExcluded = frame.id in excludedIds
+                    val orderNum = selectedOrderById[frame.id]
+                    val thumb = remember(frame.id) {
+                        val o = BitmapFactory.Options().apply { inSampleSize = 4 }
+                        runCatching { BitmapFactory.decodeFile(frame.file.absolutePath, o)?.asImageBitmap() }.getOrNull()
+                    }
+                    Box(
+                        Modifier
+                            .size(width = 42.dp, height = 58.dp)
+                            .alpha(if (isExcluded) 0.30f else if (orderNum != null) 1f else 0.58f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFF1C202B))
+                            .border(
+                                width = if (orderNum != null) 1.6.dp else 0.7.dp,
+                                color = if (orderNum != null) Color.White else Color(0x40FFFFFF),
+                                shape = RoundedCornerShape(8.dp)
+                            )
+                            .clickable {
+                                if (isExcluded) {
+                                    excludedIds = excludedIds - frame.id
+                                } else {
+                                    val remaining = collage.frames.count { it.id !in excludedIds && it.id != frame.id }
+                                    if (remaining >= 1) excludedIds = excludedIds + frame.id
+                                }
+                            }
+                    ) {
+                        if (thumb != null) {
+                            Image(thumb, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                        }
+                        Box(
+                            Modifier
+                                .align(Alignment.TopStart)
+                                .padding(2.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(Color(0xCC0B0D13))
+                                .padding(horizontal = 3.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = if (isExcluded) "✕" else if (orderNum != null) "#$orderNum" else "·",
+                                color = if (orderNum != null) Color(0xFFFBBF24) else Color(0xFFA8B0BF),
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Box(
+                            Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .background(Color(0xB80B0D13))
+                                .padding(vertical = 1.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = String.format(Locale.US, "%.1fs", frame.elapsedMs / 1000f),
+                                color = Color.White,
+                                fontSize = 8.5.sp
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         AnimatedVisibility(visible = bmp != null) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
@@ -304,7 +482,7 @@ fun AnnotateUi(shotPath: String?, onClose: () -> Unit) {
                     .border(0.7.dp, Color(0xFF2D313F), RoundedCornerShape(14.dp))
                     .padding(horizontal = 14.dp, vertical = 12.dp)
             ) {
-                if (note.isEmpty()) Text("添加说明…", color = Color(0xFF717889), fontSize = 15.sp)
+                if (note.isEmpty()) Text(if (collage != null) "补充说明（如：第3步点完没反应）…" else "添加说明…", color = Color(0xFF717889), fontSize = 15.sp)
                 BasicTextField(
                     value = note,
                     onValueChange = { note = it },

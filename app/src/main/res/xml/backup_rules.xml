@@ -1,2 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<full-backup-content><include domain="sharedpref" path="settings.xml" /></full-backup-content>
+<!-- 不参与系统备份：settings.xml 里有登录凭证，换机/恢复后重新登录即可。 -->
+<full-backup-content>
+    <exclude domain="sharedpref" path="." />
+    <exclude domain="database" path="." />
+    <exclude domain="file" path="." />
+    <exclude domain="root" path="." />
+    <exclude domain="external" path="." />
+</full-backup-content>

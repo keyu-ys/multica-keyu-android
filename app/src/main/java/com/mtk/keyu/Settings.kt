@@ -73,7 +73,7 @@ fun SettingsScreen(
     var resultError by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var cooldown by remember { mutableIntStateOf(0) }
-    var showServerConfig by remember { mutableStateOf(!api.loggedIn && (api.server.isBlank() || api.slug.isBlank())) }
+    var showServerConfig by remember { mutableStateOf(false) }
     var autoInstall by remember { mutableStateOf(prefs.getBoolean("auto_install", false)) }
     var bubbleAlert by remember { mutableStateOf(prefs.getBoolean("bubble_alert", true)) }
 
@@ -113,9 +113,8 @@ fun SettingsScreen(
         var emailFocused by remember { mutableStateOf(false) }
         var codeFocused by remember { mutableStateOf(false) }
         val emailValid = email.contains("@") && email.substringAfter("@").contains(".")
-        val serverValid = (server.startsWith("http://") || server.startsWith("https://")) && slug.isNotBlank()
-        val canSendCode = !busy && cooldown == 0 && emailValid && serverValid
-        val canLogin = !busy && code.isNotEmpty() && emailValid && serverValid
+        val canSendCode = !busy && cooldown == 0 && emailValid
+        val canLogin = !busy && code.isNotEmpty() && emailValid
 
         Column(
             Modifier
@@ -298,13 +297,8 @@ fun SettingsScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 AppIcons.ServerLink(Brand.Subtle, 14.dp)
-                val serverSummary = if (server.isBlank() || slug.isBlank()) {
-                    "请配置 Multica 服务器与工作区"
-                } else {
-                    "${server.removePrefix("https://").removePrefix("http://")} · $slug"
-                }
                 Text(
-                    serverSummary,
+                    "${server.removePrefix("https://").removePrefix("http://")} · $slug",
                     fontSize = 12.5.sp,
                     color = Brand.Muted,
                     maxLines = 1,
@@ -419,7 +413,7 @@ fun SettingsScreen(
                                     runTask("检查连接…") {
                                         api.refresh()
                                         val p = api.meProfile()
-                                        "已连接 · ${p.name} · ${api.agents().size} 个智能体"
+                                        "已连接 · ${p.name} · ${api.agents().count { it.canInvoke }} 个可用智能体"
                                     }
                                 }
                                 .padding(horizontal = 10.dp, vertical = 6.dp)
@@ -431,23 +425,14 @@ fun SettingsScreen(
                 GroupTitle("功能")
                 SettingsGroup {
                     FeatureRow(
-                        icon = { AppIcons.FloatOrb(Brand.InkSoft, filledCenter = control.bubble, size = 19.dp) },
-                        title = "悬浮助手",
-                        sub = "点球截屏圈注",
-                        checked = control.bubble
-                    ) { control.toggleBubble(it) }
-                    GroupDivider()
-                    FeatureRow(
-                        icon = { AppIcons.Bell(Brand.InkSoft, 19.dp) },
+                        icon = { AppIcons.Bell(Brand.InkSoft, ROW_ICON) },
                         title = "后台通知",
-                        sub = "离线接收新回复",
                         checked = control.notif
                     ) { control.toggleNotif(it) }
                     GroupDivider()
                     FeatureRow(
-                        icon = { AppIcons.BubbleChat(Brand.InkSoft, 19.dp) },
+                        icon = { AppIcons.BubbleChat(Brand.InkSoft, ROW_ICON) },
                         title = "完成气泡",
-                        sub = "回复后悬浮提醒",
                         checked = bubbleAlert
                     ) { on ->
                         bubbleAlert = on
@@ -455,9 +440,8 @@ fun SettingsScreen(
                     }
                     GroupDivider()
                     FeatureRow(
-                        icon = { AppIcons.PackageBox(Brand.InkSoft, 19.dp) },
+                        icon = { AppIcons.PackageBox(Brand.InkSoft, ROW_ICON) },
                         title = "自动更新聊天安装包",
-                        sub = "仅本机已装且同签名的 APK",
                         checked = autoInstall
                     ) { on ->
                         if (on && !Installer.canInstall(ctx)) {
@@ -475,7 +459,7 @@ fun SettingsScreen(
                 GroupTitle("权限")
                 SettingsGroup {
                     PermLine(
-                        icon = { AppIcons.FloatOrb(Brand.InkSoft, filledCenter = false, size = 18.dp) },
+                        icon = { AppIcons.FloatOrb(Brand.InkSoft, filledCenter = false, size = ROW_ICON) },
                         title = "悬浮窗",
                         granted = overlayOk
                     ) {
@@ -483,7 +467,7 @@ fun SettingsScreen(
                     }
                     GroupDivider()
                     PermLine(
-                        icon = { AppIcons.Bell(Brand.InkSoft, 18.dp) },
+                        icon = { AppIcons.Bell(Brand.InkSoft, ROW_ICON) },
                         title = "系统通知",
                         granted = notifOk
                     ) {
@@ -492,13 +476,13 @@ fun SettingsScreen(
                     }
                     GroupDivider()
                     PermLine(
-                        icon = { AppIcons.ShieldCheck(Brand.InkSoft, 18.dp) },
+                        icon = { AppIcons.ShieldCheck(Brand.InkSoft, ROW_ICON) },
                         title = "安装应用",
                         granted = installOk
                     ) { Installer.openInstallPermissionSettings(ctx) }
                     GroupDivider()
                     PermLine(
-                        icon = { AppIcons.Bolt(Brand.InkSoft, 18.dp) },
+                        icon = { AppIcons.Bolt(Brand.InkSoft, ROW_ICON) },
                         title = "后台保活",
                         granted = batteryOk
                     ) {
@@ -515,11 +499,10 @@ fun SettingsScreen(
             GroupTitle("服务器")
             SettingsGroup {
                 Row(
-                    Modifier.fillMaxWidth().clickable { showServerConfig = !showServerConfig },
+                    Modifier.fillMaxWidth().pressOutset { showServerConfig = !showServerConfig },
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    AppIcons.ServerLink(Brand.InkSoft, 18.dp)
-                    Spacer(Modifier.width(12.dp))
+                    RowLead { AppIcons.ServerLink(Brand.InkSoft, ROW_ICON) }
                     Text(
                         "${server.removePrefix("https://").removePrefix("http://")} · $slug",
                         fontSize = 14.sp,
@@ -555,6 +538,44 @@ fun SettingsScreen(
                 }
             }
 
+            // 存储与缓存（展示本地数据库 + 媒体缓存占用，支持一键清理）
+            if (loggedIn) {
+                var cacheBytes by remember { mutableLongStateOf(0L) }
+                LaunchedEffect(Unit) {
+                    io { LocalStore.totalCacheBytes(ctx) }.onSuccess { cacheBytes = it }
+                }
+                GroupTitle("存储")
+                SettingsGroup {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        RowLead { AppIcons.Database(Brand.InkSoft, ROW_ICON) }
+                        Text("本地缓存", fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = Brand.Ink, modifier = Modifier.weight(1f))
+                        Text(
+                            LocalStore.formatBytes(cacheBytes),
+                            fontSize = 13.sp,
+                            color = Brand.Subtle
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            "清理",
+                            fontSize = 12.5.sp,
+                            color = Brand.Navy,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Brand.LavenderSoft)
+                                .clickable(enabled = !busy) {
+                                    runTask("正在清理…") {
+                                        LocalStore.clearAll(ctx)
+                                        cacheBytes = LocalStore.totalCacheBytes(ctx)
+                                        "本地缓存已清理"
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+            }
+
             if (result.isNotEmpty()) {
                 Text(
                     result,
@@ -574,13 +595,19 @@ fun SettingsScreen(
                         .clickable(enabled = !busy) {
                             control.toggleNotif(false)
                             control.toggleBubble(false)
+                            RealtimeClient.stop()
+                            WorkCache.clear()
                             prefs.edit().remove("token").apply()
                             loggedIn = false; code = ""; result = ""
                         }
                         .padding(vertical = 14.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("退出登录", fontSize = 14.5.sp, color = Brand.Danger, fontWeight = FontWeight.Medium)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        AppIcons.LogOut(Brand.Danger, ROW_ICON)
+                        Spacer(Modifier.width(8.dp))
+                        Text("退出登录", fontSize = 14.5.sp, color = Brand.Danger, fontWeight = FontWeight.Medium)
+                    }
                 }
             }
 
@@ -641,24 +668,19 @@ private fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
 
 @Composable
 private fun GroupDivider() {
-    HorizontalDivider(color = Brand.Border, thickness = 0.5.dp, modifier = Modifier.padding(start = 31.dp, top = 11.dp, bottom = 11.dp))
+    HorizontalDivider(color = Brand.Border, thickness = 0.5.dp, modifier = Modifier.padding(start = ROW_ICON + ROW_GAP, top = 13.dp, bottom = 13.dp))
 }
 
 @Composable
 private fun FeatureRow(
     icon: @Composable () -> Unit,
     title: String,
-    sub: String,
     checked: Boolean,
     onChange: (Boolean) -> Unit
 ) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        icon()
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f).padding(end = 10.dp)) {
-            Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Brand.Ink)
-            Text(sub, fontSize = 12.sp, color = Brand.Muted, maxLines = 1)
-        }
+        RowLead(icon)
+        Text(title, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = Brand.Ink, modifier = Modifier.weight(1f).padding(end = 10.dp))
         Switch(
             checked = checked,
             onCheckedChange = onChange,
@@ -681,11 +703,10 @@ private fun PermLine(
     onFix: () -> Unit
 ) {
     Row(
-        Modifier.fillMaxWidth().clickable(enabled = !granted, onClick = onFix).padding(vertical = 2.dp),
+        Modifier.fillMaxWidth().pressOutset(enabled = !granted, onClick = onFix).padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        icon()
-        Spacer(Modifier.width(12.dp))
+        RowLead(icon)
         Text(title, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = Brand.Ink, modifier = Modifier.weight(1f))
         if (granted) {
             Text("已开启", fontSize = 13.sp, color = Brand.Subtle)

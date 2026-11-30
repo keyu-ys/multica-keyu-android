@@ -1,0 +1,165 @@
+package com.mtk.keyu
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Velocity
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+/**
+ * 全局克制风格约定（新增界面一律沿用，勿手写行）：
+ * - 每一行都有图标：统一 [ROW_ICON] 尺寸、同一列对齐，后接 [ROW_GAP]；
+ * - 只放短标签，不加解释性小字；危险操作图标与文字同用 Brand.Danger。
+ */
+val ROW_ICON = 18.dp
+val ROW_GAP = 12.dp
+
+/**
+ * 内容区横向手势优先锁：
+ * 当手指落在可横向滑动/交互的内容区（宽表格、宽代码块、内联 HTML/Mermaid、横向图片条等）时，
+ * 优先由内容区消费左右滑动并吞掉横向溢出，禁止外层侧边抽屉与顶栏分页抢占手势，同时保留纵向列表滚动。
+ */
+class HorizontalGestureGuard {
+    var activeCount by mutableIntStateOf(0)
+        private set
+    val locked: Boolean get() = activeCount > 0
+
+    fun acquire() { activeCount++ }
+    fun release() { if (activeCount > 0) activeCount-- }
+}
+
+val LocalHorizontalGuard = compositionLocalOf<HorizontalGestureGuard?> { null }
+
+/**
+ * 声明当前区域在 [enabled] 为 true 时享有横向手势优先权：
+ * 1. 吞掉子级横向滚动到边缘后的剩余横向位移/惯性（不影响纵向滚动），避免冒泡触发抽屉或切 Tab；
+ * 2. 在手指按下期间锁定 [LocalHorizontalGuard]，阻止外层抽屉与横向翻页提前介入。
+ */
+fun Modifier.claimHorizontalGestures(enabled: Boolean = true): Modifier = composed {
+    val guard = LocalHorizontalGuard.current
+    val active by rememberUpdatedState(enabled)
+    val absorber = remember {
+        object : NestedScrollConnection {
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset =
+                if (active && available.x != 0f) Offset(available.x, 0f) else Offset.Zero
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity =
+                if (active && available.x != 0f) Velocity(available.x, 0f) else Velocity.Zero
+        }
+    }
+    this
+        .nestedScroll(absorber)
+        .pointerInput(guard) {
+            if (guard == null) return@pointerInput
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                if (!active) return@awaitEachGesture
+                var held = true
+                guard.acquire()
+                try {
+                    while (true) {
+                        val ev = awaitPointerEvent(PointerEventPass.Initial)
+                        val change = ev.changes.firstOrNull { it.id == down.id }
+                        if (change == null || change.changedToUpIgnoreConsumed() || !change.pressed) break
+                    }
+                } finally {
+                    if (held) {
+                        held = false
+                        guard.release()
+                    }
+                }
+            }
+        }
+}
+
+/** 底部操作卡的一行：图标 + 短标签。 */
+@Composable
+fun ActionRow(
+    label: String,
+    danger: Boolean = false,
+    onClick: () -> Unit,
+    icon: @Composable (tint: Color) -> Unit,
+) {
+    val tint = if (danger) Brand.Danger else Brand.Ink
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xFFF6F7FA))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 15.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.size(ROW_ICON), contentAlignment = Alignment.Center) { icon(tint) }
+        Spacer(Modifier.width(ROW_GAP))
+        Text(label, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = tint)
+    }
+}
+
+/** 底部操作卡：标题行 + 若干 [ActionRow]，行距统一。 */
+@Composable
+fun ActionSheetBody(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 26.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            title,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            color = Brand.Muted,
+            maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            modifier = Modifier.padding(bottom = 4.dp)
+        )
+        content()
+    }
+}
+
+/** 设置类卡片里的行首图标位：固定尺寸方框居中，保证各行文字起点一致。 */
+@Composable
+fun RowLead(icon: @Composable () -> Unit) {
+    Box(Modifier.size(ROW_ICON), contentAlignment = Alignment.Center) { icon() }
+    Spacer(Modifier.width(ROW_GAP))
+}
+
+/**
+ * 白底全屏 Dialog 内调用：把状态栏/导航栏图标切成深色。
+ * Dialog 有独立窗口，不继承 Activity 的浅色系统栏设置，否则时间、电量是白字落在白底上看不见。
+ */
+@Composable
+fun LightDialogSystemBars() {
+    val view = androidx.compose.ui.platform.LocalView.current
+    androidx.compose.runtime.SideEffect {
+        val window = (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window ?: return@SideEffect
+        androidx.core.view.WindowCompat.getInsetsController(window, view).apply {
+            isAppearanceLightStatusBars = true
+            isAppearanceLightNavigationBars = true
+        }
+    }
+}

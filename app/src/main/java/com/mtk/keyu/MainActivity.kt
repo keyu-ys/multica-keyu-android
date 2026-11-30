@@ -26,13 +26,18 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.*
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -41,6 +46,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -65,6 +72,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -72,17 +81,27 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -102,6 +121,7 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
         )
         val prefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
+        LocalStore.init(this)
         val api = Api(prefs)
         intent?.getStringExtra("open_session")?.takeIf { it.isNotEmpty() }?.let {
             openSession.value = it to SystemClock.uptimeMillis()
@@ -119,7 +139,7 @@ class MainActivity : ComponentActivity() {
             )
         }
 
-        if (api.loggedIn && prefs.getBoolean("notif", false) && !AppState.notifRunning.value) {
+        if (api.loggedIn && (prefs.getBoolean("notif", false) || AppState.bubbleRunning.value || prefs.getBoolean("bubble", false)) && !AppState.notifRunning.value) {
             runCatching { ReplyService.start(this) }
         }
 
@@ -128,7 +148,7 @@ class MainActivity : ComponentActivity() {
                 prefs.edit().putBoolean("notif", true).apply()
                 ReplyService.start(this)
             } else {
-                toast("请在设置中开启通知权限")
+                AppState.showToast("请在设置中开启通知权限", MicroToastIcon.INFO)
             }
         }
         val capture = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
@@ -137,12 +157,19 @@ class MainActivity : ComponentActivity() {
                 CaptureService.start(this, r.resultCode, r.data!!)
                 BubbleService.start(this)
                 prefs.edit().putBoolean("bubble", true).apply()
+                // 开启悬浮助手时在前台一并拉起 ReplyService，避免后台启动受限导致收不到完成弹窗与通知
+                if (api.loggedIn && !AppState.notifRunning.value) {
+                    runCatching { ReplyService.start(this) }
+                }
+                AppState.showToast("悬浮助手已开启", MicroToastIcon.ORB)
             } else {
-                toast("需要允许屏幕捕获")
+                AppState.showToast("需要允许屏幕捕获", MicroToastIcon.INFO, danger = true)
             }
         }
         val overlayThenCapture = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-            if (AndroidSettings.canDrawOverlays(this)) startCapture(capture) else toast("需要悬浮窗权限")
+            if (AndroidSettings.canDrawOverlays(this)) startCapture(capture) else {
+                AppState.showToast("需要悬浮窗权限", MicroToastIcon.INFO, danger = true)
+            }
         }
 
         val control = object : Control {
@@ -177,7 +204,10 @@ class MainActivity : ComponentActivity() {
                     CaptureService.stop(this@MainActivity)
                 }
             }
+
         }
+        // 已下线的「上滑起飞」新手引导留下的本地记录，顺手清掉
+        deleteSharedPreferences("onboarding")
         reauthCapture = { control.toggleBubble(true) }
         if (intent?.getBooleanExtra("request_capture", false) == true) {
             window.decorView.post { control.toggleBubble(true) }
@@ -186,7 +216,10 @@ class MainActivity : ComponentActivity() {
         setContent {
             BrandTheme {
                 Surface(Modifier.fillMaxSize(), color = Color.White) {
-                    App(api, prefs, openSession, control)
+                    Box(Modifier.fillMaxSize()) {
+                        App(api, prefs, openSession, control)
+                        MicroToastHost()
+                    }
                 }
             }
         }
@@ -195,11 +228,39 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         AppState.appInForeground = true
+        AppState.appInForegroundState.value = true
+        val prefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
+        AppState.notifyBubble()
+        val pausedAt = AppState.lastPausedAtMs
+        val fromBackground = pausedAt > 0L && System.currentTimeMillis() - pausedAt > 1_500L
+        if (fromBackground) {
+            // 后台期间旧连接大概率已被系统/NAT 静默断开：先清连接池，再让各页面立即重拉，不等下一轮轮询
+            Api.resetConnections()
+            AppState.resumeTick.intValue++
+        }
+        if (Api(prefs).loggedIn) {
+            RealtimeClient.start(prefs, force = fromBackground)
+            if ((prefs.getBoolean("notif", false) || AppState.bubbleRunning.value) && !AppState.notifRunning.value) {
+                runCatching { ReplyService.start(this) }
+            }
+        }
     }
 
     override fun onPause() {
         super.onPause()
         AppState.appInForeground = false
+        AppState.appInForegroundState.value = false
+        AppState.notifyBubble()
+        AppState.lastPausedAtMs = System.currentTimeMillis()
+        // 后台服务在跑时由它继续保持实时通道（用于即时提醒）；否则退后台就断开
+        if (!AppState.notifRunning.value) RealtimeClient.stop()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) {
+            IconRefresher.applyIfNeeded(applicationContext)
+        }
     }
 
     private fun startCapture(launcher: androidx.activity.result.ActivityResultLauncher<Intent>) {
@@ -212,8 +273,6 @@ class MainActivity : ComponentActivity() {
         }
         launcher.launch(intent)
     }
-
-    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -320,19 +379,60 @@ fun ChatHome(
         keyboard?.hide()
     }
 
-    var agents by remember { mutableStateOf(AppState.allAgents()) }
+    val scopeKey = remember(api.server, api.slug) { LocalStore.scopeOf(api, prefs) }
+
+    // 同步预热本地 SQLite 缓存：冷启动 0ms 呈现上次的智能体、会话、当前聊天与工作未读
+    val initHydrated = remember(scopeKey) {
+        val cachedAgents = LocalStore.loadAgents(scopeKey)
+        if (cachedAgents.isNotEmpty() && AppState.allAgents().isEmpty()) {
+            AppState.updateAgents(cachedAgents)
+        }
+        val cachedMembers = LocalStore.loadMembers(scopeKey)
+        if (cachedMembers.isNotEmpty() && AppState.members.isEmpty()) {
+            AppState.members.putAll(cachedMembers)
+        }
+        val cachedSessions = LocalStore.loadSessions(scopeKey)
+        if (cachedSessions.isNotEmpty() && AppState.sessions.isEmpty()) {
+            val activeCached = AppState.updateSessions(cachedSessions)
+            AppState.recomputeUnreadCount(activeCached)
+        }
+        val cachedInbox = WorkCache.getInbox(scopeKey)
+        if (cachedInbox.isNotEmpty()) {
+            AppState.workUnread.intValue = workUnreadOf(cachedInbox)
+        }
+        cachedAgents
+    }
+
+    var agents by remember { mutableStateOf(AppState.allAgents().ifEmpty { initHydrated }) }
+    var runtimes by remember { mutableStateOf(AppState.allRuntimes()) }
     val sessions = AppState.sessions
     var agentId by remember { mutableStateOf(prefs.getString("agent", "")!!) }
     var sessionId by remember { mutableStateOf(prefs.getString("current_session", "")!!) }
-    var msgs by remember { mutableStateOf(listOf<Msg>()) }
+    var msgs by remember {
+        val initialSid = prefs.getString("current_session", "")!!
+        mutableStateOf(if (initialSid.isNotEmpty()) LocalStore.loadChatMessages(scopeKey, initialSid, 80) else emptyList())
+    }
+    var hasMoreOlder by remember(sessionId) { mutableStateOf(false) }
+    var loadingOlder by remember(sessionId) { mutableStateOf(false) }
+    var nextOlderCreatedAt by remember(sessionId) { mutableStateOf<String?>(null) }
+    var nextOlderId by remember(sessionId) { mutableStateOf<String?>(null) }
+    var wsChatTick by remember { mutableIntStateOf(0) }
+    var chatLoadedKey by remember { mutableStateOf("") }
     var pendingLocalMsg by remember(sessionId) { mutableStateOf<Msg?>(null) }
     var pendingLocalQueued by remember(sessionId) { mutableStateOf<String?>(null) }
-    var loadingSession by remember { mutableStateOf(sessionId.isNotEmpty()) }
+    var loadingSession by remember { mutableStateOf(sessionId.isNotEmpty() && msgs.isEmpty()) }
     var reloadTrigger by remember { mutableIntStateOf(0) }
     var lastLocalSendAtMs by remember(sessionId) { mutableLongStateOf(0L) }
     var hasNewBelow by remember(sessionId) { mutableStateOf(false) }
-    var input by remember { mutableStateOf("") }
+    var input by remember {
+        val initialSid = prefs.getString("current_session", "")!!
+        mutableStateOf(LocalStore.loadDraft(scopeKey, "chat:$initialSid"))
+    }
     var images by remember { mutableStateOf(listOf<Uri>()) }
+    var inputTfv by remember { mutableStateOf(TextFieldValue("")) }
+    var showPhotoSheet by remember { mutableStateOf(false) }
+    var quoteText by remember { mutableStateOf<String?>(null) }
+    var msgMenu by remember { mutableStateOf<Msg?>(null) }
     var status by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
     var stopping by remember { mutableStateOf(false) }
@@ -342,13 +442,53 @@ fun ChatHome(
     var liveTaskId by remember { mutableStateOf("") }
     var waiting by remember { mutableStateOf(false) }
     var showAgentSheet by remember { mutableStateOf(false) }
-    // 顶部「聊天 | 工作」切换
+    var settingsAgentId by remember { mutableStateOf<String?>(null) }
+    var shareCollabReq by remember { mutableStateOf<Pair<Boolean, Msg?>?>(null) }
+    // 本会话里我发起的分享：本地缓存首帧即画，后台再与服务端对齐（跨设备一致）
+    var chatShares by remember(sessionId) { mutableStateOf(LocalStore.loadChatShares(sessionId)) }
+    LaunchedEffect(sessionId, reloadTrigger) {
+        if (sessionId.isEmpty()) return@LaunchedEffect
+        val sid = sessionId
+        io { api.myChatShares(sid) }.onSuccess { fresh ->
+            if (sid == sessionId) {
+                val sorted = fresh.sortedBy { it.createdAt }
+                if (sorted != chatShares) chatShares = sorted
+                io { LocalStore.saveChatShares(sid, sorted) }
+            }
+        }
+    }
+    var menuSession by remember { mutableStateOf<Session?>(null) }
+    val mutedSessions = AppState.mutedSessions.value
+    val haptic = LocalHapticFeedback.current
+    LaunchedEffect(Unit) { AppState.hydrateMuted(prefs) }
+    // 顶部「聊天 | 工作」切换（HorizontalPager 驱动，支持跟手左右滑动与平滑过渡动画）
     var tab by rememberSaveable { mutableStateOf("chat") }
+    val pagerState = rememberPagerState(initialPage = if (tab == "work") 1 else 0, pageCount = { 2 })
+    LaunchedEffect(pagerState.settledPage) {
+        val next = if (pagerState.settledPage == 1) "work" else "chat"
+        if (tab != next) {
+            dismissKeyboard()
+            tab = next
+        }
+    }
+    LaunchedEffect(tab) {
+        val target = if (tab == "work") 1 else 0
+        if (pagerState.currentPage != target || pagerState.currentPageOffsetFraction != 0f) {
+            pagerState.animateScrollToPage(
+                page = target,
+                animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing)
+            )
+        }
+    }
     var workRelevantOnly by remember { mutableStateOf(prefs.getBoolean("work_relevant_only", true)) }
     var workRefreshKey by remember { mutableIntStateOf(0) }
-    var openIssue by remember { mutableStateOf<Triple<String, String, String>?>(null) }
-    val listState = rememberLazyListState()
+    var issueStack by remember { mutableStateOf(listOf<Triple<String, String, String>>()) }
+    val openIssue = issueStack.lastOrNull()
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = if (msgs.isNotEmpty()) msgs.size else 0
+    )
 
+    var userScrolledAt by remember { mutableLongStateOf(0L) }
     val isAtBottom by remember {
         derivedStateOf {
             val info = listState.layoutInfo
@@ -362,8 +502,35 @@ fun ChatHome(
     }
 
     suspend fun scrollToBottom(animate: Boolean = false) {
-        val lastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-        if (animate) listState.animateScrollToItem(lastIdx) else listState.scrollToItem(lastIdx)
+        val lastIdx = maxOf(listState.layoutInfo.totalItemsCount - 1, msgs.size).coerceAtLeast(0)
+        if (animate) listState.animateScrollToItem(lastIdx)
+        else listState.scrollToItem(lastIdx, scrollOffset = 100_000)
+    }
+
+    // 冷启动或切换会话时，只要本地已有缓存消息，首帧即贴底，绝不停在消息首部
+    LaunchedEffect(sessionId) {
+        if (sessionId.isNotEmpty() && msgs.isNotEmpty()) {
+            withFrameNanos { }
+            scrollToBottom(animate = false)
+            delay(80)
+            scrollToBottom(animate = false)
+        }
+    }
+    // 打开会话后 3 秒内，图片加载、过程状态出现等让内容变高时继续贴底，
+    // 避免停在半截、看起来像在自动滚动；用户一旦手动滑动就不再干预
+    LaunchedEffect(sessionId) {
+        if (sessionId.isEmpty()) return@LaunchedEffect
+        val openedAt = System.currentTimeMillis()
+        snapshotFlow {
+            val info = listState.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()
+            Triple(info.totalItemsCount, last?.index ?: -1, (last?.offset ?: 0) + (last?.size ?: 0))
+        }.collect {
+            val now = System.currentTimeMillis()
+            if (now - openedAt > 3000L) return@collect
+            if (userScrolledAt >= openedAt) return@collect
+            if (!isAtBottom) scrollToBottom(animate = false)
+        }
     }
 
     // 列表滚动时自动收起键盘（标准移动端聊天交互）
@@ -372,6 +539,7 @@ fun ChatHome(
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (source == NestedScrollSource.UserInput && abs(available.y) > 4f) {
                     dismissKeyboard()
+                    userScrolledAt = System.currentTimeMillis()
                 }
                 return Offset.Zero
             }
@@ -400,23 +568,130 @@ fun ChatHome(
         }
     }
 
-    LaunchedEffect(sessionId) { AppState.foregroundSessionId = sessionId.ifEmpty { null } }
+    LaunchedEffect(sessionId, tab, openIssue) {
+        AppState.foregroundSessionId = if (tab == "chat" && openIssue == null) sessionId.ifEmpty { null } else null
+    }
     DisposableEffect(Unit) { onDispose { AppState.foregroundSessionId = null } }
 
+    // 回到前台查看当前聊天会话时，自动清除对应悬浮完成提醒并标记已读
+    val appInFg = AppState.appInForegroundState.value
+    LaunchedEffect(appInFg, sessionId, tab, openIssue) {
+        if (appInFg && tab == "chat" && openIssue == null && sessionId.isNotEmpty()) {
+            val curNotice = AppState.completionNotice.value
+            if (curNotice != null && curNotice.sessionId == sessionId) {
+                AppState.completionNotice.value = null
+                AppState.notifyBubble()
+            }
+            AppState.markSessionReadLocally(sessionId)
+            io { api.markRead(sessionId) }
+        }
+    }
+
     fun fail(e: Throwable) {
-        if (e is AuthExpired) onAuthExpired() else status = e.message ?: "请求失败"
+        if (e is AuthExpired) {
+            onAuthExpired()
+        } else {
+            val isNet = e is java.io.IOException ||
+                e.message?.contains("Unable to resolve host", true) == true ||
+                e.message?.contains("Failed to connect", true) == true ||
+                e.message?.contains("timeout", true) == true
+            status = if (isNet && msgs.isNotEmpty()) "离线 · 显示已缓存内容" else (e.message ?: "请求失败")
+        }
+    }
+
+    // 自动防抖保存当前会话草稿，切会话或杀进程不丢字
+    LaunchedEffect(sessionId, input) {
+        delay(350)
+        io { LocalStore.saveDraft(scopeKey, "chat:$sessionId", input) }
+    }
+
+    // 监听 WebSocket 实时事件：聊天消息/任务完成即时刷新，无需等轮询
+    LaunchedEffect(sessionId) {
+        RealtimeClient.events.collect { ev ->
+            // chat:session_read 只是已读回执（含本机自己 markRead 的回声），只更新角标，绝不触发重新拉取，
+            // 否则「拉取 → 标已读 → 收到已读回执 → 再拉取」会形成每 0.3 秒一次的死循环
+            val hitChat = (ev.type.startsWith("chat:") && ev.type != "chat:session_read") || ev.type.startsWith("task:")
+            if (hitChat && (ev.sessionId.isEmpty() || ev.sessionId == sessionId)) {
+                wsChatTick++
+            }
+            if (ev.type.startsWith("chat:session") || ev.type == "chat:done") {
+                launch {
+                    io { api.sessions() }.onSuccess { list ->
+                        LocalStore.saveSessions(scopeKey, list)
+                        AppState.recomputeUnreadCount(list)
+                    }
+                }
+            }
+        }
+    }
+
+    fun mergeChatMessages(existing: List<Msg>, incoming: List<Msg>): List<Msg> {
+        if (existing.isEmpty()) return incoming
+        if (incoming.isEmpty()) return existing
+        val byId = LinkedHashMap<String, Msg>(existing.size + incoming.size)
+        existing.forEach { byId[it.id] = it }
+        incoming.forEach { byId[it.id] = it }
+        return byId.values.sortedWith(compareBy<Msg> { it.createdAt }.thenBy { it.id })
+    }
+
+    fun loadOlderMessages() {
+        val sid = sessionId
+        if (sid.isEmpty() || loadingOlder || !hasMoreOlder) return
+        val beforeAt = nextOlderCreatedAt ?: msgs.firstOrNull()?.createdAt ?: return
+        val beforeId = nextOlderId ?: msgs.firstOrNull()?.id ?: return
+        loadingOlder = true
+        scope.launch {
+            io { api.messagesPage(sid, limit = 35, beforeCreatedAt = beforeAt, beforeId = beforeId) }
+                .onSuccess { page ->
+                    if (sid == sessionId) {
+                        val beforeSize = msgs.size
+                        val merged = mergeChatMessages(page.messages, msgs)
+                        val added = (merged.size - beforeSize).coerceAtLeast(0)
+                        msgs = merged
+                        hasMoreOlder = page.hasMore
+                        nextOlderCreatedAt = page.nextCreatedAt
+                        nextOlderId = page.nextId
+                        io { LocalStore.upsertChatMessages(scopeKey, sid, page.messages) }
+                        if (added > 0) {
+                            listState.scrollToItem(listState.firstVisibleItemIndex + added, listState.firstVisibleItemScrollOffset)
+                        }
+                    }
+                }
+            loadingOlder = false
+        }
+    }
+
+    // 滑到聊天顶部自动按游标加载更早历史消息
+    LaunchedEffect(listState, sessionId, hasMoreOlder, loadingOlder) {
+        snapshotFlow { listState.firstVisibleItemIndex to listState.isScrollInProgress }
+            .collect { (firstIdx, scrolling) ->
+                if (hasMoreOlder && !loadingOlder && firstIdx == 0 && scrolling && msgs.size >= 10) {
+                    loadOlderMessages()
+                }
+            }
     }
 
     fun openSessionById(sid: String, aid: String) {
         dismissKeyboard()
         val sameSession = sid.isNotEmpty() && sid == sessionId
+        val prevSid = sessionId
+        val prevInput = input
+        scope.launch { io { LocalStore.saveDraft(scopeKey, "chat:$prevSid", prevInput) } }
         sessionId = sid
         agentId = aid
         if (!sameSession) {
-            msgs = emptyList()
+            val cached = if (sid.isNotEmpty()) LocalStore.loadChatMessages(scopeKey, sid, 80) else emptyList()
+            msgs = cached
+            input = LocalStore.loadDraft(scopeKey, "chat:$sid")
+            hasMoreOlder = false
+            loadingOlder = false
+            nextOlderCreatedAt = null
+            nextOlderId = null
             pendingLocalMsg = null
             pendingLocalQueued = null
-            loadingSession = sid.isNotEmpty()
+            loadingSession = sid.isNotEmpty() && cached.isEmpty()
+            sending = false
+            stopping = false
             pendingTaskId = AppState.runningTasks[sid]
             pendingTask = null
             liveTaskMsgs = emptyList()
@@ -429,16 +704,27 @@ fun ChatHome(
         AppState.markSessionReadLocally(sid)
         AppState.rememberAgentSession(prefs, aid, sid)
         AppState.notifyBubble()
+        tab = "chat"
         scope.launch { drawer.close() }
     }
 
     fun newChat() {
         dismissKeyboard()
+        val prevSid = sessionId
+        val prevInput = input
+        scope.launch { io { LocalStore.saveDraft(scopeKey, "chat:$prevSid", prevInput) } }
         sessionId = ""
         msgs = emptyList()
+        input = LocalStore.loadDraft(scopeKey, "chat:")
+        hasMoreOlder = false
+        loadingOlder = false
+        nextOlderCreatedAt = null
+        nextOlderId = null
         pendingLocalMsg = null
         pendingLocalQueued = null
         loadingSession = false
+        sending = false
+        stopping = false
         pendingTaskId = null
         pendingTask = null
         liveTaskMsgs = emptyList()
@@ -448,6 +734,7 @@ fun ChatHome(
         status = ""
         prefs.edit().putString("current_session", "").apply()
         AppState.notifyBubble()
+        tab = "chat"
         scope.launch { drawer.close() }
     }
 
@@ -465,35 +752,53 @@ fun ChatHome(
         stopping = true
         status = ""
         scope.launch {
-            io {
-                val resolvedTid = tid ?: api.pendingTask(sid)?.taskId
-                if (resolvedTid.isNullOrEmpty()) error("当前没有进行中的任务")
-                api.cancelTask(resolvedTid)
-            }.onSuccess { res ->
-                pendingTaskId = null
-                pendingTask = null
-                liveTaskMsgs = emptyList()
-                liveTaskId = ""
-                waiting = false
-                lastLocalSendAtMs = 0L
-                AppState.setSessionTask(sid, null)
-                AppState.workingStatus.value = null
-                if (!res.restoredText.isNullOrBlank() && input.isBlank()) {
-                    input = res.restoredText
+            try {
+                io {
+                    val resolvedTid = tid ?: api.pendingTask(sid)?.taskId
+                    if (resolvedTid.isNullOrEmpty()) error("当前没有进行中的任务")
+                    api.cancelTask(resolvedTid)
+                }.onSuccess { res ->
+                    pendingTaskId = null
+                    pendingTask = null
+                    liveTaskMsgs = emptyList()
+                    liveTaskId = ""
+                    waiting = false
+                    lastLocalSendAtMs = 0L
+                    AppState.setSessionTask(sid, null)
+                    AppState.workingStatus.value = null
+                    if (!res.restoredText.isNullOrBlank() && input.isBlank()) {
+                        input = res.restoredText
+                    }
+                    AppState.showToast("已停止")
+                    if (sid.isNotEmpty()) {
+                        io { api.messages(sid) }.onSuccess { msgs = it }
+                    }
+                }.onFailure { e ->
+                    status = e.message ?: "停止失败"
                 }
-                Toast.makeText(ctx, "已停止", Toast.LENGTH_SHORT).show()
-                if (sid.isNotEmpty()) {
-                    io { api.messages(sid) }.onSuccess { msgs = it }
-                }
-            }.onFailure { e ->
-                status = e.message ?: "停止失败"
+            } finally {
+                stopping = false
             }
-            stopping = false
         }
     }
 
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(4)) { uris ->
         images = (images + uris).distinct().take(6)
+    }
+    var cameraUri by remember { mutableStateOf<Uri?>(null) }
+    val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val u = cameraUri
+        if (ok && u != null) images = (images + u).distinct().take(6)
+        cameraUri = null
+    }
+    fun launchCamera() {
+        runCatching {
+            val dir = java.io.File(ctx.cacheDir, "files").apply { mkdirs() }
+            val f = java.io.File(dir, "camera_${System.currentTimeMillis()}.jpg")
+            val u = androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f)
+            cameraUri = u
+            takePhoto.launch(u)
+        }.onFailure { AppState.showToast("无法打开相机", MicroToastIcon.INFO) }
     }
 
     LaunchedEffect(openSession.value) {
@@ -509,31 +814,57 @@ fun ChatHome(
     }
 
     LaunchedEffect(Unit) {
+        RealtimeClient.start(prefs)
         io {
             api.refresh()
             runCatching { api.meProfile() }
             val a = api.agents()
             val s = api.sessions()
+            LocalStore.saveAgents(scopeKey, a)
+            LocalStore.saveSessions(scopeKey, s)
             api.pendingTasks()
             a to s
         }.onSuccess { (a, s) ->
             agents = a
-            AppState.unreadCount.intValue = s.count { it.unread }
-            AppState.notifyBubble()
-            if (agentId.isEmpty() || a.none { it.id == agentId }) {
-                showAgentSheet = true
+            AppState.recomputeUnreadCount(s)
+            launch {
+                io { api.runtimes() }.onSuccess { rts -> runtimes = rts }
+            }
+            if (agentId.isEmpty() || a.none { it.id == agentId && it.canInvoke }) {
+                if (sessionId.isEmpty()) showAgentSheet = true
             } else if (sessionId.isEmpty()) {
                 // 若上次未记录具体会话，自动检查是否有最近会话保持同步
                 val recent = AppState.preferredSessionForAgent(prefs, agentId)
                 if (recent.isNotEmpty()) {
+                    val cached = LocalStore.loadChatMessages(scopeKey, recent, 80)
                     sessionId = recent
-                    loadingSession = true
+                    msgs = cached
+                    loadingSession = cached.isEmpty()
                     AppState.rememberAgentSession(prefs, agentId, recent)
                 }
             }
             launch { AutoUpdater.check(ctx, api, prefs, manual = false) }
+            // 静默预取最近活跃的前 3 个会话最新消息，侧边栏点开秒出
+            launch {
+                val topSids = s.take(3).map { it.id }.filter { it != sessionId }
+                for (sid in topSids) {
+                    io {
+                        val page = api.messagesPage(sid, limit = 30)
+                        LocalStore.upsertChatMessages(scopeKey, sid, page.messages)
+                    }
+                    delay(200)
+                }
+            }
         }.onFailure(::fail)
     }
+
+    // 侧边栏打开（含开合动画）期间悬浮球让开
+    val drawerShowing = drawer.targetValue == DrawerValue.Open || drawer.currentValue == DrawerValue.Open
+    LaunchedEffect(drawerShowing) {
+        AppState.drawerOpen = drawerShowing
+        AppState.notifyBubble()
+    }
+    DisposableEffect(Unit) { onDispose { AppState.drawerOpen = false; AppState.notifyBubble() } }
 
     // 侧边栏打开时实时轮询所有会话与正在输入状态，同时静默检查一次应用新版本（带节流）
     LaunchedEffect(drawer.isOpen) {
@@ -543,44 +874,77 @@ fun ChatHome(
         while (drawer.isOpen) {
             io {
                 val s = api.sessions()
+                LocalStore.saveSessions(scopeKey, s)
                 api.pendingTasks()
                 s
             }.onSuccess { list ->
-                AppState.unreadCount.intValue = list.count { it.unread }
+                AppState.recomputeUnreadCount(list)
             }.onFailure(::fail)
-            delay(3000)
+            AppState.foregroundPause(3000)
         }
     }
 
-    // 当前会话消息 + pending-task + 关键思考节点增量轮询
-    LaunchedEffect(sessionId, reloadTrigger) {
-        var firstLoad = true
+    // 从后台回来：立即刷新会话列表与未读角标（后台期间实时通道已断，可能漏了事件）
+    val resumeTick = AppState.resumeTick.intValue
+    LaunchedEffect(resumeTick) {
+        if (resumeTick == 0) return@LaunchedEffect
+        io { api.sessions() }.onSuccess { list ->
+            LocalStore.saveSessions(scopeKey, list)
+            AppState.recomputeUnreadCount(list)
+        }
+    }
+
+    // 当前会话消息（分页合并 + 本地持久化）+ pending-task + 关键思考节点增量同步
+    // resumeTick：回前台立即重拉一轮，不等下一次轮询
+    LaunchedEffect(sessionId, reloadTrigger, wsChatTick, resumeTick) {
+        // 仅「打开/切换会话、手动重载」算首次加载并强制贴底；实时事件（wsChatTick）触发的重启只是即时刷新，
+        // 不得把正在往上翻看历史的用户拽回底部
+        val loadKey = "$sessionId#$reloadTrigger"
+        var firstLoad = loadKey != chatLoadedKey
         var lastVisibleTailId = msgs.lastOrNull()?.id.orEmpty()
         while (sessionId.isNotEmpty()) {
-            io { api.messages(sessionId) to api.pendingTask(sessionId) }.onSuccess { (m, p) ->
+            val activeSid = sessionId
+            io { api.messagesPage(activeSid, limit = 35) to api.pendingTask(activeSid) }.onSuccess { (page, p) ->
+                if (activeSid != sessionId) return@onSuccess
                 val wasBottom = isAtBottom
                 val prevCount = msgs.size
                 val prevLiveCount = liveTaskMsgs.size
                 val prevQueuedIds = pendingTask?.queuedTasks?.mapNotNull { it.messageId.takeIf { id -> id.isNotEmpty() } }?.toSet().orEmpty()
                 val nextQueuedIds = p?.queuedTasks?.mapNotNull { it.messageId.takeIf { id -> id.isNotEmpty() } }?.toSet().orEmpty()
-                val nextVisible = if (nextQueuedIds.isEmpty()) m else m.filterNot { it.id in nextQueuedIds }
+
+                // 增量合并：保留用户已翻页加载的更早历史，同时更新最新页消息并写盘
+                val merged = mergeChatMessages(msgs, page.messages)
+                if (nextOlderCreatedAt == null && page.hasMore) {
+                    hasMoreOlder = true
+                    nextOlderCreatedAt = page.nextCreatedAt
+                    nextOlderId = page.nextId
+                } else if (msgs.isEmpty()) {
+                    hasMoreOlder = page.hasMore
+                    nextOlderCreatedAt = page.nextCreatedAt
+                    nextOlderId = page.nextId
+                }
+
+                val nextVisible = if (nextQueuedIds.isEmpty()) merged else merged.filterNot { it.id in nextQueuedIds }
                 val nextTailId = nextVisible.lastOrNull()?.id.orEmpty()
                 val newVisibleArrived = nextTailId.isNotEmpty() && nextTailId != lastVisibleTailId
                 val promotedFromQueue = prevQueuedIds.any { it !in nextQueuedIds }
 
-                msgs = m
-                if (pendingLocalMsg != null && m.any { it.role == "user" && it.content.trim() == pendingLocalMsg?.content?.trim() }) {
+                if (merged != msgs) {
+                    msgs = merged
+                    io { LocalStore.upsertChatMessages(scopeKey, activeSid, page.messages) }
+                }
+                if (pendingLocalMsg != null && merged.any { it.role == "user" && it.content.trim() == pendingLocalMsg?.content?.trim() }) {
                     pendingLocalMsg = null
                 }
                 loadingSession = false
 
-                val persistedPending = p != null && m.any { it.role == "assistant" && it.taskId == p.taskId }
+                val persistedPending = p != null && merged.any { it.role == "assistant" && it.taskId == p.taskId }
                 val activePending = if (persistedPending) null else p
                 pendingTask = activePending
                 pendingTaskId = activePending?.taskId
-                AppState.setSessionTask(sessionId, activePending?.taskId)
+                AppState.setSessionTask(activeSid, activePending?.taskId)
                 val inSendGrace = (System.currentTimeMillis() - lastLocalSendAtMs) < 6_000L
-                waiting = activePending != null || (inSendGrace && m.lastOrNull()?.role == "user" && !stopping)
+                waiting = activePending != null || (inSendGrace && merged.lastOrNull()?.role == "user" && !stopping)
 
                 if (activePending != null) {
                     if (activePending.taskId != liveTaskId) {
@@ -590,53 +954,67 @@ fun ChatHome(
                     val sinceSeq = liveTaskMsgs.lastOrNull()?.seq ?: 0
                     val delta = io { api.taskMessages(activePending.taskId, sinceSeq) }.getOrNull().orEmpty()
                     if (delta.isNotEmpty()) {
-                        val merged = (liveTaskMsgs + delta)
+                        val mergedLive = (liveTaskMsgs + delta)
                             .associateBy { it.seq }
                             .values
                             .sortedBy { it.seq }
-                        liveTaskMsgs = merged
-                        val extracted = extractThinkingNodes(merged)
+                        liveTaskMsgs = mergedLive
+                        val extracted = extractThinkingNodes(mergedLive)
                         if (extracted.isNotEmpty()) {
                             AppState.thinkingNodes[activePending.taskId] = extracted
                         }
                     }
                 } else {
                     if (liveTaskId.isNotEmpty()) {
+                        val doneId = liveTaskId
+                        AppState.thinkingNodes[doneId]?.let { n -> io { LocalStore.saveThinking(doneId, n) } }
                         liveTaskId = ""
                         liveTaskMsgs = emptyList()
                     }
                     if (!waiting) AppState.workingStatus.value = null
 
-                    val latestAssistant = m.lastOrNull { it.role == "assistant" && !it.taskId.isNullOrEmpty() }
+                    val latestAssistant = merged.lastOrNull { it.role == "assistant" && !it.taskId.isNullOrEmpty() }
                     val tid = latestAssistant?.taskId
-                    if (tid != null && tid !in AppState.thinkingNodes && (latestAssistant.elapsedMs ?: 0L) >= 3000L) {
+                    if (tid != null && tid !in AppState.thinkingNodes && (latestAssistant.elapsedMs ?: 0L) >= 3000L &&
+                        io { LocalStore.loadThinking(tid) }.getOrNull() == null
+                    ) {
                         val historyTaskMsgs = io { api.taskMessages(tid) }.getOrNull()
                         if (historyTaskMsgs != null) {
-                            AppState.thinkingNodes[tid] = extractThinkingNodes(historyTaskMsgs)
+                            val extracted = extractThinkingNodes(historyTaskMsgs)
+                            AppState.thinkingNodes[tid] = extracted
+                            io { LocalStore.saveThinking(tid, extracted) }
                         }
                     }
                 }
 
                 val liveGrew = liveTaskMsgs.size > prevLiveCount
-                if (m.isNotEmpty() && (firstLoad || m.size != prevCount || newVisibleArrived)) {
-                    AppState.markSessionReadLocally(sessionId)
-                    io { api.markRead(sessionId) }
+                val viewingThisChat = AppState.appInForeground && tab == "chat" && openIssue == null
+                if (viewingThisChat && merged.isNotEmpty() && (firstLoad || merged.size != prevCount || newVisibleArrived)) {
+                    AppState.markSessionReadLocally(activeSid)
+                    io { api.markRead(activeSid) }
                 }
                 if (firstLoad || ((newVisibleArrived || promotedFromQueue || liveGrew) && wasBottom)) {
                     delay(45)
-                    scrollToBottom(animate = !firstLoad)
+                    // 滚动动画依赖帧时钟，页面不可见时可能长时间挂起；限时，绝不让它卡住后续同步
+                    withTimeoutOrNull(1_200) { scrollToBottom(animate = !firstLoad) }
                     hasNewBelow = false
                 } else if (newVisibleArrived && !wasBottom) {
                     hasNewBelow = true
                 }
                 lastVisibleTailId = nextTailId
                 firstLoad = false
+                chatLoadedKey = loadKey
                 status = ""
             }.onFailure { e ->
                 loadingSession = false
                 fail(e)
             }
-            delay(if (waiting) 1400 else 8000)
+            val nextDelay = when {
+                waiting -> 1400L
+                RealtimeClient.connected.value -> 25_000L
+                else -> 8000L
+            }
+            AppState.foregroundPause(nextDelay)
         }
     }
 
@@ -648,37 +1026,59 @@ fun ChatHome(
         val req = AppState.openIssueReq.value ?: return@LaunchedEffect
         scope.launch { drawer.close() }
         tab = "work"
-        openIssue = Triple(req.first, "", "")
+        issueStack = listOf(Triple(req.first, "", ""))
         AppState.openIssueReq.value = null
     }
 
-    // 不在工作页时也低频刷新「工作」角标
+    // 不在工作页时也低频刷新「工作」角标并同步缓存，WebSocket 收到收件箱事件时即时更新
+    var bgInboxTick by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) {
+        RealtimeClient.events.collect { ev ->
+            if ((ev.type.startsWith("inbox:") || ev.type.startsWith("reaction:") || ev.type.startsWith("issue_reaction:")) &&
+                tab != "work" && openIssue == null
+            ) {
+                bgInboxTick++
+            }
+        }
+    }
+    LaunchedEffect(bgInboxTick, resumeTick) {
         while (true) {
             if (tab != "work" && openIssue == null) {
-                io { api.inbox() }.onSuccess {
-                    WorkCache.items = it
-                    AppState.workUnread.intValue = workUnreadOf(it)
+                io { api.inbox() }.onSuccess { raw ->
+                    val list = WorkCache.applyRecentReads(raw)
+                    WorkCache.setInbox(scopeKey, list)
+                    AppState.workUnread.intValue = workUnreadOf(list)
                 }
             }
-            delay(20_000)
+            AppState.foregroundPause(if (RealtimeClient.connected.value) 35_000L else 20_000L)
         }
     }
 
     val currentAgent = agents.firstOrNull { it.id == agentId }
     val agentName = currentAgent?.name ?: "选择智能体"
-    val unreadSessions = sessions.count { it.unread && it.id != sessionId }
+    val unreadSessions = sessions.count { it.unread && it.id != sessionId && it.id !in mutedSessions }
     val me = AppState.meProfile.value
     val userName = me?.name?.ifEmpty { prefs.getString("email", "")!!.substringBefore("@") } ?: prefs.getString("email", "")!!.substringBefore("@")
     val userAvatar = me?.avatarUrl ?: prefs.getString("user_avatar", "").orEmpty()
 
+    val horizontalGuard = remember { HorizontalGestureGuard() }
+
+    CompositionLocalProvider(LocalHorizontalGuard provides horizontalGuard) {
     ModalNavigationDrawer(
         drawerState = drawer,
+        // 关键修复：只要侧边栏已打开、正在打开或正在关闭动画中，无论当前在「聊天」还是「工作」页都必须启用手势与蒙层点击收起；
+        // 抽屉关闭时：仅在「聊天」页、非分页滑动中、且手指未落在表格/代码块/HTML 等可横向滑动内容区时才响应抽屉手势。
+        gesturesEnabled = (
+            drawer.currentValue != DrawerValue.Closed ||
+                drawer.targetValue != DrawerValue.Closed ||
+                drawer.isAnimationRunning ||
+                (pagerState.currentPage == 0 && !pagerState.isScrollInProgress && openIssue == null && !horizontalGuard.locked)
+            ),
         scrimColor = Color(0x24000000),
         drawerContent = {
             ModalDrawerSheet(
                 modifier = Modifier
-                    .width(268.dp)
+                    .width(292.dp)
                     .shadow(
                         elevation = 20.dp,
                         shape = RectangleShape,
@@ -691,7 +1091,7 @@ fun ChatHome(
                 drawerTonalElevation = 0.dp
             ) {
                 Column(Modifier.fillMaxHeight().systemBarsPadding()) {
-                    // 极简品牌头 + 新建对话
+                    // 极简品牌头（新建对话只保留主界面右上角那一个）
                     Row(
                         Modifier.fillMaxWidth().padding(start = 16.dp, end = 10.dp, top = 14.dp, bottom = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -699,9 +1099,6 @@ fun ChatHome(
                         Image(painterResource(R.drawable.logo), "Multica", Modifier.size(30.dp).clip(RoundedCornerShape(8.dp)))
                         Spacer(Modifier.width(10.dp))
                         Text("Multica", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Brand.Ink, modifier = Modifier.weight(1f))
-                        IconButton(onClick = { newChat() }, modifier = Modifier.size(36.dp)) {
-                            AppIcons.NewChat(Brand.Ink, 19.dp)
-                        }
                     }
 
                     Spacer(Modifier.height(4.dp))
@@ -712,13 +1109,20 @@ fun ChatHome(
                             val name = aObj?.name ?: ""
                             val sel = s.id == sessionId
                             val isTyping = AppState.runningTasks.containsKey(s.id)
+                            val isMuted = s.id in mutedSessions
                             Row(
                                 Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 10.dp, vertical = 2.dp)
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(if (sel) Brand.LavenderSoft else Color.Transparent)
-                                    .clickable { openSessionById(s.id, s.agentId) }
+                                    .combinedClickable(
+                                        onClick = { openSessionById(s.id, s.agentId) },
+                                        onLongClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            menuSession = s
+                                        }
+                                    )
                                     .padding(horizontal = 10.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -735,7 +1139,11 @@ fun ChatHome(
                                             fontWeight = if (s.unread || sel) FontWeight.SemiBold else FontWeight.Medium,
                                             modifier = Modifier.weight(1f)
                                         )
-                                        Spacer(Modifier.width(8.dp))
+                                        if (isMuted) {
+                                            Spacer(Modifier.width(6.dp))
+                                            AppIcons.BellOff(Brand.Subtle, 12.5.dp)
+                                        }
+                                        Spacer(Modifier.width(6.dp))
                                         Text(
                                             timeLabel(s.updatedAt),
                                             fontSize = 11.5.sp,
@@ -771,7 +1179,11 @@ fun ChatHome(
                                         }
                                         if (s.unread && !isTyping) {
                                             Spacer(Modifier.weight(1f))
-                                            Box(Modifier.size(7.dp).background(Brand.Navy, CircleShape))
+                                            Box(
+                                                Modifier
+                                                    .size(7.dp)
+                                                    .background(if (isMuted) Color(0xFFC2C7D2) else Brand.Navy, CircleShape)
+                                            )
                                         }
                                     }
                                 }
@@ -833,11 +1245,47 @@ fun ChatHome(
                                         color = Brand.Navy,
                                         maxLines = 1
                                     )
+                                } else if (!hasUpdate && AppState.otaCheckStale.value) {
+                                    Text(
+                                        "暂时无法检查更新",
+                                        fontSize = 11.sp,
+                                        color = Brand.Subtle,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                         }
 
-                        Spacer(Modifier.width(4.dp))
+                        Spacer(Modifier.width(6.dp))
+
+                        // 悬浮助手（截屏 / 录屏）唯一入口：点一下开、再点一下关；开启后留在 App 内外都可用，不再关联退出应用
+                        val orbOn = AppState.bubbleRunning.value
+                        val orbView = LocalView.current
+                        Row(
+                            Modifier
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(if (orbOn) Brand.Navy else Color(0xFFEFF1F5))
+                                .clickable {
+                                    orbView.tickHaptic()
+                                    if (orbOn) {
+                                        control.toggleBubble(false)
+                                        AppState.showToast("悬浮助手已关闭", MicroToastIcon.ORB)
+                                    } else {
+                                        scope.launch { drawer.close() }
+                                        control.toggleBubble(true)
+                                    }
+                                }
+                                .padding(start = 9.dp, end = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AppIcons.FloatOrb(if (orbOn) Brand.Lavender else Brand.InkSoft, filledCenter = orbOn, size = 16.dp)
+                            Spacer(Modifier.width(6.dp))
+                            Text("悬浮", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = if (orbOn) Color.White else Brand.InkSoft)
+                        }
+
+                        Spacer(Modifier.width(2.dp))
 
                         // Codex 桌面端风格弱设计更新图标：无新版时浅灰静置，有新版时亮起，点击直接下载安装
                         Box(
@@ -848,12 +1296,12 @@ fun ChatHome(
                                 .clickable(enabled = !otaBusy) {
                                     scope.launch {
                                         val manifest = ota.manifest
-                                        if (hasUpdate && manifest != null) {
+                                        if (hasUpdate) {
                                             AutoUpdater.downloadAndInstall(ctx, api, manifest)
                                         } else {
                                             val msg = AutoUpdater.check(ctx, api, prefs, manual = true)
                                             if (AppState.otaState.value.phase != AppState.OtaPhase.AVAILABLE) {
-                                                Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+                                                AppState.showToast(msg, MicroToastIcon.INFO)
                                             }
                                         }
                                     }
@@ -884,13 +1332,13 @@ fun ChatHome(
                                     )
                                 }
                             }
-                            if (hasUpdate) {
+                            if (hasUpdate || AppState.otaCheckStale.value) {
                                 Box(
                                     Modifier
                                         .align(Alignment.TopEnd)
                                         .padding(top = 6.dp, end = 6.dp)
                                         .size(6.5.dp)
-                                        .background(Brand.Navy, CircleShape)
+                                        .background(if (hasUpdate) Brand.Navy else Color(0xFFF5A524), CircleShape)
                                 )
                             }
                         }
@@ -924,85 +1372,89 @@ fun ChatHome(
                 }
 
                 Box(Modifier.align(Alignment.Center)) {
-                    Row(
-                        Modifier
-                            .background(Color(0xFFF2F3F7), RoundedCornerShape(19.dp))
-                            .padding(3.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        // 左段：聊天
-                        Row(
-                            Modifier
-                                .then(if (tab == "chat") Modifier.shadow(1.5.dp, RoundedCornerShape(16.dp), ambientColor = Color(0x14000000), spotColor = Color(0x22000000)) else Modifier)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(if (tab == "chat") Color.White else Color.Transparent)
-                                .clickable { dismissKeyboard(); tab = "chat" }
-                                .padding(horizontal = 18.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                "聊天",
-                                maxLines = 1,
-                                softWrap = false,
-                                fontSize = 14.sp,
-                                fontWeight = if (tab == "chat") FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (tab == "chat") Brand.Ink else Brand.Muted
-                            )
-                            if (tab != "chat" && unreadSessions > 0) {
-                                Spacer(Modifier.width(4.dp))
-                                Box(Modifier.size(6.dp).background(Brand.Navy, CircleShape))
+                    val topView = LocalView.current
+                    val pagerProgress = (pagerState.currentPage + pagerState.currentPageOffsetFraction).coerceIn(0f, 1f)
+                    SpringDualPill(
+                        progress = pagerProgress,
+                        cornerRadius = 19.dp,
+                        pad = 3.dp,
+                        left = {
+                            Row(
+                                Modifier
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null
+                                    ) {
+                                        dismissKeyboard()
+                                        if (tab != "chat") {
+                                            topView.tickHaptic()
+                                            tab = "chat"
+                                        }
+                                    }
+                                    .padding(horizontal = 18.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "聊天",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    fontSize = 14.sp,
+                                    fontWeight = if (tab == "chat") FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (tab == "chat") Brand.Ink else Brand.Muted
+                                )
+                                if (tab != "chat" && unreadSessions > 0) {
+                                    Spacer(Modifier.width(4.dp))
+                                    Box(Modifier.size(6.dp).background(Brand.Navy, CircleShape))
+                                }
+                            }
+                        },
+                        right = {
+                            Row(
+                                Modifier
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null
+                                    ) {
+                                        dismissKeyboard()
+                                        if (tab == "work") workRefreshKey++
+                                        else {
+                                            topView.tickHaptic()
+                                            tab = "work"
+                                        }
+                                    }
+                                    .padding(horizontal = 18.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "工作",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    fontSize = 14.sp,
+                                    fontWeight = if (tab == "work") FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (tab == "work") Brand.Ink else Brand.Muted
+                                )
+                                val wu = AppState.workUnread.intValue
+                                if (wu > 0) {
+                                    Spacer(Modifier.width(5.dp))
+                                    CountBadge(wu)
+                                }
                             }
                         }
-                        // 右段：工作 + 未读角标
-                        Row(
-                            Modifier
-                                .then(if (tab == "work") Modifier.shadow(1.5.dp, RoundedCornerShape(16.dp), ambientColor = Color(0x14000000), spotColor = Color(0x22000000)) else Modifier)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(if (tab == "work") Color.White else Color.Transparent)
-                                .clickable { dismissKeyboard(); if (tab == "work") workRefreshKey++ else tab = "work" }
-                                .padding(horizontal = 18.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                "工作",
-                                maxLines = 1,
-                                softWrap = false,
-                                fontSize = 14.sp,
-                                fontWeight = if (tab == "work") FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (tab == "work") Brand.Ink else Brand.Muted
-                            )
-                            val wu = AppState.workUnread.intValue
-                            if (wu > 0) {
-                                Spacer(Modifier.width(5.dp))
-                                CountBadge(wu)
-                            }
-                        }
-                    }
-                }
-
-                Row(Modifier.align(Alignment.CenterEnd), verticalAlignment = Alignment.CenterVertically) {
-                if (tab == "chat") Box(
-                    Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(if (control.bubble) Brand.LavenderSoft else Color.Transparent)
-                        .clickable { dismissKeyboard(); control.toggleBubble(!control.bubble) },
-                    contentAlignment = Alignment.Center
-                ) {
-                    AppIcons.FloatOrb(
-                        tint = if (control.bubble) Brand.Navy else Brand.Ink,
-                        filledCenter = control.bubble,
-                        size = 20.dp
                     )
                 }
 
+                Row(Modifier.align(Alignment.CenterEnd), verticalAlignment = Alignment.CenterVertically) {
                 if (tab == "work") {
                     TextButton(onClick = {
                         scope.launch {
                             io { api.markAllInboxRead() }.onSuccess {
-                                WorkCache.items = WorkCache.items.map { it.copy(read = true) }
+                                val next = WorkCache.items.map { it.copy(read = true) }
+                                WorkCache.setInbox(scopeKey, next)
                                 AppState.workUnread.intValue = 0
                                 workRefreshKey++
+                                AppState.showToast("已全部标为已读")
                             }
                         }
                     }, contentPadding = PaddingValues(horizontal = 8.dp)) {
@@ -1016,29 +1468,78 @@ fun ChatHome(
                 }
             }
 
-            if (tab == "work") {
-                WorkInbox(
-                    api = api,
-                    relevantOnly = workRelevantOnly,
-                    onRelevantChange = { workRelevantOnly = it; prefs.edit().putBoolean("work_relevant_only", it).apply() },
-                    refreshKey = workRefreshKey,
-                    onOpen = { g -> if (g.latest.issueId.isNotEmpty()) openIssue = Triple(g.latest.issueId, g.latest.title, g.latest.issueIdentifier) else Toast.makeText(ctx, "该动态请在电脑端查看", Toast.LENGTH_SHORT).show() },
-                    onAuthExpired = onAuthExpired
-                )
+            HorizontalPager(
+                state = pagerState,
+                beyondViewportPageCount = 1,
+                userScrollEnabled = !horizontalGuard.locked,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .pointerInput(horizontalGuard) {
+                        // 在 Final 阶段监听：仅当子级可横向滚动内容（表格/代码块/HTML/文本选区等）未消费且未锁定横向手势时，
+                        // 在「聊天」页从左向右滑才顺滑唤出左侧会话边栏；避免滑表格或切页时误弹侧边抽屉。
+                        val openPx = 56.dp.toPx()
+                        val slop = viewConfiguration.touchSlop
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Final)
+                            val startedOnChat = pagerState.currentPage == 0 &&
+                                abs(pagerState.currentPageOffsetFraction) < 0.02f &&
+                                drawer.currentValue == DrawerValue.Closed &&
+                                openIssue == null &&
+                                !horizontalGuard.locked
+                            var opened = false
+                            var aborted = false
+                            while (true) {
+                                val ev = awaitPointerEvent(PointerEventPass.Final)
+                                val change = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                if (horizontalGuard.locked) {
+                                    aborted = true
+                                }
+                                if (startedOnChat && !opened && !aborted) {
+                                    val dx = change.position.x - down.position.x
+                                    val dy = change.position.y - down.position.y
+                                    if (dx < -slop) {
+                                        aborted = true
+                                    } else if (dx > openPx && dx > abs(dy) * 1.45f) {
+                                        opened = true
+                                        dismissKeyboard()
+                                        scope.launch { drawer.open() }
+                                    }
+                                }
+                                if (change.changedToUpIgnoreConsumed()) break
+                            }
+                        }
+                    }
+            ) { page ->
+            if (page == 1) {
+                Box(Modifier.fillMaxSize()) {
+                    WorkInbox(
+                        api = api,
+                        relevantOnly = workRelevantOnly,
+                        onRelevantChange = { workRelevantOnly = it; prefs.edit().putBoolean("work_relevant_only", it).apply() },
+                        refreshKey = workRefreshKey,
+                        onOpen = { g -> if (g.latest.issueId.isNotEmpty()) issueStack = listOf(Triple(g.latest.issueId, g.latest.title, g.latest.issueIdentifier)) else AppState.showToast("该动态请在电脑端查看", MicroToastIcon.INFO) },
+                        onAuthExpired = onAuthExpired
+                    )
+                }
             } else {
-            // 第二层：当前智能体（点按切换），柔和胶囊，不画分割线
+            Column(Modifier.fillMaxSize().background(Color.White)) {
+            // 第二层（方案 A 双胶囊）：左切智能体，右看状态并直达轻量基础设置
             Row(
                 Modifier
                     .fillMaxWidth()
                     .padding(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
                     Modifier
-                        .clip(RoundedCornerShape(16.dp))
+                        .weight(1f, fill = false)
+                        .height(30.dp)
+                        .clip(RoundedCornerShape(15.dp))
                         .background(Color(0xFFF5F6F9))
                         .clickable { dismissKeyboard(); showAgentSheet = true }
-                        .padding(start = 4.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+                        .padding(start = 4.dp, end = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Avatar(name = currentAgent?.name ?: "M", avatarUrl = currentAgent?.avatarUrl, size = 22.dp)
@@ -1055,6 +1556,18 @@ fun ChatHome(
                     )
                     Spacer(Modifier.width(2.dp))
                     Icon(Icons.Default.KeyboardArrowDown, null, tint = Brand.Subtle, modifier = Modifier.size(16.dp))
+                }
+                if (currentAgent != null) {
+                    Spacer(Modifier.width(8.dp))
+                    val curRt = runtimes.firstOrNull { it.id == currentAgent.runtimeId }
+                    AgentSettingsIconButton(
+                        agent = currentAgent,
+                        runtime = curRt,
+                        onClick = {
+                            dismissKeyboard()
+                            settingsAgentId = currentAgent.id
+                        }
+                    )
                 }
             }
             // 更新提示：一行 tips，按周期触发、会自动收起（与侧边栏下载图标并存）
@@ -1095,25 +1608,9 @@ fun ChatHome(
                         Modifier.align(Alignment.Center).padding(horizontal = 32.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Image(painterResource(R.drawable.logo), null, Modifier.size(56.dp).clip(RoundedCornerShape(15.dp)))
-                        Spacer(Modifier.height(16.dp))
+                        BuddyMascot3D(size = 94.dp)
+                        Spacer(Modifier.height(6.dp))
                         Text("有什么可以帮你？", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = Brand.Ink)
-                        if (!control.bubble && agentId.isNotEmpty()) {
-                            Spacer(Modifier.height(18.dp))
-                            Row(
-                                Modifier
-                                    .clip(RoundedCornerShape(20.dp))
-                                    .background(Brand.Surface)
-                                    .border(0.6.dp, Brand.Border, RoundedCornerShape(20.dp))
-                                    .clickable { dismissKeyboard(); control.toggleBubble(true) }
-                                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                AppIcons.FloatOrb(Brand.InkSoft, filledCenter = false, size = 15.dp)
-                                Text("开启悬浮助手", fontSize = 13.sp, color = Brand.InkSoft, fontWeight = FontWeight.Medium)
-                            }
-                        }
                     }
                 } else {
                     val queuedMsgIds = remember(pendingTask) {
@@ -1124,6 +1621,33 @@ fun ChatHome(
                         val local = pendingLocalMsg
                         if (local != null) base + local else base
                     }
+                    val headerOffset = if (hasMoreOlder || loadingOlder) 1 else 0
+                    val chatChapters = remember(visibleMsgs, agentName, currentAgent?.avatarUrl, userName, userAvatar) {
+                        buildChatChapters(
+                            msgs = visibleMsgs,
+                            agentName = agentName,
+                            agentAvatarUrl = currentAgent?.avatarUrl,
+                            userName = userName,
+                            userAvatarUrl = userAvatar,
+                        )
+                    }
+                    val currentChatChapterIdx by remember(chatChapters, headerOffset) {
+                        derivedStateOf {
+                            if (chatChapters.isEmpty()) 0
+                            else {
+                                val topMsgIdx = (listState.firstVisibleItemIndex - headerOffset).coerceAtLeast(0)
+                                val hit = chatChapters.indexOfLast { it.targetIndex <= topMsgIdx }
+                                if (hit >= 0) hit else 0
+                            }
+                        }
+                    }
+                    var flashMsgId by remember(sessionId) { mutableStateOf<String?>(null) }
+                    LaunchedEffect(flashMsgId) {
+                        if (flashMsgId != null) {
+                            delay(1200L)
+                            flashMsgId = null
+                        }
+                    }
                     LazyColumn(
                         Modifier
                             .fillMaxSize()
@@ -1133,7 +1657,55 @@ fun ChatHome(
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                         contentPadding = PaddingValues(top = 12.dp, bottom = 14.dp)
                     ) {
-                        items(visibleMsgs, key = { it.id }) { m -> MessageRow(api, m) }
+                        if (hasMoreOlder || loadingOlder) {
+                            item(key = "load_older_chat") {
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable(enabled = !loadingOlder) { loadOlderMessages() }
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (loadingOlder) {
+                                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 1.8.dp, color = Brand.Lavender)
+                                    } else {
+                                        Text("加载更早历史消息", fontSize = 12.sp, color = Brand.Navy)
+                                    }
+                                }
+                            }
+                        }
+                        items(visibleMsgs, key = { it.id }) { m ->
+                            val isFlash = flashMsgId == m.id
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .then(
+                                        if (isFlash) Modifier
+                                            .background(Color(0x162B5CE6))
+                                            .border(1.2.dp, Color(0x662B5CE6), RoundedCornerShape(14.dp))
+                                            .padding(4.dp)
+                                        else Modifier
+                                    )
+                            ) {
+                                Column(Modifier.fillMaxWidth()) {
+                                    MessageRow(
+                                        api = api,
+                                        m = m,
+                                        onShare = if (m.role != "user") { { dismissKeyboard(); shareCollabReq = true to m } } else null,
+                                        onLongPress = if (m.role == "user") { { dismissKeyboard(); msgMenu = m } } else null
+                                    )
+                                    chatShares.filter { it.msgId == m.id }.forEach { sh ->
+                                        Spacer(Modifier.height(8.dp))
+                                        ShareTraceCard(sh) {
+                                            tab = "work"
+                                            issueStack = listOf(Triple(sh.issueId, sh.title, sh.identifier))
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         if (waiting) {
                             item(key = "thinking") {
                                 val digest = remember(pendingTask, liveTaskMsgs) {
@@ -1149,46 +1721,80 @@ fun ChatHome(
                         item(key = "bottom_anchor") { Spacer(Modifier.height(1.dp)) }
                     }
 
+                    val botView = LocalView.current
+                    // 未在底部时，正文在输入框上方渐隐，居中的「回到底部」按钮落在淡出区里，不再压字
+                    val fadeAlpha by animateFloatAsState(
+                        targetValue = if (!isAtBottom && (msgs.isNotEmpty() || waiting)) 1f else 0f,
+                        animationSpec = tween(200),
+                        label = "bottomFade"
+                    )
+                    if (fadeAlpha > 0f) {
+                        Box(
+                            Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .height(64.dp)
+                                .graphicsLayer { alpha = fadeAlpha }
+                                .background(Brush.verticalGradient(0f to Color.White.copy(alpha = 0f), 0.62f to Color.White, 1f to Color.White))
+                        )
+                    }
                     androidx.compose.animation.AnimatedVisibility(
                         visible = !isAtBottom && (msgs.isNotEmpty() || waiting),
-                        enter = fadeIn(),
-                        exit = fadeOut(),
-                        modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp)
+                        enter = fadeIn(tween(180)) + slideInVertically(spring(dampingRatio = 0.8f, stiffness = 480f)) { it / 2 },
+                        exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { it / 2 },
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp)
                     ) {
-                        if (hasNewBelow) {
-                            Row(
-                                Modifier
-                                    .shadow(4.dp, RoundedCornerShape(18.dp))
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .background(Brand.Ink)
-                                    .clickable {
-                                        hasNewBelow = false
-                                        scope.launch { scrollToBottom(animate = true) }
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(Icons.Default.KeyboardArrowDown, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                        Row(
+                            Modifier
+                                .animateContentSize(spring(dampingRatio = 0.82f, stiffness = 480f))
+                                .height(36.dp)
+                                .shadow(4.dp, RoundedCornerShape(18.dp), ambientColor = Color(0x1E0C0D10), spotColor = Color(0x280C0D10))
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(if (hasNewBelow) Brand.Ink else Color.White)
+                                .then(if (!hasNewBelow) Modifier.border(0.6.dp, Brand.Border, RoundedCornerShape(18.dp)) else Modifier)
+                                .clickable {
+                                    botView.tickHaptic()
+                                    hasNewBelow = false
+                                    scope.launch { scrollToBottom(animate = true) }
+                                }
+                                .padding(horizontal = if (hasNewBelow) 13.dp else 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.KeyboardArrowDown,
+                                "回到底部",
+                                tint = if (hasNewBelow) Color.White else Brand.Ink,
+                                modifier = Modifier.size(if (hasNewBelow) 16.dp else 20.dp)
+                            )
+                            if (hasNewBelow) {
                                 Text("有新消息", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
-                            }
-                        } else {
-                            Box(
-                                Modifier
-                                    .size(36.dp)
-                                    .shadow(3.dp, CircleShape)
-                                    .clip(CircleShape)
-                                    .background(Color.White)
-                                    .border(0.6.dp, Brand.Border, CircleShape)
-                                    .clickable {
-                                        scope.launch { scrollToBottom(animate = true) }
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Default.KeyboardArrowDown, "回到底部", tint = Brand.Ink, modifier = Modifier.size(20.dp))
                             }
                         }
                     }
+
+                    // 右侧目录细条：轻点弹出底部目录抽屉，按住上下拖进鱼眼雷达；置于最顶层避免被回到底部按钮遮挡
+                    val chatCanScroll by remember {
+                        derivedStateOf {
+                            val info = listState.layoutInfo
+                            (listState.canScrollForward || listState.canScrollBackward) &&
+                                info.totalItemsCount > info.visibleItemsInfo.size + 1
+                        }
+                    }
+                    TimelineRadarOverlay(
+                        chapters = chatChapters,
+                        currentChapterIndex = currentChatChapterIdx,
+                        canScroll = chatCanScroll,
+                        isScrolling = listState.isScrollInProgress,
+                        onJump = { chap ->
+                            dismissKeyboard()
+                            userScrolledAt = System.currentTimeMillis()
+                            flashMsgId = chap.id
+                            scope.launch {
+                                listState.animateScrollToItem((headerOffset + chap.targetIndex).coerceAtLeast(0))
+                            }
+                        }
+                    )
                 }
             }
 
@@ -1202,7 +1808,7 @@ fun ChatHome(
                 if (status.isNotEmpty()) {
                     Text(
                         status,
-                        color = Brand.Danger,
+                        color = if (status.startsWith("离线")) Brand.Muted else Brand.Danger,
                         fontSize = 12.sp,
                         modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp)
                     )
@@ -1229,19 +1835,22 @@ fun ChatHome(
                             busyQueueAction = "steer:$qTaskId"
                             status = ""
                             scope.launch {
-                                io { api.steerQueuedTask(sessionId, qTaskId) }
-                                    .onSuccess {
-                                        liveTaskMsgs = emptyList()
-                                        liveTaskId = ""
-                                        io { api.messages(sessionId) to api.pendingTask(sessionId) }.onSuccess { (m, p) ->
-                                            msgs = m
-                                            pendingTask = p
-                                            pendingTaskId = p?.taskId
-                                            AppState.setSessionTask(sessionId, p?.taskId)
+                                try {
+                                    io { api.steerQueuedTask(sessionId, qTaskId) }
+                                        .onSuccess {
+                                            liveTaskMsgs = emptyList()
+                                            liveTaskId = ""
+                                            io { api.messages(sessionId) to api.pendingTask(sessionId) }.onSuccess { (m, p) ->
+                                                msgs = m
+                                                pendingTask = p
+                                                pendingTaskId = p?.taskId
+                                                AppState.setSessionTask(sessionId, p?.taskId)
+                                            }
                                         }
-                                    }
-                                    .onFailure { e -> status = e.message ?: "引导失败" }
-                                busyQueueAction = null
+                                        .onFailure { e -> status = e.message ?: "引导失败" }
+                                } finally {
+                                    busyQueueAction = null
+                                }
                             }
                         },
                         onRemove = { qTaskId ->
@@ -1249,39 +1858,73 @@ fun ChatHome(
                             busyQueueAction = "remove:$qTaskId"
                             status = ""
                             scope.launch {
-                                io { api.removeQueuedTask(sessionId, qTaskId) }
-                                    .onSuccess {
-                                        io { api.messages(sessionId) to api.pendingTask(sessionId) }.onSuccess { (m, p) ->
-                                            msgs = m
-                                            pendingTask = p
-                                            pendingTaskId = p?.taskId
-                                            AppState.setSessionTask(sessionId, p?.taskId)
+                                try {
+                                    io { api.removeQueuedTask(sessionId, qTaskId) }
+                                        .onSuccess {
+                                            io { api.messages(sessionId) to api.pendingTask(sessionId) }.onSuccess { (m, p) ->
+                                                msgs = m
+                                                pendingTask = p
+                                                pendingTaskId = p?.taskId
+                                                AppState.setSessionTask(sessionId, p?.taskId)
+                                            }
                                         }
-                                    }
-                                    .onFailure { e -> status = e.message ?: "移除失败" }
-                                busyQueueAction = null
+                                        .onFailure { e -> status = e.message ?: "移除失败" }
+                                } finally {
+                                    busyQueueAction = null
+                                }
                             }
                         }
                     )
                 }
 
-                // 底部输入胶囊：空闲发消息，运行中默认排队；无输入时右侧一键变「停止 ■」按钮
+                // 底部输入胶囊：空闲发消息，运行中默认排队
+                val canChatCurrentAgent = currentAgent?.canInvoke == true
                 val hasDraft = input.isNotBlank() || images.isNotEmpty()
                 val showStopBtn = waiting && !hasDraft && !sending
-                val canSend = !sending && agentId.isNotEmpty() && hasDraft
+                val canSend = !sending && agentId.isNotEmpty() && canChatCurrentAgent && hasDraft
+                val agentPermissionDenied = agentId.isNotEmpty() && currentAgent != null && !canChatCurrentAgent
 
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                        .padding(start = 12.dp, end = 12.dp, top = 5.dp, bottom = 8.dp)
                         .clip(RoundedCornerShape(26.dp))
                         .background(Brand.Surface)
                         .border(0.7.dp, Brand.Border, RoundedCornerShape(26.dp))
                         .padding(horizontal = 6.dp, vertical = 5.dp)
                 ) {
+                    AnimatedVisibility(visible = quoteText != null) {
+                        val q = quoteText.orEmpty()
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(start = 8.dp, end = 4.dp, top = 6.dp, bottom = 2.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color.White)
+                                .height(IntrinsicSize.Min),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(Modifier.width(3.dp).fillMaxHeight().background(Brand.Navy))
+                            Text(
+                                q.replace('\n', ' '),
+                                fontSize = 12.5.sp,
+                                color = Brand.Muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f).padding(start = 9.dp, top = 7.dp, bottom = 7.dp)
+                            )
+                            Box(
+                                Modifier.size(30.dp).clip(CircleShape).clickable { quoteText = null },
+                                contentAlignment = Alignment.Center
+                            ) { Icon(Icons.Default.Close, "取消引用", tint = Brand.Subtle, modifier = Modifier.size(15.dp)) }
+                        }
+                    }
                     AnimatedVisibility(visible = images.isNotEmpty()) {
                         LazyRow(
-                            Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 4.dp),
+                            Modifier
+                                .fillMaxWidth()
+                                .claimHorizontalGestures(enabled = true)
+                                .padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 4.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             items(images, key = { it.toString() }) { uri ->
@@ -1291,30 +1934,42 @@ fun ChatHome(
                     }
 
                     Row(verticalAlignment = Alignment.Bottom) {
-                        IconButton(onClick = { dismissKeyboard(); pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) {
-                            Icon(Icons.Default.Add, "图片", tint = Brand.InkSoft)
+                        IconButton(
+                            enabled = !agentPermissionDenied,
+                            onClick = {
+                                dismissKeyboard()
+                                if (images.size >= 6) AppState.showToast("最多 6 张", MicroToastIcon.INFO) else showPhotoSheet = true
+                            }
+                        ) {
+                            Icon(Icons.Default.Add, "图片", tint = if (agentPermissionDenied) Brand.Subtle else Brand.InkSoft)
                         }
                         Box(
                             Modifier
                                 .weight(1f)
                                 .heightIn(min = 42.dp)
-                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                .clickable(enabled = !agentPermissionDenied, interactionSource = remember { MutableInteractionSource() }, indication = null) {
                                     inputFocus.requestFocus()
                                 }
                                 .padding(vertical = 10.dp),
                             contentAlignment = Alignment.CenterStart
                         ) {
-                            if (input.isEmpty()) {
-                                Text(if (waiting) "继续发消息将自动排队…" else "发消息…", color = Brand.Subtle, fontSize = 15.5.sp)
+                            if (agentPermissionDenied) {
+                                Text("暂无权限与该智能体对话", color = Brand.Subtle, fontSize = 14.sp)
+                            } else {
+                                if (input.isEmpty()) {
+                                    Text(if (waiting) "继续发消息将自动排队…" else "发消息…", color = Brand.Subtle, fontSize = 15.5.sp)
+                                }
+                                // 外部改写输入（重新编辑、恢复草稿）时光标落到末尾；自己打字时保留光标与输入法组字状态
+                                val fieldValue = if (inputTfv.text == input) inputTfv else TextFieldValue(input, TextRange(input.length))
+                                BasicTextField(
+                                    value = fieldValue,
+                                    onValueChange = { inputTfv = it; input = it.text },
+                                    modifier = Modifier.fillMaxWidth().focusRequester(inputFocus),
+                                    textStyle = TextStyle(fontSize = 15.5.sp, lineHeight = 22.sp, color = Brand.Ink),
+                                    cursorBrush = SolidColor(Brand.Ink),
+                                    maxLines = 6
+                                )
                             }
-                            BasicTextField(
-                                value = input,
-                                onValueChange = { input = it },
-                                modifier = Modifier.fillMaxWidth().focusRequester(inputFocus),
-                                textStyle = TextStyle(fontSize = 15.5.sp, lineHeight = 22.sp, color = Brand.Ink),
-                                cursorBrush = SolidColor(Brand.Ink),
-                                maxLines = 6
-                            )
                         }
 
                         if (showStopBtn) {
@@ -1334,12 +1989,18 @@ fun ChatHome(
                             IconButton(
                                 enabled = canSend,
                                 onClick = {
-                                    val text = input.trim()
+                                    val quoted = quoteText
+                                    val typed = input.trim()
+                                    // 引用回复：以 Markdown 引用块带上被引用的原话，智能体和网页端都能看懂
+                                    val text = if (quoted != null && typed.isNotEmpty()) {
+                                        quoted.trim().lines().joinToString("\n") { "> $it" } + "\n\n" + typed
+                                    } else typed
                                     val imgs = images
                                     val wasWaiting = waiting
                                     val outgoingText = text.ifEmpty { "（见图片）" }
                                     input = ""
                                     images = emptyList()
+                                    quoteText = null
                                     sending = true
                                     status = ""
                                     lastLocalSendAtMs = System.currentTimeMillis()
@@ -1357,54 +2018,62 @@ fun ChatHome(
                                     } else {
                                         pendingLocalQueued = outgoingText
                                     }
+                                    // 滚动放独立协程，绝不因列表滚动被用户或实时同步打断（CancellationException）导致 sending 卡死转圈
+                                    scope.launch { runCatching { delay(25); scrollToBottom(animate = true) } }
                                     scope.launch {
-                                        delay(25)
-                                        scrollToBottom(animate = true)
-                                        io {
-                                            var sid = sessionId
-                                            val created = sid.isEmpty()
-                                            if (created) sid = api.createSession(agentId, text.ifEmpty { "截图意见" }.take(24))
-                                            val ids = imgs.mapIndexed { i, u ->
-                                                val name = ctx.contentResolver.query(u, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                                                    if (c.moveToFirst()) c.getString(0) else null
-                                                } ?: "image_$i.jpg"
-                                                val mime = ctx.contentResolver.getType(u) ?: "image/jpeg"
-                                                api.upload(sid, name, mime, ctx.contentResolver.openInputStream(u)!!.use { it.readBytes() })
+                                        try {
+                                            val sendRes = io {
+                                                var sid = sessionId
+                                                val created = sid.isEmpty()
+                                                if (created) sid = api.createSession(agentId, text.ifEmpty { "截图意见" }.take(24))
+                                                val ids = imgs.mapIndexed { i, u ->
+                                                    val name = ctx.contentResolver.query(u, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                                                        if (c.moveToFirst()) c.getString(0) else null
+                                                    } ?: "image_$i.jpg"
+                                                    val mime = ctx.contentResolver.getType(u) ?: "image/jpeg"
+                                                    api.upload(sid, name, mime, ctx.contentResolver.openInputStream(u)!!.use { it.readBytes() })
+                                                }
+                                                api.send(sid, outgoingText, ids, steer = false)
+                                                LocalStore.saveDraft(scopeKey, "chat:$sid", "")
+                                                LocalStore.saveDraft(scopeKey, "chat:", "")
+                                                sid to created
                                             }
-                                            api.send(sid, outgoingText, ids, steer = false)
-                                            sid to created
-                                        }.onSuccess { (sid, created) ->
-                                            lastLocalSendAtMs = System.currentTimeMillis()
-                                            waiting = true
-                                            AppState.rememberAgentSession(prefs, agentId, sid)
-                                            if (created) {
-                                                launch { io { api.sessions() } }
-                                            }
-                                            if (sid != sessionId) {
-                                                pendingLocalMsg = null
-                                                pendingLocalQueued = null
-                                                sessionId = sid
-                                            } else {
-                                                io { api.messages(sid) to api.pendingTask(sid) }.onSuccess { (m, p) ->
+                                            // 发送请求完成后立即释放按钮，允许进行中继续连续插入排队消息
+                                            sending = false
+                                            sendRes.onSuccess { (sid, created) ->
+                                                lastLocalSendAtMs = System.currentTimeMillis()
+                                                waiting = true
+                                                AppState.rememberAgentSession(prefs, agentId, sid)
+                                                if (created) {
+                                                    launch { io { api.sessions() } }
+                                                }
+                                                if (sid != sessionId) {
                                                     pendingLocalMsg = null
                                                     pendingLocalQueued = null
-                                                    msgs = m
-                                                    pendingTask = p
-                                                    pendingTaskId = p?.taskId
-                                                    AppState.setSessionTask(sid, p?.taskId)
+                                                    sessionId = sid
+                                                } else {
+                                                    io { api.messages(sid) to api.pendingTask(sid) }.onSuccess { (m, p) ->
+                                                        pendingLocalMsg = null
+                                                        pendingLocalQueued = null
+                                                        msgs = m
+                                                        pendingTask = p
+                                                        pendingTaskId = p?.taskId
+                                                        AppState.setSessionTask(sid, p?.taskId)
+                                                    }
+                                                    launch { runCatching { delay(45); scrollToBottom(animate = true) } }
                                                 }
-                                                delay(45)
-                                                scrollToBottom(animate = true)
+                                            }.onFailure { e ->
+                                                pendingLocalMsg = null
+                                                pendingLocalQueued = null
+                                                if (!wasWaiting) waiting = false
+                                                if (input.isEmpty()) input = typed
+                                                if (quoteText == null) quoteText = quoted
+                                                if (images.isEmpty()) images = imgs
+                                                fail(e)
                                             }
-                                        }.onFailure { e ->
-                                            pendingLocalMsg = null
-                                            pendingLocalQueued = null
-                                            if (!wasWaiting) waiting = false
-                                            if (input.isEmpty()) input = text
-                                            if (images.isEmpty()) images = imgs
-                                            fail(e)
+                                        } finally {
+                                            sending = false
                                         }
-                                        sending = false
                                     }
                                 }
                             ) {
@@ -1424,7 +2093,278 @@ fun ChatHome(
                 }
             }
             }
+            }
+            }
         }
+    }
+    }
+
+    menuSession?.let { s ->
+        val isMuted = s.id in mutedSessions
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        var renaming by remember(s.id) { mutableStateOf(false) }
+        var renameSaving by remember(s.id) { mutableStateOf(false) }
+        var renameValue by remember(s.id) { mutableStateOf(TextFieldValue("")) }
+        val renameFocus = remember(s.id) { FocusRequester() }
+        ModalBottomSheet(
+            onDismissRequest = { if (!renameSaving) menuSession = null },
+            sheetState = sheetState,
+            containerColor = Color.White,
+            scrimColor = Color(0x4A000000),
+            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+        ) {
+            Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 26.dp)) {
+                Text(
+                    if (renaming) "重命名会话" else s.title.ifEmpty { "新对话" },
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Brand.Muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(12.dp))
+                if (renaming) {
+                    val trimmed = renameValue.text.trim()
+                    val canSave = trimmed.isNotEmpty() && trimmed != s.title && !renameSaving
+                    val doSave: () -> Unit = save@{
+                        if (!canSave) return@save
+                        renameSaving = true
+                        val target = s
+                        scope.launch {
+                            io { api.renameSession(target.id, trimmed) }
+                                .onSuccess {
+                                    val next = AppState.renameSessionLocally(target.id, trimmed)
+                                    io { LocalStore.saveSessions(scopeKey, next) }
+                                    renameSaving = false
+                                    menuSession = null
+                                    AppState.showToast("已重命名")
+                                }
+                                .onFailure { e ->
+                                    renameSaving = false
+                                    if (e is AuthExpired) onAuthExpired()
+                                    else /* 操作卡仍开着，用系统提示避免被遮罩压暗 */ Toast.makeText(ctx, "重命名失败：${e.message?.take(40) ?: "请重试"}", Toast.LENGTH_SHORT).show()
+                                }
+                        }
+                    }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .border(1.4.dp, Brand.Ink, RoundedCornerShape(12.dp))
+                            .padding(start = 14.dp, end = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        BasicTextField(
+                            value = renameValue,
+                            onValueChange = { v ->
+                                if (v.text.codePointCount(0, v.text.length) <= 200) renameValue = v
+                            },
+                            singleLine = true,
+                            enabled = !renameSaving,
+                            textStyle = TextStyle(fontSize = 15.5.sp, color = Brand.Ink),
+                            cursorBrush = SolidColor(Brand.Ink),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { doSave() }),
+                            modifier = Modifier.weight(1f).focusRequester(renameFocus)
+                        )
+                        if (renameValue.text.isNotEmpty() && !renameSaving) {
+                            Spacer(Modifier.width(8.dp))
+                            Box(
+                                Modifier
+                                    .pressOutset(4.dp, 4.dp, CircleShape) { renameValue = TextFieldValue("") }
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFFC9CCD3)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Default.Close, "清空", tint = Color.White, modifier = Modifier.size(12.dp))
+                            }
+                        }
+                    }
+                    val renameLen = renameValue.text.codePointCount(0, renameValue.text.length)
+                    if (renameLen >= 180) {
+                        Text(
+                            "$renameLen / 200",
+                            fontSize = 11.sp,
+                            color = Brand.Subtle,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp, end = 2.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .height(46.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xFFF1F2F5))
+                                .clickable(enabled = !renameSaving) { renaming = false },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("取消", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Brand.InkSoft)
+                        }
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .height(46.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (canSave || renameSaving) Brand.Ink else Color(0xFFD6DAE2))
+                                .clickable(enabled = canSave) { doSave() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (renameSaving) {
+                                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                            } else {
+                                Text("保存", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                            }
+                        }
+                    }
+                    LaunchedEffect(Unit) {
+                        delay(120)
+                        runCatching { renameFocus.requestFocus() }
+                    }
+                } else {
+                ActionRow("重命名", onClick = {
+                    val cur = s.title
+                    renameValue = TextFieldValue(cur, selection = TextRange(0, cur.length))
+                    renaming = true
+                }) { AppIcons.Pencil(it, ROW_ICON) }
+                Spacer(Modifier.height(8.dp))
+                ActionRow(if (isMuted) "取消免打扰" else "消息免打扰", onClick = {
+                    val nowMuted = AppState.toggleSessionMuted(prefs, s.id)
+                    AppState.showToast(
+                        if (nowMuted) "已开启免打扰" else "已取消免打扰",
+                        if (nowMuted) MicroToastIcon.MUTE else MicroToastIcon.UNMUTE
+                    )
+                    menuSession = null
+                }) { if (isMuted) AppIcons.Bell(it, ROW_ICON) else AppIcons.BellOff(it, ROW_ICON) }
+                Spacer(Modifier.height(8.dp))
+                ActionRow("归档", danger = true, onClick = {
+                            val target = s
+                            menuSession = null
+                            val remaining = AppState.markSessionArchivedLocally(prefs, target.id, target.agentId)
+                            if (target.id == sessionId) {
+                                if (pendingTaskId != null || waiting) AppState.workingStatus.value = null
+                                sessionId = ""
+                                msgs = emptyList()
+                                images = emptyList()
+                                input = LocalStore.loadDraft(scopeKey, "chat:")
+                                hasMoreOlder = false
+                                loadingOlder = false
+                                nextOlderCreatedAt = null
+                                nextOlderId = null
+                                pendingLocalMsg = null
+                                pendingLocalQueued = null
+                                loadingSession = false
+                                pendingTaskId = null
+                                pendingTask = null
+                                liveTaskMsgs = emptyList()
+                                liveTaskId = ""
+                                waiting = false
+                                hasNewBelow = false
+                                status = ""
+                            }
+                            scope.launch {
+                                io { LocalStore.saveSessions(scopeKey, remaining) }
+                                io { api.archiveSession(target.id, true) }
+                                    .onSuccess {
+                                        AppState.showToast("已归档", MicroToastIcon.ARCHIVE)
+                                    }
+                                    .onFailure { e ->
+                                        AppState.clearSessionArchiveGuard(target.id)
+                                        io {
+                                            val fresh = api.sessions()
+                                            LocalStore.saveSessions(scopeKey, fresh)
+                                        }
+                                        if (e is AuthExpired) onAuthExpired()
+                                        else /* 操作卡仍开着，用系统提示避免被遮罩压暗 */ Toast.makeText(ctx, "归档失败：${e.message?.take(40) ?: "请重试"}", Toast.LENGTH_SHORT).show()
+                                    }
+                            }
+                }) { AppIcons.ArchiveBox(it, ROW_ICON) }
+                }
+            }
+        }
+    }
+
+    msgMenu?.let { mm ->
+        val menuText = mm.content.replace(Regex("!\\[[^\\]]*]\\([^)]*\\)"), "").trim().let { if (it == "（见图片）") "" else it }
+        val menuState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { msgMenu = null },
+            sheetState = menuState,
+            containerColor = Color.White,
+            scrimColor = Color(0x4A000000),
+            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+        ) {
+            ActionSheetBody(menuText.replace('\n', ' ').ifEmpty { "图片消息" }) {
+                if (menuText.isNotEmpty()) {
+                    ActionRow("复制", onClick = {
+                        (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("msg", menuText))
+                        msgMenu = null
+                        AppState.showToast("已复制")
+                    }) { AppIcons.CopyDoc(it, ROW_ICON) }
+                    ActionRow("重新编辑", onClick = {
+                        input = menuText
+                        msgMenu = null
+                        scope.launch { delay(250); runCatching { inputFocus.requestFocus() } }
+                    }) { AppIcons.Pencil(it, ROW_ICON) }
+                    ActionRow("引用回复", onClick = {
+                        quoteText = menuText
+                        msgMenu = null
+                        scope.launch { delay(250); runCatching { inputFocus.requestFocus() } }
+                    }) { AppIcons.ReplyArrow(it, ROW_ICON) }
+                }
+                ActionRow("分享", onClick = {
+                    msgMenu = null
+                    shareCollabReq = true to mm
+                }) { AppIcons.ShareOut(it, ROW_ICON) }
+            }
+        }
+    }
+
+    if (showPhotoSheet) {
+        PhotoQuickSheet(
+            maxCount = (6 - images.size).coerceAtLeast(0),
+            onDone = { picked ->
+                if (picked.isNotEmpty()) images = (images + picked).distinct().take(6)
+                showPhotoSheet = false
+            },
+            onCamera = { launchCamera() },
+            onAlbum = { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+        )
+    }
+
+    shareCollabReq?.let { (singleOnly, focusMsg) ->
+        val curTitle = sessions.firstOrNull { it.id == sessionId }?.title.orEmpty()
+        ShareCollabSheet(
+            api = api,
+            prefs = prefs,
+            defaultTitle = curTitle.ifEmpty {
+                (focusMsg?.content ?: msgs.firstOrNull { it.role == "user" }?.content ?: "共创讨论")
+                    .replace(Regex("[#*`>\\n]"), " ").trim().take(28).ifEmpty { "共创讨论" }
+            },
+            agentName = agentName,
+            allMsgs = msgs,
+            focusMsg = focusMsg,
+            initialSingleOnly = singleOnly,
+            onDismiss = { shareCollabReq = null },
+            sessionId = sessionId,
+            onShared = { sh ->
+                val sid = sessionId
+                val next = (chatShares.filterNot { it.issueId == sh.issueId } + sh).sortedBy { it.createdAt }
+                chatShares = next
+                scope.launch { io { LocalStore.saveChatShares(sid, next) } }
+                workRefreshKey++
+            },
+            onOpenCreatedIssue = { iss ->
+                shareCollabReq = null
+                tab = "work"
+                issueStack = listOf(Triple(iss.id, iss.title, iss.identifier))
+                workRefreshKey++
+            }
+        )
     }
 
     openIssue?.let { (id, t, ident) ->
@@ -1433,27 +2373,44 @@ fun ChatHome(
             issueId = id,
             titleHint = t,
             identifierHint = ident,
-            onBack = { openIssue = null; workRefreshKey++ },
+            onBack = {
+                issueStack = issueStack.dropLast(1)
+                if (issueStack.isEmpty()) workRefreshKey++
+            },
+            onOpenChild = { cid, ctitle, cident ->
+                if (cid.isNotEmpty() && cid != id) {
+                    issueStack = issueStack + Triple(cid, ctitle, cident)
+                }
+            },
             onAuthExpired = onAuthExpired
         )
     }
 
-    // 底部智能体选择器：切换时默认续接该智能体最近活跃会话，不再强迫开新会话
+    // 底部智能体选择器：切换时默认续接该智能体最近活跃会话，同时支持行尾直达该智能体基础设置
     if (showAgentSheet) {
         var agentQuery by remember { mutableStateOf("") }
         val recentOrder = remember(sessions.size) { sessions.map { it.agentId }.distinct() }
         val sortedAgents = remember(agents, agentId, recentOrder, agentQuery) {
             val q = agentQuery.trim()
             agents
-                .filter { q.isEmpty() || it.name.contains(q, ignoreCase = true) || it.desc.contains(q, ignoreCase = true) }
+                .filter {
+                    it.canInvoke && (
+                        q.isEmpty() ||
+                            it.name.contains(q, ignoreCase = true) ||
+                            it.desc.contains(q, ignoreCase = true) ||
+                            it.model.contains(q, ignoreCase = true)
+                        )
+                }
                 .sortedWith(
                     compareByDescending<Agent> { it.id == agentId }
                         .thenBy { val idx = recentOrder.indexOf(it.id); if (idx >= 0) idx else Int.MAX_VALUE }
                         .thenBy { it.name.lowercase() }
                 )
         }
+        val pickerSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = { showAgentSheet = false },
+            sheetState = pickerSheetState,
             containerColor = Color.White,
             shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
             dragHandle = {
@@ -1463,7 +2420,13 @@ fun ChatHome(
             }
         ) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
-                Text("选择智能体", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = Brand.Ink, modifier = Modifier.padding(horizontal = 4.dp))
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("选择智能体", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = Brand.Ink, modifier = Modifier.weight(1f))
+                    Text("${sortedAgents.size} 个可用", fontSize = 12.sp, color = Brand.Subtle)
+                }
                 Spacer(Modifier.height(12.dp))
 
                 Row(
@@ -1477,7 +2440,7 @@ fun ChatHome(
                     AppIcons.Search(Brand.Subtle, 15.dp)
                     Spacer(Modifier.width(8.dp))
                     Box(Modifier.weight(1f)) {
-                        if (agentQuery.isEmpty()) Text("搜索", color = Brand.Subtle, fontSize = 14.sp)
+                        if (agentQuery.isEmpty()) Text("搜索智能体或模型", color = Brand.Subtle, fontSize = 14.sp)
                         BasicTextField(
                             value = agentQuery,
                             onValueChange = { agentQuery = it },
@@ -1488,19 +2451,26 @@ fun ChatHome(
                         )
                     }
                     if (agentQuery.isNotEmpty()) {
-                        Icon(Icons.Default.Close, "清空", tint = Brand.Subtle, modifier = Modifier.size(16.dp).clickable { agentQuery = "" })
+                        Icon(Icons.Default.Close, "清空", tint = Brand.Subtle, modifier = Modifier.pressOutset(5.dp, 5.dp, CircleShape) { agentQuery = "" }.size(16.dp))
                     }
                 }
                 Spacer(Modifier.height(10.dp))
 
                 LazyColumn(
-                    Modifier.fillMaxWidth().heightIn(max = 420.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                    Modifier.fillMaxWidth().heightIn(max = 440.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     items(sortedAgents, key = { it.id }) { a ->
                         val sel = a.id == agentId
                         val latestSession = sessions.firstOrNull { it.agentId == a.id }
                         val agentTyping = sessions.any { it.agentId == a.id && AppState.runningTasks.containsKey(it.id) }
+                        val rt = runtimes.firstOrNull { it.id == a.runtimeId }
+                        val rtDot = when {
+                            !a.runtimeBound || a.runtimeId.isEmpty() -> Brand.Danger
+                            rt == null -> Brand.Subtle
+                            rt.isOnline -> Brand.Success
+                            else -> Color(0xFFD97706)
+                        }
                         Row(
                             Modifier
                                 .fillMaxWidth()
@@ -1510,53 +2480,114 @@ fun ChatHome(
                                     showAgentSheet = false
                                     switchAgent(a.id)
                                 }
-                                .padding(horizontal = 10.dp, vertical = 10.dp),
+                                .padding(start = 10.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Avatar(name = a.name, avatarUrl = a.avatarUrl, size = 38.dp)
-                            Spacer(Modifier.width(12.dp))
+                            Spacer(Modifier.width(11.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(
-                                    a.name,
-                                    fontSize = 15.sp,
-                                    fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
-                                    color = if (sel) Brand.Navy else Brand.Ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        a.name,
+                                        fontSize = 15.sp,
+                                        fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = if (sel) Brand.Navy else Brand.Ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (!a.isOwner) {
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(
+                                            "共享",
+                                            fontSize = 10.sp,
+                                            color = Brand.Muted,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(5.dp))
+                                                .background(if (sel) Color.White else Brand.Surface)
+                                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(2.dp))
                                 when {
                                     agentTyping -> {
-                                        Spacer(Modifier.height(2.dp))
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             CircularProgressIndicator(Modifier.size(10.dp), strokeWidth = 1.5.dp, color = Brand.Success)
                                             Spacer(Modifier.width(5.dp))
                                             Text("正在输入…", fontSize = 12.sp, color = Brand.Success)
                                         }
                                     }
-                                    latestSession != null -> {
-                                        Spacer(Modifier.height(1.dp))
-                                        Text(
-                                            "续聊 · ${latestSession.title.ifEmpty { "最近会话" }}",
-                                            fontSize = 12.sp,
-                                            color = Brand.Muted,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    a.desc.isNotEmpty() -> {
-                                        Spacer(Modifier.height(1.dp))
-                                        Text(a.desc, fontSize = 12.sp, color = Brand.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    else -> {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Box(Modifier.size(6.dp).clip(CircleShape).background(rtDot))
+                                            Spacer(Modifier.width(5.dp))
+                                            val modelBrief = agentModelSummary(a)
+                                            val tail = latestSession?.title?.ifEmpty { "最近会话" } ?: a.desc
+                                            Text(
+                                                if (tail.isNotEmpty()) "$modelBrief · $tail" else modelBrief,
+                                                fontSize = 12.sp,
+                                                color = Brand.Muted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
                                 }
                             }
                             if (sel) {
-                                Spacer(Modifier.width(8.dp))
-                                Icon(Icons.Default.Check, null, tint = Brand.Navy, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Icon(Icons.Default.Check, null, tint = Brand.Navy, modifier = Modifier.size(16.dp))
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Box(
+                                Modifier
+                                    .size(32.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (sel) Color.White else Brand.Surface)
+                                    .border(0.6.dp, Brand.Border, RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        showAgentSheet = false
+                                        settingsAgentId = a.id
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                AppIcons.Sliders(
+                                    tint = if (a.isOwner) Brand.Muted else Brand.Subtle,
+                                    size = 15.dp
+                                )
                             }
                         }
                     }
                 }
             }
+        }
+    }
+
+    settingsAgentId?.let { targetId ->
+        val targetAgent = agents.firstOrNull { it.id == targetId } ?: AppState.agent(targetId)
+        if (targetAgent != null) {
+            AgentSettingsSheet(
+                api = api,
+                agent = targetAgent,
+                runtimes = runtimes,
+                onDismiss = { settingsAgentId = null },
+                onSaved = { updated ->
+                    val nextList = agents.map { if (it.id == updated.id) updated else it }
+                    agents = nextList
+                    scope.launch { io { LocalStore.saveAgents(scopeKey, nextList) } }
+                    settingsAgentId = null
+                },
+                onRuntimesRefreshed = { fresh -> runtimes = fresh },
+                onAgentPatched = { patched ->
+                    val nextList = agents.map { if (it.id == patched.id) patched else it }
+                    agents = nextList
+                    scope.launch { io { LocalStore.saveAgents(scopeKey, nextList) } }
+                },
+                onAuthExpired = onAuthExpired
+            )
+        } else {
+            settingsAgentId = null
         }
     }
 }
@@ -1709,20 +2740,34 @@ fun PickedImageThumb(uri: Uri, onRemove: () -> Unit) {
 }
 
 @Composable
-fun MessageRow(api: Api, m: Msg) {
+fun MessageRow(api: Api, m: Msg, onShare: (() -> Unit)? = null, onLongPress: (() -> Unit)? = null) {
     val ctx = LocalContext.current
     if (m.role == "user") {
+        val bubbleView = LocalView.current
+        val bubbleShape = RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             Column(
                 Modifier
                     .widthIn(max = 304.dp)
-                    .background(Brand.LavenderSoft, RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp))
+                    .clip(bubbleShape)
+                    .background(Brand.LavenderSoft, bubbleShape)
+                    .then(
+                        // 长按自己的消息：弹出 App 自己的操作菜单（复制 / 重新编辑 / 引用 / 分享），不再落到系统选字
+                        if (onLongPress != null) Modifier.combinedClickable(
+                            onClick = {},
+                            onLongClick = { bubbleView.tickHaptic(strong = true); onLongPress() }
+                        ) else Modifier
+                    )
                     .padding(horizontal = 14.dp, vertical = 10.dp)
             ) {
                 val text = m.content.replace(Regex("!\\[[^\\]]*]\\([^)]*\\)"), "").trim()
                 if (text.isNotEmpty() && text != "（见图片）") {
-                    SelectionContainer {
+                    if (onLongPress != null) {
                         Text(text, fontSize = 15.sp, lineHeight = 22.sp, color = Brand.Ink)
+                    } else {
+                        SelectionContainer {
+                            Text(text, fontSize = 15.sp, lineHeight = 22.sp, color = Brand.Ink)
+                        }
                     }
                 }
                 val hasText = text.isNotEmpty() && text != "（见图片）"
@@ -1742,7 +2787,8 @@ fun MessageRow(api: Api, m: Msg) {
         LaunchedEffect(copied) { if (copied) { delay(1500); copied = false } }
 
         Column(Modifier.fillMaxWidth()) {
-            val nodes = m.taskId?.let { AppState.thinkingNodes[it] }.orEmpty()
+            val cachedNodes = remember(m.taskId) { m.taskId?.let { LocalStore.loadThinking(it) } }
+            val nodes = m.taskId?.let { AppState.thinkingNodes[it] } ?: cachedNodes.orEmpty()
             if (nodes.isNotEmpty()) {
                 SettledThinkingSummary(nodes = nodes, elapsedMs = m.elapsedMs)
             }
@@ -1755,8 +2801,9 @@ fun MessageRow(api: Api, m: Msg) {
             }
             val cleaned = m.content.replace(Regex("!(?:file)?\\[[^\\]]*]\\(/api/attachments/[^)]*\\)"), "").trim()
             if (m.content.isNotBlank() || m.atts.isEmpty()) {
+                val reveal = remember(m.id) { AppState.shouldReveal(m.id, m.createdAt) }
                 SelectionContainer {
-                    Markdown(m.content.trim().ifEmpty { "（无文字回复）" }, api = api, atts = m.atts)
+                    Markdown(m.content.trim().ifEmpty { "（无文字回复）" }, api = api, atts = m.atts, reveal = reveal)
                 }
             }
             val rest = m.atts.filterNot { it.id in referenced }
@@ -1772,28 +2819,38 @@ fun MessageRow(api: Api, m: Msg) {
                 }
             }
 
-            Row(
-                Modifier.padding(top = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                if (cleaned.isNotEmpty()) {
-                    Text(
-                        if (copied) "已复制" else "复制",
-                        fontSize = 11.5.sp,
-                        color = if (copied) Brand.Success else Brand.Subtle,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable {
-                                val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                cm.setPrimaryClip(ClipData.newPlainText("reply", cleaned))
-                                copied = true
-                            }
-                            .padding(vertical = 4.dp, horizontal = 6.dp)
-                    )
-                }
-                if (m.elapsedMs != null && m.elapsedMs > 0) {
-                    Text("${m.elapsedMs / 1000}s", fontSize = 11.5.sp, color = Brand.Subtle)
+            if (cleaned.isNotEmpty()) {
+                Row(
+                    Modifier.padding(top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(18.dp)
+                ) {
+                    val msgView = LocalView.current
+                    val copyTint = if (copied) Brand.Success else Brand.Subtle
+                    Row(
+                        Modifier.pressOutset(6.dp, 4.dp, RoundedCornerShape(6.dp)) {
+                            msgView.tickHaptic()
+                            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("reply", cleaned))
+                            copied = true
+                            AppState.showToast("已复制")
+                        },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (copied) AppIcons.Check(copyTint, 13.dp) else AppIcons.CopyDoc(copyTint, 13.dp)
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (copied) "已复制" else "复制", fontSize = 11.5.sp, color = copyTint)
+                    }
+                    if (onShare != null) {
+                        Row(
+                            Modifier.pressOutset(6.dp, 4.dp, RoundedCornerShape(6.dp), onClick = onShare),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AppIcons.ShareOut(Brand.Subtle, 13.dp)
+                            Spacer(Modifier.width(4.dp))
+                            Text("分享", fontSize = 11.5.sp, color = Brand.Subtle)
+                        }
+                    }
                 }
             }
         }
@@ -1804,8 +2861,11 @@ fun MessageRow(api: Api, m: Msg) {
 fun FileAttachmentCard(api: Api, att: Att) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    val kind = remember(att.name, att.type) { detectPreviewKind(att.name, att.type) }
+    val canPreview = kind != PreviewKind.EXTERNAL
     var downloading by remember(att.id) { mutableStateOf(false) }
     var progress by remember(att.id) { mutableFloatStateOf(0f) }
+    var previewFile by remember(att.id) { mutableStateOf<File?>(null) }
 
     Column(
         Modifier
@@ -1821,24 +2881,47 @@ fun FileAttachmentCard(api: Api, att: Att) {
                     val ok = if (f.exists() && f.length() > 0) Result.success(f)
                     else io { api.download(att.id, f) { p -> progress = p }; f }
                     downloading = false
-                    ok.onSuccess {
-                        if (!Installer.openFile(ctx, it, att.type)) {
-                            Toast.makeText(ctx, "无可打开此文件的应用", Toast.LENGTH_SHORT).show()
+                    ok.onSuccess { downloaded ->
+                        if (canPreview) {
+                            previewFile = downloaded
+                        } else if (!Installer.openFile(ctx, downloaded, att.type)) {
+                            AppState.showToast("无可打开此文件的应用", MicroToastIcon.INFO)
                         }
                     }.onFailure {
-                        Toast.makeText(ctx, "下载失败：${it.message}", Toast.LENGTH_SHORT).show()
+                        AppState.showToast("下载失败：${it.message}", MicroToastIcon.INFO, danger = true)
                     }
                 }
             }
             .padding(horizontal = 12.dp, vertical = 10.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            AppIcons.PackageBox(Brand.InkSoft, 18.dp)
+            val (badgeBg, badgeFg) = fileBadgeColors(kind)
+            Box(
+                Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(badgeBg),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    fileBadgeText(att.name, kind),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = badgeFg,
+                    maxLines = 1
+                )
+            }
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(att.name, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = Brand.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val sizeStr = Installer.formatSize(att.size)
-                Text(if (downloading) "下载中…" else sizeStr.ifEmpty { "点击打开" }, fontSize = 11.5.sp, color = Brand.Muted)
+                val actionHint = if (canPreview) "点击预览" else "点击打开"
+                val sub = when {
+                    downloading -> "下载中…"
+                    sizeStr.isNotEmpty() -> "$sizeStr · $actionHint"
+                    else -> actionHint
+                }
+                Text(sub, fontSize = 11.5.sp, color = Brand.Muted, maxLines = 1)
             }
         }
         if (downloading && progress >= 0f) {
@@ -1849,6 +2932,10 @@ fun FileAttachmentCard(api: Api, att: Att) {
                 trackColor = Brand.Border
             )
         }
+    }
+
+    previewFile?.let { f ->
+        FilePreviewDialog(api = api, att = att, file = f, kind = kind, onDismiss = { previewFile = null })
     }
 }
 
@@ -1920,7 +3007,7 @@ fun ApkCard(api: Api, att: Att) {
                 AppState.InstallPhase.INSTALLED -> OutlinedButton(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
                     shape = RoundedCornerShape(16.dp),
-                    onClick = { if (st.pkg.isEmpty() || !Installer.launchApp(ctx, st.pkg)) Toast.makeText(ctx, "已安装", Toast.LENGTH_SHORT).show() },
+                    onClick = { if (st.pkg.isEmpty() || !Installer.launchApp(ctx, st.pkg)) AppState.showToast("已安装") },
                     modifier = Modifier.height(32.dp)
                 ) { Text("打开", fontSize = 12.5.sp, color = Brand.Ink) }
                 AppState.InstallPhase.IDLE, AppState.InstallPhase.ERROR -> Button(
@@ -1948,5 +3035,49 @@ fun ApkCard(api: Api, att: Att) {
                 modifier = Modifier.padding(top = 6.dp)
             )
         }
+    }
+}
+
+
+/** 聊天里的分享留痕卡片：说明分享给了谁，点击进入对应工作（群聊）。 */
+@Composable
+private fun ShareTraceCard(sh: ChatShare, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xFFFAFBFD))
+            .border(0.8.dp, Color(0xFFE3E6EE), RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            Modifier.size(32.dp).clip(RoundedCornerShape(10.dp)).background(Brand.Ink),
+            contentAlignment = Alignment.Center
+        ) {
+            AppIcons.ShareOut(Color.White, 16.dp)
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                if (sh.toNames.isNotEmpty()) "已分享给 ${sh.toNames}" else "已分享到工作区",
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Brand.Ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                listOf(sh.title, WorkText.statusLabel(sh.status).takeIf { sh.status.isNotEmpty() && sh.status != "todo" })
+                    .filterNotNull().filter { it.isNotEmpty() }.joinToString(" · ").ifEmpty { "点开进入讨论" },
+                fontSize = 11.5.sp,
+                color = Brand.Muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(Modifier.width(6.dp))
+        AppIcons.ChevronRight(Brand.Subtle, 15.dp)
     }
 }

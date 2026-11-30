@@ -1,5 +1,6 @@
 package com.mtk.keyu
 
+import androidx.compose.ui.graphics.graphicsLayer
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -13,8 +14,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -29,10 +30,13 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -281,12 +285,38 @@ private fun rememberFallbackApi(): Api {
  * ```html 网页预览与 ```mermaid 流程图（仅在代码块闭合后升级，流式输出时不闪）。
  */
 @Composable
-fun Markdown(text: String, modifier: Modifier = Modifier, api: Api? = null, atts: List<Att> = emptyList()) {
+fun Markdown(
+    text: String,
+    modifier: Modifier = Modifier,
+    api: Api? = null,
+    atts: List<Att> = emptyList(),
+    reveal: Boolean = false,
+) {
     val realApi = api ?: rememberFallbackApi()
-    val blocks = remember(text) { parseMarkdown(text) }
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        blocks.forEach { block -> MdBlockView(block, realApi, atts) }
+    val blocks = remember(text) {
+        MarkdownCache.get(text) ?: parseMarkdown(text).also { MarkdownCache.put(text, it) }
     }
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        blocks.forEachIndexed { i, block ->
+            if (reveal) RevealBlock(i) { MdBlockView(block, realApi, atts) }
+            else MdBlockView(block, realApi, atts)
+        }
+    }
+}
+
+/** 新回复按块依次淡入并轻微上移：每块间隔 90ms，第 6 块之后同时出现，整条 0.6 秒内出完。 */
+@Composable
+private fun RevealBlock(index: Int, content: @Composable () -> Unit) {
+    val progress = remember { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(Unit) {
+        delay(90L * index.coerceAtMost(5))
+        progress.animateTo(1f, androidx.compose.animation.core.tween(320, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+    }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    Box(Modifier.graphicsLayer {
+        alpha = progress.value
+        translationY = (1f - progress.value) * with(density) { 6.dp.toPx() }
+    }) { content() }
 }
 
 @Composable
@@ -348,25 +378,62 @@ private fun MdBlockView(block: MdBlock, api: Api, atts: List<Att>) {
 @Composable
 private fun CodeBlock(block: MdBlock.Code) {
     val ctx = LocalContext.current
+    val view = LocalView.current
     var codeCopied by remember(block.text) { mutableStateOf(false) }
     LaunchedEffect(codeCopied) { if (codeCopied) { delay(1400); codeCopied = false } }
+    val langLabel = (block.title ?: block.lang).trim().takeUnless { it.equals("code", true) || it.equals("text", true) || it.equals("txt", true) }
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color(0xFFF4F5F8)).border(1.dp, Brand.Border, RoundedCornerShape(10.dp))
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xFFF6F7FA))
+            .border(0.7.dp, Brand.Border, RoundedCornerShape(12.dp))
     ) {
-        Row(Modifier.fillMaxWidth().background(Color(0xFFECEEF4)).padding(horizontal = 12.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(block.title ?: block.lang.ifEmpty { "code" }, fontSize = 11.sp, color = Brand.Muted, fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f))
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 6.dp, top = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Text(
-                if (codeCopied) "已复制" else "复制", fontSize = 11.sp,
-                color = if (codeCopied) Brand.Success else Brand.Navy, fontWeight = FontWeight.Medium,
-                modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable {
-                    (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("code", block.text))
-                    codeCopied = true
-                }.padding(horizontal = 6.dp, vertical = 2.dp)
+                langLabel.orEmpty(),
+                fontSize = 11.sp,
+                color = Brand.Subtle,
+                fontFamily = FontFamily.Monospace,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
+            val tint = if (codeCopied) Brand.Success else Brand.InkSoft
+            Box(
+                Modifier
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xF0FFFFFF))
+                    .border(0.6.dp, Brand.Border, RoundedCornerShape(8.dp))
+                    .clickable {
+                        view.tickHaptic()
+                        (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("code", block.text))
+                        codeCopied = true
+                        AppState.showToast("已复制")
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                if (codeCopied) AppIcons.Check(tint, 13.dp) else AppIcons.CopyDoc(tint, 14.dp)
+            }
         }
+        val codeHScroll = rememberScrollState()
         Text(
-            block.text, fontFamily = FontFamily.Monospace, fontSize = 12.5.sp, lineHeight = 19.sp, color = Brand.InkSoft,
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(12.dp)
+            block.text,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 12.5.sp,
+            lineHeight = 19.sp,
+            color = Brand.InkSoft,
+            modifier = Modifier
+                .fillMaxWidth()
+                .claimHorizontalGestures(enabled = codeHScroll.maxValue > 0)
+                .horizontalScroll(codeHScroll)
+                .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 12.dp)
         )
     }
 }
@@ -379,51 +446,104 @@ private class TableGeo { var colX = IntArray(0); var rowY = IntArray(0) }
 @Composable
 private fun MdTable(t: MdBlock.Table) {
     val ctx = LocalContext.current
+    val view = LocalView.current
     var full by remember(t.source) { mutableStateOf(false) }
     var copied by remember(t.source) { mutableStateOf(false) }
     LaunchedEffect(copied) { if (copied) { delay(1400); copied = false } }
-    val shape = RoundedCornerShape(10.dp)
-    Column(Modifier.fillMaxWidth()) {
-        BoxWithConstraints(Modifier.fillMaxWidth().clip(shape).border(1.dp, Brand.Border, shape)) {
+    val shape = RoundedCornerShape(12.dp)
+    val colCount = maxOf(t.headers.size, t.rows.maxOfOrNull { it.size } ?: 0)
+
+    Box(Modifier.fillMaxWidth()) {
+        BoxWithConstraints(
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .border(0.8.dp, Brand.Border, shape)
+        ) {
             val avail = maxWidth
-            Box(Modifier.horizontalScroll(rememberScrollState())) {
-                TableGrid(t, maxCell = 220.dp, minTotal = avail)
+            val tableHScroll = rememberScrollState()
+            Box(
+                Modifier
+                    .claimHorizontalGestures(enabled = tableHScroll.maxValue > 0)
+                    .horizontalScroll(tableHScroll)
+            ) {
+                // 宽表把最后一列加宽，给全屏按钮让位；底色与分隔线随列一起延伸到边缘
+                TableGrid(t, maxCell = 220.dp, minTotal = avail, overflowTrailing = 40.dp)
             }
         }
-        Row(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-            Text("${t.rows.size} 行 × ${maxOf(t.headers.size, t.rows.maxOfOrNull { it.size } ?: 0)} 列", fontSize = 10.5.sp, color = Brand.Subtle, modifier = Modifier.weight(1f))
-            ChromeButton(if (copied) "已复制" else "复制表格", if (copied) Brand.Success else Brand.Muted) {
-                (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("table", t.source))
-                copied = true
-            }
-            ChromeButton("全屏", Brand.Muted) { full = true }
+        Box(
+            Modifier
+                .align(Alignment.BottomEnd)
+                .padding(7.dp)
+                .size(28.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color(0xF2FFFFFF))
+                .border(0.6.dp, Brand.Border, RoundedCornerShape(8.dp))
+                .clickable {
+                    view.tickHaptic()
+                    full = true
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            AppIcons.Expand(Brand.InkSoft, 14.dp)
         }
     }
     if (full) {
         Dialog(onDismissRequest = { full = false }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-            Column(Modifier.fillMaxSize().background(Color.White)) {
-                Row(
-                    Modifier.fillMaxWidth().statusBarsPadding().padding(start = 16.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("表格", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Brand.Ink, modifier = Modifier.weight(1f))
-                    IconButton(onClick = { full = false }, modifier = Modifier.size(34.dp).clip(CircleShape).background(Brand.Surface)) {
-                        Icon(Icons.Default.Close, "关闭", tint = Brand.Ink, modifier = Modifier.size(18.dp))
+            LightDialogSystemBars()
+            Box(Modifier.fillMaxSize()) {
+                Column(Modifier.fillMaxSize().background(Color.White)) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                            .padding(start = 4.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = { full = false }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Brand.Ink)
+                        }
+                        Text(
+                            "表格",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Brand.Ink,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            "${t.rows.size} × $colCount",
+                            style = TextStyle(fontSize = 12.sp, color = Brand.Subtle, fontFeatureSettings = "tnum")
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        val copyTint = if (copied) Brand.Success else Brand.Ink
+                        IconButton(
+                            onClick = {
+                                view.tickHaptic()
+                                (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("table", t.source))
+                                copied = true
+                                AppState.showToast("已复制表格")
+                            },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            if (copied) AppIcons.Check(copyTint, 16.dp) else AppIcons.CopyDoc(copyTint, 18.dp)
+                        }
+                    }
+                    HorizontalDivider(color = Brand.Border, thickness = 0.5.dp)
+                    BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 12.dp)) {
+                        val avail = maxWidth
+                        Box(Modifier.verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+                            Box(Modifier.clip(shape).border(0.8.dp, Brand.Border, shape)) { TableGrid(t, maxCell = 340.dp, minTotal = avail - 2.dp) }
+                        }
                     }
                 }
-                BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
-                    val avail = maxWidth
-                    Box(Modifier.verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-                        Box(Modifier.clip(shape).border(1.dp, Brand.Border, shape)) { TableGrid(t, maxCell = 340.dp, minTotal = avail - 2.dp) }
-                    }
-                }
+                MicroToastHost()
             }
         }
     }
 }
 
 @Composable
-private fun TableGrid(t: MdBlock.Table, maxCell: Dp, minTotal: Dp) {
+private fun TableGrid(t: MdBlock.Table, maxCell: Dp, minTotal: Dp, overflowTrailing: Dp = 0.dp) {
     val colCount = maxOf(t.headers.size, t.rows.maxOfOrNull { it.size } ?: 0).coerceAtLeast(1)
     val all = remember(t) { listOf(t.headers) + t.rows }
     val geo = remember(t) { TableGeo() }
@@ -470,6 +590,8 @@ private fun TableGrid(t: MdBlock.Table, maxCell: Dp, minTotal: Dp) {
         if (sum < target) {
             val extra = target - sum
             for (c in 0 until colCount) colW[c] += extra / colCount + if (c < extra % colCount) 1 else 0
+        } else if (sum > target) {
+            colW[colCount - 1] += overflowTrailing.roundToPx()
         }
         val placeables = measurables.mapIndexed { i, m -> m.measure(Constraints.fixedWidth(colW[i % colCount])) }
         val rowsN = placeables.size / colCount
@@ -537,7 +659,16 @@ internal fun inline(src: String): AnnotatedString = buildAnnotatedString {
             }
             g[9].isNotEmpty() -> {
                 val url = g[9].trim()
-                if (isWebUrl(url)) withLink(LinkAnnotation.Url(url, TextLinkStyles(style = linkStyle))) { append(inline(g[8])) }
+                if (url.startsWith("mention://", true)) {
+                    val label = g[8].let { if (it.startsWith("@") || url.startsWith("mention://issue/", true)) it else "@$it" }
+                    withStyle(
+                        SpanStyle(
+                            color = Color(0xFF2B5CE6),
+                            background = Color(0xFFEDF3FF),
+                            fontWeight = FontWeight.Medium
+                        )
+                    ) { append(" $label ") }
+                } else if (isWebUrl(url)) withLink(LinkAnnotation.Url(url, TextLinkStyles(style = linkStyle))) { append(inline(g[8])) }
                 else withStyle(linkStyle) { append(g[8]) }
             }
             g[10].isNotEmpty() -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(g[10]) }

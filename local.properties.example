@@ -5,8 +5,10 @@ sdk.dir=/path/to/Android/sdk
 # multica.defaultServer=https://your-multica-server.example.com
 # multica.defaultSlug=your-workspace
 
-# Optional: fallback Multica issue ID hosting OTA manifest JSON
-# multica.otaIssueId=
+# Optional: in-app auto update. A static page whose HTML embeds
+# <script type="application/json" id="ota">{version_code, version_name, url, sha256, size_bytes, notes}</script>
+# Leave empty to disable update checks.
+# multica.otaSiteUrl=https://your-download-page.example.com/
 
 # Optional: fixed signing keystore for consistent overwrite installs across machines
 # signing.storeFile=signing/release.keystore

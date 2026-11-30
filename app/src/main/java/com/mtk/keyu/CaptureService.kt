@@ -52,6 +52,43 @@ class CaptureService : Service() {
     @Volatile private var captureToken = 0
     private var pulseView: View? = null
 
+    // ---- 连续操作录帧状态（仅在 imageHandler 读写 recFrames/recLastKeptLuma） ----
+    @Volatile private var recording = false
+    @Volatile private var recStartUptimeMs = 0L
+    @Volatile private var recReadyAfterMs = 0L
+    @Volatile private var recLastShownSec = -1
+    private var recDir: File? = null
+    private val recFrames = ArrayList<FrameCollage.CapturedFrame>()
+    private var recLastEvalMs = 0L
+    private var recLastKeptMs = 0L
+    private var recLastKeptLuma: FloatArray? = null
+    private var recNextId = 1
+
+    private val recTicker = object : Runnable {
+        override fun run() {
+            if (!recording) return
+            val now = SystemClock.uptimeMillis()
+            val elapsedMs = (now - recStartUptimeMs).coerceAtLeast(0L)
+            val sec = (elapsedMs / 1000L).toInt()
+            if (sec != recLastShownSec) {
+                recLastShownSec = sec
+                AppState.recordElapsedSec.intValue = sec
+                AppState.notifyBubble()
+            }
+            if (elapsedMs >= REC_MAX_DURATION_MS) {
+                android.util.Log.i("MFLOAT", "Auto-stopping frame recording at ${elapsedMs}ms")
+                stopRecordingInternal()
+                return
+            }
+            // 首帧兜底或静止超 2.4s 时触发微像素脉冲，确保静止画面也能拿到首帧与停顿兜底帧
+            val sinceLastAny = now - lastAnyFrameMs
+            if ((recFrames.isEmpty() && now >= recReadyAfterMs + 60L) || sinceLastAny >= 2350L) {
+                triggerSurfaceRefresh(if ((sec % 2) == 0) 0x03000000 else 0x04000000)
+            }
+            mainHandler.postDelayed(this, 250L)
+        }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         android.util.Log.i("MFLOAT", "CaptureService start action=${intent?.action}")
         Notify.ensure(this)
@@ -66,6 +103,8 @@ class CaptureService : Service() {
                 if (data != null) setup(intent.getIntExtra("code", 0), data)
             }
             ACTION_CAPTURE -> requestFreshFrame()
+            ACTION_RECORD_START -> startRecordingInternal()
+            ACTION_RECORD_STOP -> stopRecordingInternal()
             ACTION_STOP -> stopSelf()
         }
         return START_NOT_STICKY
@@ -139,6 +178,62 @@ class CaptureService : Service() {
                     }
                 }
                 return
+            }
+
+            if (recording && now >= recReadyAfterMs && !AppState.overlayVisible) {
+                val shouldEval = recFrames.isEmpty() || (now - recLastEvalMs) >= REC_SAMPLE_INTERVAL_MS
+                if (shouldEval && recFrames.size < REC_MAX_CANDIDATES) {
+                    recLastEvalMs = now
+                    val sample = FrameCollage.sampleLumaFromImage(image, w, h)
+                    if (!sample.isSolidBlack) {
+                        val isFirst = recFrames.isEmpty()
+                        var keep = false
+                        var score = 100f
+                        var idle = false
+                        if (isFirst) {
+                            keep = true
+                        } else {
+                            val prev = recLastKeptLuma
+                            val dt = now - recLastKeptMs
+                            val diff = if (prev != null) {
+                                FrameCollage.computeDiff(prev, sample.grid, AppState.bubbleBoundsNorm)
+                            } else {
+                                FrameCollage.DiffResult(100f, 100f, 100f, true)
+                            }
+                            if (dt >= REC_MIN_MOTION_GAP_MS && diff.changed) {
+                                keep = true
+                                score = diff.score
+                            } else if (dt >= REC_IDLE_FALLBACK_MS && recFrames.lastOrNull()?.idleFallback != true) {
+                                // 同一静止画面最多补 1 帧「停顿」兜底，避免长时间停留在同一页占满多个宫格
+                                keep = true
+                                score = diff.score
+                                idle = true
+                            }
+                        }
+                        if (keep) {
+                            val dir = recDir
+                            if (dir != null) {
+                                val id = recNextId++
+                                val outFile = File(dir, "f_%02d.jpg".format(id))
+                                if (FrameCollage.saveDownscaledCandidate(image, w, h, outFile)) {
+                                    val elapsed = (now - recStartUptimeMs).coerceAtLeast(0L)
+                                    recFrames.add(FrameCollage.CapturedFrame(id, outFile, elapsed, score, idle))
+                                    recLastKeptLuma = sample.grid
+                                    recLastKeptMs = now
+                                    val count = recFrames.size
+                                    android.util.Log.i("MFLOAT", "Recorded keyframe #$count elapsed=${elapsed}ms score=${"%.1f".format(score)} idle=$idle")
+                                    mainHandler.post {
+                                        AppState.recordFrameCount.intValue = count
+                                        AppState.notifyBubble()
+                                        if (count >= REC_MAX_CANDIDATES) {
+                                            stopRecordingInternal()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             if (!AppState.overlayVisible && !captureArmed) {
@@ -315,12 +410,137 @@ class CaptureService : Service() {
         pulseView = null
     }
 
+    private fun startRecordingInternal() {
+        if (reader == null) {
+            promptReauthorize("截屏通道未就绪", "正在拉起屏幕授权…")
+            return
+        }
+        if (recording) return
+        captureArmed = false
+        captureToken++
+        mainHandler.removeCallbacks(recTicker)
+
+        val now = SystemClock.uptimeMillis()
+        // 留出 180ms 让悬浮面板彻底淡出后再抓第 1 帧，避免面板残影进入拼图
+        recStartUptimeMs = now + 180L
+        recReadyAfterMs = now + 180L
+        recLastShownSec = 0
+        recording = true
+        AppState.recordingFrames.value = true
+        AppState.recordElapsedSec.intValue = 0
+        AppState.recordFrameCount.intValue = 0
+        AppState.notifyBubble()
+
+        imageHandler?.post {
+            recDir?.deleteRecursively()
+            recDir = File(cacheDir, "rec_${System.currentTimeMillis()}").apply { mkdirs() }
+            recFrames.clear()
+            recLastEvalMs = 0L
+            recLastKeptMs = 0L
+            recLastKeptLuma = null
+            recNextId = 1
+        }
+
+        mainHandler.postDelayed({
+            if (recording && recFrames.isEmpty()) triggerSurfaceRefresh(0x03000000)
+        }, 220L)
+        mainHandler.postDelayed(recTicker, 250L)
+        android.util.Log.i("MFLOAT", "Frame recording started")
+    }
+
+    private fun stopRecordingInternal() {
+        if (!recording) return
+        recording = false
+        mainHandler.removeCallbacks(recTicker)
+        removePulseView()
+
+        val stopUptime = SystemClock.uptimeMillis()
+        val totalDurationMs = (stopUptime - recStartUptimeMs).coerceAtLeast(500L)
+        AppState.recordingFrames.value = false
+        AppState.recordElapsedSec.intValue = 0
+        AppState.recordFrameCount.intValue = 0
+        AppState.notifyBubble()
+
+        imageHandler?.post {
+            // 结束瞬间尽量补抓最后一帧干净画面，保证收尾状态不丢失
+            val cached = latestCleanImage
+            val dir = recDir
+            if (cached != null && dir != null && recFrames.size < REC_MAX_CANDIDATES) {
+                val needTail = recFrames.isEmpty() || (stopUptime - recLastKeptMs) >= 250L
+                if (needTail) {
+                    val sample = runCatching { FrameCollage.sampleLumaFromImage(cached, w, h) }.getOrNull()
+                    if (sample != null && !sample.isSolidBlack) {
+                        val prev = recLastKeptLuma
+                        val diff = if (prev != null) {
+                            FrameCollage.computeDiff(prev, sample.grid, AppState.bubbleBoundsNorm)
+                        } else {
+                            FrameCollage.DiffResult(100f, 100f, 100f, true)
+                        }
+                        if (recFrames.isEmpty() || diff.top3BlockDiff >= 4f || diff.globalMeanDiff >= 2f) {
+                            val id = recNextId++
+                            val outFile = File(dir, "f_%02d.jpg".format(id))
+                            if (FrameCollage.saveDownscaledCandidate(cached, w, h, outFile)) {
+                                val elapsed = (stopUptime - recStartUptimeMs).coerceAtLeast(0L)
+                                recFrames.add(FrameCollage.CapturedFrame(id, outFile, elapsed, maxOf(diff.score, 20f), false))
+                            }
+                        }
+                    }
+                }
+            }
+
+            val frames = recFrames.toList()
+            recFrames.clear()
+            recLastKeptLuma = null
+            recDir = null
+
+            if (frames.isEmpty()) {
+                dir?.deleteRecursively()
+                mainHandler.post {
+                    FloatPanelOverlay.showBanner(applicationContext, "未捕获到有效画面", "当前页面可能禁止截屏或未就绪")
+                }
+                return@post
+            }
+
+            val selected = FrameCollage.selectFrames(frames, emptySet(), 9)
+            val shotsDir = File(cacheDir, "shots").apply { mkdirs() }
+            val outFile = File(shotsDir, "collage_${System.currentTimeMillis()}.jpg")
+            val rendered = FrameCollage.renderCollage(selected, totalDurationMs, outFile)
+            android.util.Log.i("MFLOAT", "Frame recording finished: candidates=${frames.size}, selected=${selected.size}, out=${rendered?.name}")
+
+            mainHandler.post {
+                if (rendered != null && rendered.exists()) {
+                    AnnotateOverlay.showCollage(
+                        ctx = applicationContext,
+                        frames = frames,
+                        totalDurationMs = totalDurationMs,
+                        initialCollagePath = rendered.absolutePath,
+                        tempDir = dir
+                    )
+                } else {
+                    dir?.deleteRecursively()
+                    FloatPanelOverlay.showBanner(applicationContext, "拼图生成失败", "请重试录帧")
+                }
+            }
+        }
+    }
+
     private fun teardown() {
+        recording = false
         captureArmed = false
         captureToken++
         mainHandler.removeCallbacksAndMessages(null)
         removePulseView()
-        imageHandler?.post { clearLatestCleanImage() }
+        AppState.recordingFrames.value = false
+        AppState.recordElapsedSec.intValue = 0
+        AppState.recordFrameCount.intValue = 0
+        AppState.notifyBubble()
+        imageHandler?.post {
+            clearLatestCleanImage()
+            recFrames.clear()
+            recLastKeptLuma = null
+            recDir?.deleteRecursively()
+            recDir = null
+        }
         runCatching { reader?.setOnImageAvailableListener(null, null) }
         runCatching { vd?.release() }
         runCatching { reader?.close() }
@@ -344,12 +564,27 @@ class CaptureService : Service() {
     companion object {
         const val ACTION_START = "start"
         const val ACTION_CAPTURE = "capture"
+        const val ACTION_RECORD_START = "record_start"
+        const val ACTION_RECORD_STOP = "record_stop"
         const val ACTION_STOP = "stop"
+
+        private const val REC_SAMPLE_INTERVAL_MS = 220L
+        private const val REC_MIN_MOTION_GAP_MS = 380L
+        private const val REC_IDLE_FALLBACK_MS = 2500L
+        private const val REC_MAX_CANDIDATES = 24
+        private const val REC_MAX_DURATION_MS = 20_000L
+
         fun start(ctx: Context, code: Int, data: Intent) {
             ctx.startForegroundService(Intent(ctx, CaptureService::class.java).setAction(ACTION_START).putExtra("code", code).putExtra("data", data))
         }
         fun capture(ctx: Context) {
             ctx.startForegroundService(Intent(ctx, CaptureService::class.java).setAction(ACTION_CAPTURE))
+        }
+        fun startRecording(ctx: Context) {
+            ctx.startForegroundService(Intent(ctx, CaptureService::class.java).setAction(ACTION_RECORD_START))
+        }
+        fun stopRecording(ctx: Context) {
+            ctx.startForegroundService(Intent(ctx, CaptureService::class.java).setAction(ACTION_RECORD_STOP))
         }
         fun stop(ctx: Context) {
             ctx.startForegroundService(Intent(ctx, CaptureService::class.java).setAction(ACTION_STOP))

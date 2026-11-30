@@ -36,9 +36,6 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import java.io.File
 
-private val thumbCache = mutableMapOf<String, ImageBitmap>()
-private val fullCache = mutableMapOf<String, ImageBitmap>()
-
 fun Att.isImage() = type.startsWith("image/") || Regex("\\.(png|jpe?g|webp|gif)$", RegexOption.IGNORE_CASE).containsMatchIn(name)
 
 private fun decodeSampled(bytes: ByteArray, maxWidth: Int): ImageBitmap {
@@ -58,65 +55,6 @@ private fun decodeSampledFile(file: File, maxWidth: Int): ImageBitmap? {
     while (bounds.outWidth / sample > maxWidth) sample *= 2
     val opts = BitmapFactory.Options().apply { inSampleSize = sample }
     return BitmapFactory.decodeFile(file.absolutePath, opts)?.asImageBitmap()
-}
-
-/** 消息里的图片附件：带登录态加载，内存缓存，点击可全屏双指缩放查看原图。 */
-@Composable
-fun AttachmentImage(api: Api, att: Att) {
-    var bmp by remember(att.id) { mutableStateOf(thumbCache[att.id]) }
-    var failed by remember(att.id) { mutableStateOf(false) }
-    var retryTick by remember(att.id) { mutableIntStateOf(0) }
-    var viewerOpen by remember(att.id) { mutableStateOf(false) }
-
-    LaunchedEffect(att.id, retryTick) {
-        if (bmp == null) {
-            failed = false
-            io { decodeSampled(api.attachmentBytes(att.id, preferFull = false), 1080) }
-                .onSuccess { thumbCache[att.id] = it; bmp = it }
-                .onFailure { failed = true }
-        }
-    }
-
-    val shape = RoundedCornerShape(12.dp)
-    when {
-        bmp != null -> {
-            Image(
-                bmp!!, att.name,
-                Modifier
-                    .widthIn(max = 240.dp)
-                    .heightIn(max = 320.dp)
-                    .clip(shape)
-                    .border(0.6.dp, Brand.Border, shape)
-                    .clickable { viewerOpen = true },
-                contentScale = ContentScale.Fit
-            )
-        }
-        failed -> {
-            Row(
-                Modifier
-                    .clip(shape)
-                    .background(Brand.Surface)
-                    .border(0.6.dp, Brand.Border, shape)
-                    .clickable { retryTick++ }
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("图片加载失败 · 点击重试", fontSize = 12.sp, color = Brand.Muted)
-            }
-        }
-        else -> {
-            Box(
-                Modifier.size(150.dp, 108.dp).clip(shape).background(Brand.Surface),
-                contentAlignment = Alignment.Center
-            ) {
-                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Brand.Lavender)
-            }
-        }
-    }
-
-    if (viewerOpen) {
-        FullscreenImageDialog(api = api, att = att, fallback = bmp, onDismiss = { viewerOpen = false })
-    }
 }
 
 /** 发送框里本地待发图片（Uri）的全屏高清预览弹窗，支持双指缩放与双击放大。 */
@@ -146,22 +84,6 @@ fun LocalFileImageOverlay(file: File, title: String, onDismiss: () -> Unit) {
     }
 
     ZoomableImageOverlay(bitmap = fullBmp, title = title, onDismiss = onDismiss)
-}
-
-@Composable
-private fun FullscreenImageDialog(api: Api, att: Att, fallback: ImageBitmap?, onDismiss: () -> Unit) {
-    var fullBmp by remember(att.id) { mutableStateOf(fullCache[att.id] ?: fallback) }
-
-    LaunchedEffect(att.id) {
-        if (fullCache[att.id] == null) {
-            io { decodeSampled(api.attachmentBytes(att.id, preferFull = true), 2160) }
-                .onSuccess { fullCache[att.id] = it; fullBmp = it }
-        }
-    }
-
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        ZoomableImageOverlay(bitmap = fullBmp, title = att.name, onDismiss = onDismiss)
-    }
 }
 
 @Composable

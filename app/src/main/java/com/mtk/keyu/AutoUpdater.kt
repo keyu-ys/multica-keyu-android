@@ -24,17 +24,12 @@ data class OtaManifest(
 
 /**
  * 弱设计全局更新引擎（仿 Codex 桌面端体验）：
- * - 优先从 Multica 全局配置（/api/config）与长期固定目录（${server}/releases/android/latest.json）读取最新版本；
- * - 未挂载固定目录时自动平滑回退到内置清单任务；
+ * - 只读构建时配置的下载站固定地址（multica.otaSiteUrl），不依赖任何任务或服务端配置；未配置则不检查；
  * - 后台检查永远静默不打扰：发现新版仅点亮侧边栏右下角下载图标；用户轻点下载图标后再下载、校验 SHA-256 + 包名 + 签名并拉起覆盖安装。
  */
 object AutoUpdater {
-    val DEFAULT_OTA_ISSUE_ID: String = BuildConfig.DEFAULT_OTA_ISSUE_ID
     private val mutex = Mutex()
     @Volatile private var lastQuietCheckMs = 0L
-
-    fun fallbackIssueId(prefs: SharedPreferences): String =
-        prefs.getString("ota_issue_id", DEFAULT_OTA_ISSUE_ID).orEmpty().trim().ifEmpty { DEFAULT_OTA_ISSUE_ID }
 
     fun currentVersionCode(ctx: Context): Long = runCatching {
         val info = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
@@ -44,6 +39,22 @@ object AutoUpdater {
     fun currentVersionName(ctx: Context): String = runCatching {
         ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName.orEmpty().ifEmpty { "0.1.2" }
     }.getOrDefault("0.1.2")
+
+    private const val STALE_MS = 24L * 60 * 60 * 1000
+
+    /** 记录检查结果：成功则清除提示；距上次成功超过 24 小时仍失败则点亮淡提示。 */
+    private fun noteCheckResult(prefs: SharedPreferences, ok: Boolean) {
+        val now = System.currentTimeMillis()
+        if (ok) {
+            prefs.edit().putLong("ota_last_ok_ms", now).apply()
+            android.os.Handler(android.os.Looper.getMainLooper()).post { AppState.otaCheckStale.value = false }
+            return
+        }
+        var lastOk = prefs.getLong("ota_last_ok_ms", 0L)
+        if (lastOk == 0L) { lastOk = now; prefs.edit().putLong("ota_last_ok_ms", now).apply() }
+        val stale = now - lastOk > STALE_MS
+        android.os.Handler(android.os.Looper.getMainLooper()).post { AppState.otaCheckStale.value = stale }
+    }
 
     /** 静默检查更新（默认节流 45 秒；手动检查立即执行）。只更新状态点亮图标，不主动弹系统安装打断用户。 */
     suspend fun check(
@@ -59,6 +70,7 @@ object AutoUpdater {
                 "发现新版本 ${verLabel(cur.manifest.versionName)}"
             } else "已是最新版本 ${verLabel(currentVersionName(ctx))}"
         }
+        if (!api.otaConfigured) return "未配置更新地址"
         if (!mutex.tryLock()) return "正在检查更新…"
         try {
             lastQuietCheckMs = now
@@ -66,16 +78,24 @@ object AutoUpdater {
                 AppState.updateOta { it.copy(phase = AppState.OtaPhase.CHECKING, message = "正在检查更新…") }
             }
             val manifest = withContext(Dispatchers.IO) {
-                runCatching { api.fetchOtaManifest(fallbackIssueId(prefs)) }
+                runCatching { api.fetchOtaManifest() }
             }.getOrElse { e ->
-                val msg = e.message ?: "检查更新失败"
+                noteCheckResult(prefs, ok = false)
+                val msg = "暂时无法获取版本信息，请稍后再试"
                 if (manual) AppState.updateOta { it.copy(phase = AppState.OtaPhase.ERROR, message = msg) }
                 return msg
             }
+            noteCheckResult(prefs, ok = manifest != null)
 
             val curVc = currentVersionCode(ctx)
             val curVn = currentVersionName(ctx)
-            if (manifest == null || manifest.pkg != ctx.packageName || !manifest.hasDownload || manifest.versionCode <= curVc) {
+            if (manifest == null) {
+                // 没读到下载页的版本信息时如实提示，不冒充「已是最新」
+                val msg = "暂时无法获取版本信息，请稍后再试"
+                if (manual) AppState.updateOta { it.copy(phase = AppState.OtaPhase.ERROR, message = msg) }
+                return msg
+            }
+            if (manifest.pkg != ctx.packageName || !manifest.hasDownload || manifest.versionCode <= curVc) {
                 AppState.updateOta {
                     AppState.OtaStatus(
                         phase = if (manual) AppState.OtaPhase.UP_TO_DATE else AppState.OtaPhase.IDLE,

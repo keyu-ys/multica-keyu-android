@@ -59,33 +59,22 @@ fun looksLikeVideo(nameOrUrl: String) = VIDEO_EXT.containsMatchIn(nameOrUrl.subs
 fun Att.isVideo() = type.startsWith("video/") || looksLikeVideo(name)
 fun Att.toMediaRef() = MediaRef("/api/attachments/$id/download", name)
 
-private val galleryThumbs = object : LinkedHashMap<String, ImageBitmap>(64, 0.75f, true) {
-    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?) = size > 80
-}
-private val galleryFull = object : LinkedHashMap<String, ImageBitmap>(8, 0.75f, true) {
-    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?) = size > 6
-}
 private val videoPosters = mutableMapOf<String, ImageBitmap?>()
 
-private fun decodeBytes(bytes: ByteArray, maxSide: Int): ImageBitmap {
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-    var sample = 1
-    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > maxSide) sample *= 2
-    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap() ?: error("无法解析图片")
-}
-
-/** 带缓存的图片加载状态。 */
+/** 带内存+磁盘二级缓存的图片加载状态（离线可读、重启秒开）。 */
 @Composable
 private fun rememberMediaBitmap(api: Api, url: String, full: Boolean): Pair<ImageBitmap?, Boolean> {
-    val cache = if (full) galleryFull else galleryThumbs
-    var bmp by remember(url, full) { mutableStateOf(cache[url] ?: if (full) galleryThumbs[url] else null) }
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var bmp by remember(url, full) { mutableStateOf(MediaCache.getMemoryAny(url, full)) }
     var failed by remember(url, full) { mutableStateOf(false) }
     LaunchedEffect(url, full) {
-        if (cache[url] == null) {
-            io { decodeBytes(api.mediaBytes(url, preferFull = full), if (full) 2400 else 900) }
-                .onSuccess { cache[url] = it; bmp = it }
+        if (MediaCache.getMemory(url, full) == null) {
+            io {
+                MediaCache.loadBlocking(ctx, url, full = full, maxSide = if (full) 2400 else 900) {
+                    api.mediaBytes(url, preferFull = full)
+                }
+            }
+                .onSuccess { bmp = it; failed = false }
                 .onFailure { if (bmp == null) failed = true }
         }
     }

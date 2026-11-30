@@ -23,3 +23,8 @@ keystore.properties
 .DS_Store
 *.log
 *.hprof
+
+# Local release archive, OTA site staging and private history (never commit)
+releases/
+ota-site/
+.archive/

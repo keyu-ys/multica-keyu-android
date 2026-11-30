@@ -72,7 +72,14 @@ object FloatPanelOverlay {
     private var bannerOwner: OverlayLifecycleOwner? = null
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    fun showHub(ctx: Context, anchorRight: Boolean, anchorYRatio: Float, onCapture: () -> Unit, onStopBubble: () -> Unit) {
+    fun showHub(
+        ctx: Context,
+        anchorRight: Boolean,
+        anchorYRatio: Float,
+        onCapture: () -> Unit,
+        onRecordFrames: () -> Unit,
+        onStopBubble: () -> Unit
+    ) {
         mainHandler.post {
             showInternal(ctx, hideBall = true) { close ->
                 FloatHubContent(
@@ -80,11 +87,12 @@ object FloatPanelOverlay {
                     anchorYRatio = anchorYRatio,
                     onClose = close,
                     onCapture = { close(); onCapture() },
+                    onRecordFrames = { close(); onRecordFrames() },
                     onWriteNote = { close(); AnnotateOverlay.show(ctx.applicationContext, null) },
                     onOpenSendSheet = {
                         close()
                         showSendSheet(ctx, onOpenHubAfterCancel = {
-                            showHub(ctx, anchorRight, anchorYRatio, onCapture, onStopBubble)
+                            showHub(ctx, anchorRight, anchorYRatio, onCapture, onRecordFrames, onStopBubble)
                         })
                     },
                     onOpenApp = { sid ->
@@ -129,8 +137,11 @@ object FloatPanelOverlay {
                         AppState.notifyBubble()
                         if (notice.installedPkg != null && Installer.launchApp(ctx, notice.installedPkg)) {
                             close()
+                        } else if (notice.issueId.isNotEmpty()) {
+                            openMainApp(ctx, sessionId = null, issueId = notice.issueId)
+                            mainHandler.postDelayed({ close() }, 120)
                         } else {
-                            openMainApp(ctx, notice.sessionId)
+                            openMainApp(ctx, sessionId = notice.sessionId.ifEmpty { null })
                             mainHandler.postDelayed({ close() }, 120)
                         }
                     }
@@ -231,6 +242,11 @@ object FloatPanelOverlay {
             wm.addView(container, lp)
             view = container
             lo.onResume()
+            android.util.Log.i("MFLOAT", "FloatPanelOverlay added ok hideBall=$hideBall")
+        }.onFailure { e ->
+            android.util.Log.e("MFLOAT", "FloatPanelOverlay addView failed: ${e.message}", e)
+            lo.onDestroy()
+            if (AppState.overlayVisible) AppState.overlayVisible = false
         }
     }
 
@@ -248,13 +264,15 @@ object FloatPanelOverlay {
         dismissBanner(wm)
     }
 
-    private fun openMainApp(ctx: Context, sessionId: String?) {
+    private fun openMainApp(ctx: Context, sessionId: String? = null, issueId: String? = null) {
         val i = Intent(ctx, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        if (!sessionId.isNullOrEmpty()) i.putExtra("open_session", sessionId)
+        if (!issueId.isNullOrEmpty()) i.putExtra("open_issue", issueId)
+        else if (!sessionId.isNullOrEmpty()) i.putExtra("open_session", sessionId)
         val started = runCatching { ctx.startActivity(i) }.isSuccess
         if (!started) {
-            runCatching { Notify.openAppIntent(ctx, sessionId).send() }
+            if (!issueId.isNullOrEmpty()) runCatching { Notify.openIssueIntent(ctx, issueId).send() }
+            else runCatching { Notify.openAppIntent(ctx, sessionId).send() }
         }
     }
 }
@@ -268,6 +286,7 @@ private fun FloatHubContent(
     anchorYRatio: Float,
     onClose: () -> Unit,
     onCapture: () -> Unit,
+    onRecordFrames: () -> Unit,
     onWriteNote: () -> Unit,
     onOpenSendSheet: () -> Unit,
     onOpenApp: (sessionId: String?) -> Unit,
@@ -281,8 +300,8 @@ private fun FloatHubContent(
     var visible by remember { mutableStateOf(false) }
     var agentId by remember { mutableStateOf(prefs.getString("agent", "")!!) }
     var sessionId by remember { mutableStateOf(prefs.getString("current_session", "")!!) }
-    var agents by remember { mutableStateOf(AppState.allAgents()) }
-    var page by remember { mutableStateOf(if (agentId.isEmpty()) HubPage.PICK_AGENT else HubPage.MAIN) }
+    var agents by remember { mutableStateOf(AppState.invocableAgents()) }
+    var page by remember { mutableStateOf(if (agentId.isEmpty() || !AppState.canInvokeAgent(agentId)) HubPage.PICK_AGENT else HubPage.MAIN) }
     var stopping by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
@@ -293,7 +312,10 @@ private fun FloatHubContent(
                 api.sessions()
                 api.pendingTasks()
             }.onSuccess {
-                agents = AppState.allAgents()
+                agents = AppState.invocableAgents()
+                if (agentId.isNotEmpty() && !AppState.canInvokeAgent(agentId)) {
+                    page = HubPage.PICK_AGENT
+                }
                 // 若当前没有显式选中会话，自动定位到该智能体最近会话
                 if (sessionId.isEmpty() && agentId.isNotEmpty()) {
                     val pref = AppState.preferredSessionForAgent(prefs, agentId)
@@ -494,8 +516,7 @@ private fun FloatHubContent(
                                     Row(
                                         Modifier
                                             .weight(1f)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .clickable { page = HubPage.PICK_AGENT }
+                                            .pressOutset(6.dp, 4.dp, RoundedCornerShape(12.dp)) { page = HubPage.PICK_AGENT }
                                             .padding(vertical = 2.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
@@ -576,22 +597,30 @@ private fun FloatHubContent(
 
                                 Spacer(Modifier.height(10.dp))
 
-                                // 三宫格极简按钮
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                // 四宫格极简按钮（仅图标 + 2字短标签，不加副标题说明）
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     HubActionTile(
                                         label = "截屏",
                                         highlighted = false,
                                         badge = 0,
                                         modifier = Modifier.weight(1f),
-                                        icon = { AppIcons.ScreenshotMark(Color.White, 21.dp) },
+                                        icon = { AppIcons.ScreenshotMark(Color.White, 20.dp) },
                                         onClick = onCapture
+                                    )
+                                    HubActionTile(
+                                        label = "录帧",
+                                        highlighted = false,
+                                        badge = 0,
+                                        modifier = Modifier.weight(1f),
+                                        icon = { AppIcons.RecordFrames(Color.White, 20.dp) },
+                                        onClick = onRecordFrames
                                     )
                                     HubActionTile(
                                         label = "速记",
                                         highlighted = false,
                                         badge = 0,
                                         modifier = Modifier.weight(1f),
-                                        icon = { AppIcons.NotePen(Color.White, 21.dp) },
+                                        icon = { AppIcons.NotePen(Color.White, 20.dp) },
                                         onClick = onWriteNote
                                     )
                                     HubActionTile(
@@ -599,7 +628,7 @@ private fun FloatHubContent(
                                         highlighted = queued > 0,
                                         badge = queued,
                                         modifier = Modifier.weight(1f),
-                                        icon = { AppIcons.PaperPlane(if (queued > 0) Brand.Ink else Color.White, 20.dp) },
+                                        icon = { AppIcons.PaperPlane(if (queued > 0) Brand.Ink else Color.White, 19.dp) },
                                         onClick = { if (queued > 0) onOpenSendSheet() else onWriteNote() }
                                     )
                                 }
@@ -613,25 +642,40 @@ private fun FloatHubContent(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Row(
+                                    val totalUnread = unread + AppState.workUnread.intValue
+                                    // 已经在 App 里时不需要「打开 Multica」
+                                    if (!AppState.appInForeground) Row(
                                         Modifier
-                                            .clip(RoundedCornerShape(8.dp))
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color(0xFF232734))
                                             .clickable { onOpenApp(sessionId.ifEmpty { null }) }
-                                            .padding(horizontal = 4.dp, vertical = 3.dp),
+                                            .padding(horizontal = 10.dp, vertical = 5.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        Text("对话", color = Color(0xFFC5CBD8), fontSize = 12.sp)
-                                        if (unread > 0) Box(Modifier.size(6.dp).background(Brand.Lavender, CircleShape))
+                                        Text("打开 Multica", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                        if (totalUnread > 0) {
+                                            Text(
+                                                if (totalUnread > 99) "99+" else "$totalUnread",
+                                                color = Color.White,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(99.dp))
+                                                    .background(Brand.Navy)
+                                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                                            )
+                                        }
                                     }
+                                    else Spacer(Modifier.width(1.dp))
                                     Text(
-                                        "关闭",
+                                        "关闭悬浮",
                                         color = Color(0xFF7B8293),
                                         fontSize = 12.sp,
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(8.dp))
                                             .clickable(onClick = onStopBubble)
-                                            .padding(horizontal = 4.dp, vertical = 3.dp)
+                                            .padding(horizontal = 6.dp, vertical = 5.dp)
                                     )
                                 }
                             }
@@ -981,6 +1025,7 @@ private fun SendConfirmSheet(
                     shape = RoundedCornerShape(15.dp),
                     onClick = {
                         if (agentId.isEmpty()) { errorMsg = "请先选择智能体"; return@Button }
+                        if (agent?.canInvoke != true) { errorMsg = "你暂无权限与该智能体对话，请先切换智能体"; return@Button }
                         sending = true
                         errorMsg = ""
                         val snapshot = items.toList()
@@ -989,22 +1034,24 @@ private fun SendConfirmSheet(
                                 runCatching {
                                     var sid = targetSessionId
                                     val firstNote = snapshot.firstOrNull { it.note.isNotEmpty() }?.note.orEmpty()
+                                    val hasCollage = snapshot.any { it.shot?.name?.startsWith("collage_") == true }
                                     if (sid.isEmpty()) {
-                                        sid = api.createSession(agentId, firstNote.ifEmpty { "截图意见" }.take(24))
+                                        sid = api.createSession(agentId, firstNote.ifEmpty { if (hasCollage) "录帧反馈" else "截图意见" }.take(24))
                                     }
                                     AppState.rememberAgentSession(prefs, agentId, sid)
                                     val notes = StringBuilder()
                                     val ids = mutableListOf<String>()
                                     snapshot.forEachIndexed { i, it ->
                                         it.shot?.takeIf { f -> f.exists() }?.let { f ->
-                                            ids.add(api.upload(sid, f.name, "image/png", f.readBytes()))
+                                            val mime = if (f.name.endsWith(".jpg", true) || f.name.endsWith(".jpeg", true)) "image/jpeg" else "image/png"
+                                            ids.add(api.upload(sid, f.name, mime, f.readBytes()))
                                         }
                                         if (it.note.isNotEmpty()) {
                                             if (notes.isNotEmpty()) notes.append("\n")
                                             notes.append(if (snapshot.size > 1) "${i + 1}. ${it.note}" else it.note)
                                         }
                                     }
-                                    api.send(sid, notes.toString().ifEmpty { "（见截图）" }, ids)
+                                    api.send(sid, notes.toString().ifEmpty { if (hasCollage) "（见连续操作录帧拼图）" else "（见截图）" }, ids)
                                     api.pendingTasks()
                                 }
                             }

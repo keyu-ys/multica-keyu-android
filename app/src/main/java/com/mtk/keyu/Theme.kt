@@ -1,9 +1,53 @@
 package com.mtk.keyu
 
+import androidx.compose.foundation.MutatorMutex
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.contextmenu.data.TextContextMenuItem
+import androidx.compose.foundation.text.contextmenu.data.TextContextMenuSession
+import androidx.compose.foundation.text.contextmenu.provider.LocalTextContextMenuToolbarProvider
+import androidx.compose.foundation.text.contextmenu.provider.TextContextMenuDataProvider
+import androidx.compose.foundation.text.contextmenu.provider.TextContextMenuProvider
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
+import kotlinx.coroutines.channels.Channel
+import kotlin.math.roundToInt
 
 /** 极客单色克制色系：墨黑 + 纯白 + 冷中性灰，仅用 Logo 淡紫 #B2BEE2 / 深靛 #1B2550 作极轻点缀。 */
 object Brand {
@@ -22,6 +66,12 @@ object Brand {
     val Danger = Color(0xFFD63B30)
 }
 
+/** 清晰高对比的文本选中样式：通透浅蓝底 + 亮蓝水滴手柄，避免默认黑色主色 40% 透明叠在黑字上发灰发虚。 */
+private val BrandSelectionColors = TextSelectionColors(
+    handleColor = Color(0xFF3370FF),
+    backgroundColor = Color(0x3D3370FF)
+)
+
 @Composable
 fun BrandTheme(content: @Composable () -> Unit) = MaterialTheme(
     colorScheme = lightColorScheme(
@@ -35,6 +85,168 @@ fun BrandTheme(content: @Composable () -> Unit) = MaterialTheme(
         surfaceVariant = Brand.Surface,
         outline = Brand.Border,
         error = Brand.Danger,
-    ),
-    content = content
-)
+    )
+) {
+    val toolbarProvider = remember { OpaqueTextContextMenuProvider() }
+    var anchorCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+
+    CompositionLocalProvider(
+        LocalTextSelectionColors provides BrandSelectionColors,
+        LocalTextContextMenuToolbarProvider provides toolbarProvider
+    ) {
+        Box(
+            Modifier.onGloballyPositioned { anchorCoords = it },
+            propagateMinConstraints = true
+        ) {
+            content()
+            val active = toolbarProvider.activeSession
+            val coords = anchorCoords
+            if (active != null && coords != null && coords.isAttached) {
+                OpaqueTextContextMenuPopup(
+                    session = active,
+                    dataProvider = active.dataProvider,
+                    anchorLayoutCoordinates = { anchorCoords }
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 接管 Compose 1.9 文本选区浮条：挂起直至用户点击菜单项或选区消失，替代系统半透明毛玻璃浮窗。
+ */
+private class OpaqueTextContextMenuProvider : TextContextMenuProvider {
+    private val mutatorMutex = MutatorMutex()
+    var activeSession by mutableStateOf<ActiveSession?>(null)
+        private set
+
+    class ActiveSession(
+        val dataProvider: TextContextMenuDataProvider,
+        private val closeChannel: Channel<Unit> = Channel(Channel.CONFLATED)
+    ) : TextContextMenuSession {
+        override fun close() {
+            closeChannel.trySend(Unit)
+        }
+
+        suspend fun awaitClose() {
+            closeChannel.receive()
+        }
+    }
+
+    override suspend fun showTextContextMenu(dataProvider: TextContextMenuDataProvider) {
+        val session = ActiveSession(dataProvider)
+        mutatorMutex.mutate {
+            try {
+                activeSession = session
+                session.awaitClose()
+            } finally {
+                if (activeSession === session) activeSession = null
+            }
+        }
+    }
+}
+
+/**
+ * 纯实色高对比度文字选中浮条（替代系统 ActionMode 半透明毛玻璃浮窗）：
+ * - 彻底避免小米 HyperOS / 鸿蒙等系统在 Compose 画布上把「复制 / 全选」菜单渲染成半透明灰底，导致菜单字与正文叠在一起看不清；
+ * - 优先贴合选区正上方弹出，顶部空间不足时自动避让水滴手柄落到选区下方；
+ * - `focusable = false` 保持选区手柄可连续拖拽不中断。
+ */
+@Composable
+private fun OpaqueTextContextMenuPopup(
+    session: TextContextMenuSession,
+    dataProvider: TextContextMenuDataProvider,
+    anchorLayoutCoordinates: () -> LayoutCoordinates?
+) {
+    val items = dataProvider.data().components
+        .filterIsInstance<TextContextMenuItem>()
+        .filter { it.label.isNotBlank() }
+    if (items.isEmpty()) return
+
+    val density = LocalDensity.current
+    val marginPx = with(density) { 12.dp.roundToPx() }
+    val gapAbovePx = with(density) { 12.dp.roundToPx() }
+    val gapBelowPx = with(density) { 30.dp.roundToPx() }
+    val topSafePx = with(density) { 52.dp.roundToPx() }
+
+    val positionProvider = remember(dataProvider, anchorLayoutCoordinates, marginPx, gapAbovePx, gapBelowPx, topSafePx) {
+        object : PopupPositionProvider {
+            override fun calculatePosition(
+                anchorBounds: IntRect,
+                windowSize: IntSize,
+                layoutDirection: LayoutDirection,
+                popupContentSize: IntSize
+            ): IntOffset {
+                val coords = runCatching { anchorLayoutCoordinates() }.getOrNull()
+                val sel = if (coords != null && coords.isAttached) {
+                    runCatching { dataProvider.contentBounds(coords) }.getOrNull()
+                } else null
+
+                val selLeft = anchorBounds.left + (sel?.left?.roundToInt() ?: (anchorBounds.width / 2))
+                val selRight = anchorBounds.left + (sel?.right?.roundToInt() ?: (anchorBounds.width / 2))
+                val selTop = anchorBounds.top + (sel?.top?.roundToInt() ?: (anchorBounds.height / 2))
+                val selBottom = anchorBounds.top + (sel?.bottom?.roundToInt() ?: (anchorBounds.height / 2))
+
+                val maxX = (windowSize.width - popupContentSize.width - marginPx).coerceAtLeast(marginPx)
+                val x = ((selLeft + selRight) / 2 - popupContentSize.width / 2).coerceIn(marginPx, maxX)
+
+                val aboveY = selTop - popupContentSize.height - gapAbovePx
+                val belowY = selBottom + gapBelowPx
+                val maxY = (windowSize.height - popupContentSize.height - marginPx).coerceAtLeast(topSafePx)
+                val y = when {
+                    aboveY >= topSafePx -> aboveY
+                    belowY <= maxY -> belowY
+                    else -> aboveY.coerceIn(topSafePx, maxY)
+                }
+                return IntOffset(x, y)
+            }
+        }
+    }
+
+    Popup(
+        popupPositionProvider = positionProvider,
+        onDismissRequest = { session.close() },
+        properties = PopupProperties(
+            focusable = false,
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false,
+            clippingEnabled = true
+        )
+    ) {
+        val shape = RoundedCornerShape(12.dp)
+        Box(Modifier.padding(horizontal = 12.dp)) {
+            Row(
+                Modifier
+                    .shadow(12.dp, shape)
+                    .clip(shape)
+                    .background(Color(0xFF181B23))
+                    .border(0.8.dp, Color(0x33FFFFFF), shape)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                items.forEachIndexed { idx, item ->
+                    if (idx > 0) {
+                        Box(
+                            Modifier
+                                .width(0.8.dp)
+                                .height(18.dp)
+                                .background(Color(0x2EFFFFFF))
+                        )
+                    }
+                    Text(
+                        text = item.label,
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { item.onClick(session) }
+                            .padding(horizontal = 15.dp, vertical = 10.dp)
+                    )
+                }
+            }
+        }
+    }
+}

@@ -1,5 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- 云备份与换机迁移都不带本应用数据：settings.xml 里有登录凭证，换机后重新登录即可。 -->
 <data-extraction-rules>
-  <cloud-backup><include domain="sharedpref" path="settings.xml" /></cloud-backup>
-  <device-transfer><include domain="sharedpref" path="settings.xml" /></device-transfer>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="root" path="." />
+        <exclude domain="external" path="." />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="root" path="." />
+        <exclude domain="external" path="." />
+    </device-transfer>
 </data-extraction-rules>

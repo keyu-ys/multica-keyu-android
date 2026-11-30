@@ -1,7 +1,9 @@
 package com.mtk.keyu
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.*
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -13,7 +15,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -462,7 +473,8 @@ fun LiveThinkingBlock(
     val anchorMs = remember(pendingTask?.taskId) {
         parseEpochMs(pendingTask?.createdAt) ?: System.currentTimeMillis()
     }
-    var stableAnchor by remember(pendingTask?.taskId) { mutableLongStateOf(anchorMs) }
+    // 计时起点在本次等待期间只往前不往后：发送后任务 id 才分配下来时不重置计时，避免「· 4s」闪没
+    var stableAnchor by remember { mutableLongStateOf(anchorMs) }
     LaunchedEffect(pendingTask?.createdAt) {
         val parsed = parseEpochMs(pendingTask?.createdAt)
         if (parsed != null && parsed < stableAnchor) stableAnchor = parsed
@@ -485,50 +497,154 @@ fun LiveThinkingBlock(
         label = "dotAlpha"
     )
 
+    // 过程事件按批到达时排队播放：每个节点至少停留 450ms，状态行原地上滑替换，不往下堆
+    val nodes = digest.nodes
+    // 打开会话时直接显示最新一步，不从第一步开始回放；积压超过 2 步时也直接跳到最新，
+    // 只有零星新步骤到达时才排队播放，避免状态行像在「回放」旧过程、落后于实际进度
+    var shown by remember(pendingTask?.taskId) { mutableIntStateOf(nodes.size) }
+    LaunchedEffect(pendingTask?.taskId, nodes.size) {
+        if (shown > nodes.size) shown = nodes.size
+        if (nodes.size - shown > 2) shown = nodes.size - 1
+        while (shown < nodes.size) {
+            shown++
+            delay(450)
+        }
+    }
+    // 节点还没播完时显示正在播的节点；播完后若已在写回复 / 排队等状态，显示该状态
+    val catchingUp = shown in 1 until nodes.size
+    val label = when {
+        catchingUp -> nodes[shown - 1].title
+        digest.streamingAnswer.isNotEmpty() || digest.stageLabel in setOf("正在回复", "排队中", "正在启动", "等待重试", "等待目录空闲") -> digest.stageLabel
+        shown > 0 && shown <= nodes.size -> nodes[shown - 1].title
+        else -> digest.stageLabel
+    }
+    var expanded by remember(pendingTask?.taskId) { mutableStateOf(false) }
+
+    val spinAngle by pulse.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(1150, easing = LinearEasing)),
+        label = "thinkSpin"
+    )
+    val density = androidx.compose.ui.platform.LocalDensity.current.density
+    val shimmerShift by pulse.animateFloat(
+        initialValue = -70f * density,
+        targetValue = 280f * density,
+        animationSpec = infiniteRepeatable(tween(1900, easing = LinearEasing)),
+        label = "textShimmer"
+    )
+
     Column(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-        // 状态头：呼吸圆点 + 当前阶段 + 计时（停止统一走底部输入栏右侧 ■ 按钮）
         Row(
-            Modifier.fillMaxWidth(),
+            Modifier
+                .fillMaxWidth()
+                .pressOutset(6.dp, 3.dp, RoundedCornerShape(9.dp), enabled = nodes.isNotEmpty()) { expanded = !expanded }
+                .padding(vertical = 3.dp, horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Box(
-                Modifier
-                    .size(7.dp)
-                    .alpha(if (digest.isStatic) 0.5f else dotAlpha)
-                    .background(Brand.Navy, CircleShape)
-            )
-            Text(
-                digest.stageLabel,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                color = Brand.InkSoft,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false)
-            )
+            // 14dp 极细冷靛微环（无阴影、无卡片，保持对话流纯白克制）
+            Canvas(Modifier.size(14.dp)) {
+                val sw = 1.5.dp.toPx()
+                val inset = sw / 2f
+                val arcSize = Size(size.width - sw, size.height - sw)
+                drawCircle(
+                    color = Color(0xFFE2E6F2),
+                    radius = (size.minDimension - sw) / 2f,
+                    style = Stroke(sw)
+                )
+                if (digest.isStatic) {
+                    drawArc(
+                        color = Brand.Lavender,
+                        startAngle = -90f,
+                        sweepAngle = 110f,
+                        useCenter = false,
+                        topLeft = Offset(inset, inset),
+                        size = arcSize,
+                        style = Stroke(sw, cap = StrokeCap.Round)
+                    )
+                } else {
+                    rotate(spinAngle) {
+                        drawArc(
+                            brush = Brush.sweepGradient(
+                                0.0f to Color.Transparent,
+                                0.15f to Color(0xFFA5B4E4),
+                                0.42f to Color(0xFF3B52A8),
+                                0.55f to Color.Transparent
+                            ),
+                            startAngle = 0f,
+                            sweepAngle = 175f,
+                            useCenter = false,
+                            topLeft = Offset(inset, inset),
+                            size = arcSize,
+                            style = Stroke(sw, cap = StrokeCap.Round)
+                        )
+                    }
+                }
+            }
+
+            androidx.compose.animation.AnimatedContent(
+                targetState = label,
+                transitionSpec = {
+                    // 旧文字向上滑出时裁在本行之内，不会叠到上一行
+                    ((androidx.compose.animation.slideInVertically(tween(260)) { it } + androidx.compose.animation.fadeIn(tween(260))) togetherWith
+                        (androidx.compose.animation.slideOutVertically(tween(220)) { -it } + androidx.compose.animation.fadeOut(tween(160))))
+                        .using(androidx.compose.animation.SizeTransform(clip = true))
+                },
+                modifier = Modifier.weight(1f, fill = false).clipToBounds(),
+                label = "liveStage"
+            ) { text ->
+                val textStyle = if (digest.isStatic) {
+                    TextStyle(
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Brand.Muted
+                    )
+                } else {
+                    TextStyle(
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        brush = Brush.linearGradient(
+                            colors = listOf(
+                                Color(0xFF7A808E),
+                                Color(0xFF1B2550),
+                                Color(0xFF7E94DC),
+                                Color(0xFF7A808E)
+                            ),
+                            start = Offset(shimmerShift - 64f * density, 0f),
+                            end = Offset(shimmerShift + 64f * density, 14f * density)
+                        )
+                    )
+                }
+                Text(
+                    text,
+                    style = textStyle,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             if (elapsedSec > 0) {
                 Text(
                     "· ${formatDurationSec(elapsedSec)}",
-                    fontSize = 12.sp,
-                    color = Brand.Subtle
+                    style = TextStyle(fontSize = 12.sp, color = Brand.Subtle, fontFeatureSettings = "tnum")
                 )
+            }
+            if (nodes.isNotEmpty()) {
+                Box(Modifier.rotate(if (expanded) 90f else 0f)) {
+                    AppIcons.ChevronRight(Brand.Subtle, 13.dp)
+                }
             }
         }
 
-        if (digest.nodes.isNotEmpty()) {
-            Spacer(Modifier.height(8.dp))
-            ThinkingMilestoneRail(
-                nodes = digest.nodes,
-                isLive = true,
-                activeDotAlpha = dotAlpha,
-                maxVisibleLive = 6
-            )
-        }
-
-        if (digest.streamingAnswer.isNotEmpty()) {
-            Spacer(Modifier.height(10.dp))
-            Markdown(digest.streamingAnswer)
+        AnimatedVisibility(visible = expanded && nodes.isNotEmpty()) {
+            Box(Modifier.padding(top = 6.dp)) {
+                ThinkingMilestoneRail(
+                    nodes = nodes.take(shown.coerceAtLeast(1)),
+                    isLive = true,
+                    activeDotAlpha = dotAlpha,
+                    maxVisibleLive = Int.MAX_VALUE
+                )
+            }
         }
     }
 }
@@ -545,8 +661,7 @@ fun SettledThinkingSummary(
     Column(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
         Row(
             Modifier
-                .clip(RoundedCornerShape(8.dp))
-                .clickable { expanded = !expanded }
+                .pressOutset(6.dp, 3.dp, RoundedCornerShape(9.dp)) { expanded = !expanded }
                 .padding(vertical = 3.dp, horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -561,9 +676,7 @@ fun SettledThinkingSummary(
             }
             Text(
                 label,
-                fontSize = 12.sp,
-                color = Brand.Muted,
-                fontWeight = FontWeight.Medium
+                style = TextStyle(fontSize = 12.sp, color = Brand.Muted, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum")
             )
             Box(Modifier.rotate(if (expanded) 90f else 0f)) {
                 AppIcons.ChevronRight(Brand.Subtle, 13.dp)
@@ -602,8 +715,7 @@ private fun ThinkingMilestoneRail(
                 color = Brand.Subtle,
                 modifier = Modifier
                     .padding(start = 15.dp, bottom = 5.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable { showAll = true }
+                    .pressOutset(5.dp, 2.dp, RoundedCornerShape(7.dp)) { showAll = true }
                     .padding(vertical = 1.dp, horizontal = 2.dp)
             )
         }
@@ -644,7 +756,7 @@ private fun ThinkingMilestoneRail(
                         .weight(1f)
                         .padding(bottom = if (isLast) 2.dp else 7.dp)
                         .then(
-                            if (hasDetail) Modifier.clip(RoundedCornerShape(6.dp)).clickable { detailExpanded = !detailExpanded }
+                            if (hasDetail) Modifier.pressOutset(6.dp, 3.dp, RoundedCornerShape(7.dp)) { detailExpanded = !detailExpanded }
                             else Modifier
                         )
                 ) {

@@ -26,8 +26,22 @@ object AnnotateOverlay {
     private var view: View? = null
     private var owner: OverlayLifecycleOwner? = null
 
-    @SuppressLint("InflateParams")
     fun show(ctx: Context, shotPath: String?) {
+        showInternal(ctx, shotPath, null)
+    }
+
+    fun showCollage(
+        ctx: Context,
+        frames: List<FrameCollage.CapturedFrame>,
+        totalDurationMs: Long,
+        initialCollagePath: String,
+        tempDir: java.io.File?
+    ) {
+        showInternal(ctx, initialCollagePath, CollageSession(frames, totalDurationMs, tempDir))
+    }
+
+    @SuppressLint("InflateParams")
+    private fun showInternal(ctx: Context, shotPath: String?, collage: CollageSession?) {
         val wm = ctx.getSystemService(WindowManager::class.java)
         dismiss(wm)
         AppState.annotateVisible = true
@@ -37,6 +51,7 @@ object AnnotateOverlay {
             override fun dispatchKeyEvent(event: KeyEvent): Boolean {
                 if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
                     shotPath?.let { java.io.File(it).delete() }
+                    collage?.tempDir?.deleteRecursively()
                     dismiss(wm)
                     return true
                 }
@@ -51,7 +66,7 @@ object AnnotateOverlay {
             setViewTreeLifecycleOwner(lifecycleOwner)
             setViewTreeViewModelStoreOwner(lifecycleOwner)
             setViewTreeSavedStateRegistryOwner(lifecycleOwner)
-            setContent { BrandTheme { AnnotateUi(shotPath) { dismiss(wm) } } }
+            setContent { BrandTheme { AnnotateUi(shotPath, collage) { dismiss(wm) } } }
         }
         container.addView(compose, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 

@@ -27,14 +27,14 @@ android {
         applicationId = "com.mtk.keyu"
         minSdk = 29
         targetSdk = 36
-        versionCode = 2026112702
-        versionName = "2026.11.27.2"
+        versionCode = 2026113002
+        versionName = "2026.11.30.2"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
         buildConfigField("String", "DEFAULT_SERVER", prop("multica.defaultServer", "").asBuildConfigString())
         buildConfigField("String", "DEFAULT_SLUG", prop("multica.defaultSlug", "").asBuildConfigString())
-        buildConfigField("String", "DEFAULT_OTA_ISSUE_ID", prop("multica.otaIssueId", "").asBuildConfigString())
+        buildConfigField("String", "OTA_SITE_URL", prop("multica.otaSiteUrl", "").asBuildConfigString())
     }
 
     val fixedStore = rootProject.file(prop("signing.storeFile", "signing/release.keystore"))

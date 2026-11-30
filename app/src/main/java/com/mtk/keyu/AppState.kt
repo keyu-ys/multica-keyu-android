@@ -7,6 +7,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.CopyOnWriteArrayList
 
 /** 进程内响应式运行态：统一同步服务状态、会话缓存、运行中任务、用户资料与 APK 安装进度。 */
@@ -18,18 +21,48 @@ object AppState {
 
     val notifRunning = mutableStateOf(false)
     val bubbleRunning = mutableStateOf(false)
+    /** 侧边栏打开时临时让开悬浮球，避免压住会话列表和底栏开关。 */
+    @Volatile var drawerOpen: Boolean = false
+    val microToast = mutableStateOf<MicroToastMsg?>(null)
+    private val toastSeq = java.util.concurrent.atomic.AtomicLong(1L)
+
+    fun showToast(text: String, icon: MicroToastIcon = MicroToastIcon.CHECK, danger: Boolean = false) {
+        val msg = MicroToastMsg(toastSeq.incrementAndGet(), text, icon, danger)
+        onMain { microToast.value = msg }
+    }
     val unreadCount = mutableIntStateOf(0)
     val meProfile = mutableStateOf<UserProfile?>(null)
 
     /** 活跃会话列表缓存（主界面、侧边栏、悬浮面板与发送确认 Sheet 共享）。 */
     val sessions = mutableStateListOf<Session>()
+    private val sessionsLock = Any()
     @Volatile private var sessionsSnapshot: List<Session> = emptyList()
+    private val recentlyArchivedSessionAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    /** 刚重命名的会话：10 秒内用本地新标题覆盖并发轮询拿回的旧标题，避免标题闪回。 */
+    private val recentlyRenamedSession = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Long>>()
 
     /** 正在运行/排队中的聊天会话映射：chatSessionId -> taskId。 */
     val runningTasks = mutableStateMapOf<String, String>()
 
     @Volatile var foregroundSessionId: String? = null
     @Volatile var appInForeground: Boolean = false
+    val appInForegroundState = mutableStateOf(false)
+    /** 每次从后台真正回到前台时 +1，各页面的同步循环以此为 key 立即重拉一次。 */
+    val resumeTick = androidx.compose.runtime.mutableIntStateOf(0)
+    @Volatile var lastPausedAtMs: Long = 0L
+
+    /**
+     * 页面轮询专用等待：前台时正常等 [ms]；App 退到后台就一直挂起不再请求，
+     * 回到前台立即返回、马上刷新一次。后台提醒由 ReplyService 负责。
+     */
+    suspend fun foregroundPause(ms: Long) {
+        val wentBackground = withTimeoutOrNull(ms) {
+            snapshotFlow { appInForegroundState.value }.first { !it }
+        } != null
+        if (wentBackground || !appInForegroundState.value) {
+            snapshotFlow { appInForegroundState.value }.first { it }
+        }
+    }
     @Volatile var lastSentAtMs: Long = 0L
     val workingStatus = mutableStateOf<String?>(null)
 
@@ -42,8 +75,67 @@ object AppState {
     @Volatile var foregroundIssueId: String? = null
     val members = java.util.concurrent.ConcurrentHashMap<String, Member>()
 
+    // ---- 单条消息/会话免打扰（持久化在 SharedPreferences，实时生效于通知与红点角标） ----
+    val mutedIssues = mutableStateOf<Set<String>>(emptySet())
+    val mutedSessions = mutableStateOf<Set<String>>(emptySet())
+    @Volatile private var mutedIssuesSnap: Set<String> = emptySet()
+    @Volatile private var mutedSessionsSnap: Set<String> = emptySet()
+    @Volatile private var mutedHydrated: Boolean = false
+
+    fun hydrateMuted(prefs: SharedPreferences) {
+        val iss = prefs.getStringSet("muted_issues", emptySet())?.toSet().orEmpty()
+        val ses = prefs.getStringSet("muted_sessions", emptySet())?.toSet().orEmpty()
+        mutedIssuesSnap = iss
+        mutedSessionsSnap = ses
+        mutedHydrated = true
+        onMain {
+            mutedIssues.value = iss
+            mutedSessions.value = ses
+        }
+    }
+
+    fun isIssueMuted(prefs: SharedPreferences, issueId: String): Boolean {
+        if (issueId.isEmpty()) return false
+        if (!mutedHydrated) hydrateMuted(prefs)
+        return issueId in mutedIssuesSnap
+    }
+
+    fun toggleIssueMuted(prefs: SharedPreferences, issueId: String): Boolean {
+        if (issueId.isEmpty()) return false
+        if (!mutedHydrated) hydrateMuted(prefs)
+        val next = if (issueId in mutedIssuesSnap) mutedIssuesSnap - issueId else mutedIssuesSnap + issueId
+        mutedIssuesSnap = next
+        prefs.edit().putStringSet("muted_issues", HashSet(next)).apply()
+        onMain {
+            mutedIssues.value = next
+            workUnread.intValue = workUnreadOf(WorkCache.items, next)
+        }
+        return issueId in next
+    }
+
+    fun isSessionMuted(prefs: SharedPreferences, sessionId: String): Boolean {
+        if (sessionId.isEmpty()) return false
+        if (!mutedHydrated) hydrateMuted(prefs)
+        return sessionId in mutedSessionsSnap
+    }
+
+    fun toggleSessionMuted(prefs: SharedPreferences, sessionId: String): Boolean {
+        if (sessionId.isEmpty()) return false
+        if (!mutedHydrated) hydrateMuted(prefs)
+        val next = if (sessionId in mutedSessionsSnap) mutedSessionsSnap - sessionId else mutedSessionsSnap + sessionId
+        mutedSessionsSnap = next
+        prefs.edit().putStringSet("muted_sessions", HashSet(next)).apply()
+        onMain {
+            mutedSessions.value = next
+            unreadCount.intValue = sessions.count { it.unread && it.id !in next }
+            notifyBubble()
+        }
+        return sessionId in next
+    }
+
     data class CompletionNotice(
-        val sessionId: String,
+        val sessionId: String = "",
+        val issueId: String = "",
         val agentId: String = "",
         val agentName: String,
         val avatarUrl: String = "",
@@ -57,6 +149,12 @@ object AppState {
         set(value) { field = value; notifyBubble() }
     @Volatile var capturing: Boolean = false
         set(value) { field = value; notifyBubble() }
+
+    /** 连续录帧状态：供悬浮红球展示计时/帧数，以及 CaptureService 屏蔽悬浮球区域差分。 */
+    val recordingFrames = mutableStateOf(false)
+    val recordElapsedSec = mutableIntStateOf(0)
+    val recordFrameCount = mutableIntStateOf(0)
+    @Volatile var bubbleBoundsNorm: FloatArray? = null
 
     var annotateVisible: Boolean
         get() = overlayVisible
@@ -89,6 +187,19 @@ object AppState {
         val dismissed: Boolean = false,
     )
     val otaState = mutableStateOf(OtaStatus())
+    /** 后台连续 24 小时以上读不到下载页的版本信息：侧边栏更新图标给出淡提示。 */
+    val otaCheckStale = mutableStateOf(false)
+    /** 已播放过淡入的消息 id，避免滚动回来重复播放。 */
+    val revealedIds: MutableSet<String> = java.util.Collections.synchronizedSet(HashSet())
+
+    /** 刚到达（30 秒内）且没播放过的回复才做分段淡入。 */
+    fun shouldReveal(id: String, createdAt: String?): Boolean {
+        if (id in revealedIds) return false
+        val ms = runCatching { java.time.OffsetDateTime.parse(createdAt).toInstant().toEpochMilli() }.getOrNull() ?: return false
+        val fresh = System.currentTimeMillis() - ms < 30_000L
+        revealedIds += id
+        return fresh
+    }
 
     fun updateOta(block: (OtaStatus) -> OtaStatus) {
         onMain { otaState.value = block(otaState.value) }
@@ -96,13 +207,15 @@ object AppState {
 
     fun markSessionReadLocally(sessionId: String) {
         if (sessionId.isEmpty()) return
-        sessionsSnapshot = sessionsSnapshot.map { if (it.id == sessionId) it.copy(unread = false) else it }
+        synchronized(sessionsLock) {
+            sessionsSnapshot = sessionsSnapshot.map { if (it.id == sessionId) it.copy(unread = false) else it }
+        }
         onMain {
             val idx = sessions.indexOfFirst { it.id == sessionId }
             if (idx >= 0 && sessions[idx].unread) {
                 sessions[idx] = sessions[idx].copy(unread = false)
             }
-            unreadCount.intValue = sessions.count { it.unread }
+            unreadCount.intValue = sessions.count { it.unread && it.id !in mutedSessionsSnap }
             notifyBubble()
         }
     }
@@ -119,22 +232,118 @@ object AppState {
     }
 
     private val agentMap = linkedMapOf<String, Agent>()
+    val agentsVersion = mutableIntStateOf(0)
     fun updateAgents(list: List<Agent>) {
         synchronized(agentMap) {
             agentMap.clear()
             list.forEach { agentMap[it.id] = it }
         }
+        onMain { agentsVersion.intValue++ }
+        notifyBubble()
+    }
+    fun upsertAgent(agent: Agent) {
+        synchronized(agentMap) {
+            agentMap[agent.id] = agent
+        }
+        onMain { agentsVersion.intValue++ }
         notifyBubble()
     }
     fun agent(id: String): Agent? = synchronized(agentMap) { agentMap[id] }
     fun agentName(id: String): String? = synchronized(agentMap) { agentMap[id]?.name }
     fun allAgents(): List<Agent> = synchronized(agentMap) { agentMap.values.toList() }
+    fun invocableAgents(): List<Agent> = synchronized(agentMap) { agentMap.values.filter { it.canInvoke } }
+    fun canInvokeAgent(id: String): Boolean = synchronized(agentMap) { agentMap[id]?.canInvoke == true }
 
-    fun updateSessions(list: List<Session>) {
-        sessionsSnapshot = list
+    private val runtimeMap = linkedMapOf<String, AgentRuntime>()
+    val runtimesVersion = mutableIntStateOf(0)
+    val runtimeModelsCache = java.util.concurrent.ConcurrentHashMap<String, RuntimeModelCatalog>()
+    fun updateRuntimes(list: List<AgentRuntime>) {
+        synchronized(runtimeMap) {
+            runtimeMap.clear()
+            list.forEach { runtimeMap[it.id] = it }
+        }
+        onMain { runtimesVersion.intValue++ }
+    }
+    fun runtime(id: String): AgentRuntime? = synchronized(runtimeMap) { runtimeMap[id] }
+    fun allRuntimes(): List<AgentRuntime> = synchronized(runtimeMap) { runtimeMap.values.toList() }
+
+    fun updateSessions(list: List<Session>): List<Session> {
+        val filtered = synchronized(sessionsLock) {
+            val now = System.currentTimeMillis()
+            recentlyArchivedSessionAt.entries.removeIf { now - it.value > 10_000L }
+            recentlyRenamedSession.entries.removeIf { now - it.value.second > 10_000L }
+            val kept = if (recentlyArchivedSessionAt.isEmpty()) list else list.filterNot { recentlyArchivedSessionAt.containsKey(it.id) }
+            val out = if (recentlyRenamedSession.isEmpty()) kept else kept.map { s ->
+                recentlyRenamedSession[s.id]?.let { s.copy(title = it.first) } ?: s
+            }
+            sessionsSnapshot = out
+            out
+        }
         onMain {
+            val safe = synchronized(sessionsLock) {
+                if (recentlyArchivedSessionAt.isEmpty()) filtered else filtered.filterNot { recentlyArchivedSessionAt.containsKey(it.id) }
+            }
             sessions.clear()
-            sessions.addAll(list)
+            sessions.addAll(safe)
+        }
+        return filtered
+    }
+
+    /** 按统一口径重算未读数（始终排除已开启免打扰的会话）。 */
+    fun recomputeUnreadCount(list: List<Session>? = null) {
+        onMain {
+            val source = list ?: sessions
+            unreadCount.intValue = source.count { it.unread && it.id !in mutedSessionsSnap }
+            notifyBubble()
+        }
+    }
+
+    /** 乐观移出已归档会话并加 10 秒防回弹保护窗，避免并发轮询把刚归档的会话闪回列表。 */
+    fun markSessionArchivedLocally(prefs: SharedPreferences, sessionId: String, agentId: String = ""): List<Session> {
+        if (sessionId.isEmpty()) return sessionsSnapshot
+        val next = synchronized(sessionsLock) {
+            recentlyArchivedSessionAt[sessionId] = System.currentTimeMillis()
+            val out = sessionsSnapshot.filterNot { it.id == sessionId }
+            sessionsSnapshot = out
+            out
+        }
+        val e = prefs.edit()
+        if (prefs.getString("current_session", "") == sessionId) {
+            e.putString("current_session", "")
+        }
+        if (agentId.isNotEmpty() && prefs.getString("last_session_$agentId", "") == sessionId) {
+            e.remove("last_session_$agentId")
+        }
+        e.apply()
+        onMain {
+            sessions.removeAll { it.id == sessionId }
+            runningTasks.remove(sessionId)
+            unreadCount.intValue = sessions.count { it.unread && it.id !in mutedSessionsSnap }
+            notifyBubble()
+        }
+        return next
+    }
+
+    /** 乐观更新会话标题（左侧列表即时生效），返回更新后的列表供写盘。 */
+    fun renameSessionLocally(sessionId: String, title: String): List<Session> {
+        val next = synchronized(sessionsLock) {
+            recentlyRenamedSession[sessionId] = title to System.currentTimeMillis()
+            val out = sessionsSnapshot.map { if (it.id == sessionId) it.copy(title = title) else it }
+            sessionsSnapshot = out
+            out
+        }
+        onMain {
+            val idx = sessions.indexOfFirst { it.id == sessionId }
+            if (idx >= 0) sessions[idx] = sessions[idx].copy(title = title)
+        }
+        return next
+    }
+
+    fun clearSessionArchiveGuard(sessionId: String) {
+        if (sessionId.isNotEmpty()) {
+            synchronized(sessionsLock) {
+                recentlyArchivedSessionAt.remove(sessionId)
+            }
         }
     }
 
