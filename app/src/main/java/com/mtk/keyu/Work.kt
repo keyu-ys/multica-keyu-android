@@ -8,17 +8,22 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -55,8 +60,10 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -72,6 +79,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
@@ -1264,7 +1272,7 @@ fun IssueScreen(
     var children by remember(issueId) { mutableStateOf(listOf<ChildIssueBrief>()) }
     var pendingLocalComment by remember(issueId) { mutableStateOf<TimelineEntry?>(null) }
     var visibleLimit by remember(issueId) { mutableIntStateOf(25) }
-    var hasNewBelow by remember(issueId) { mutableStateOf(false) }
+    var unreadNewIds by remember(issueId) { mutableStateOf(listOf<String>()) }
     var active by remember(issueId) { mutableStateOf<PendingTask?>(null) }
     var liveMsgs by remember(issueId) { mutableStateOf(listOf<TaskMsg>()) }
     var loading by remember(issueId) { mutableStateOf(entries.isEmpty()) }
@@ -1359,10 +1367,21 @@ fun IssueScreen(
         }
     }
 
-    // 滑回最新（reverseLayout 下 index <= 1）自动清除「有新动态」胶囊
-    val atBottom by remember { derivedStateOf { listState.firstVisibleItemIndex <= 1 } }
-    LaunchedEffect(atBottom) {
-        if (atBottom) hasNewBelow = false
+    // 精确判断是否在最底部（reverseLayout 下 index 0 的底部对齐视口底端；长卡片上滑半屏即视为离开底部）
+    val isAtBottom by remember {
+        derivedStateOf {
+            !listState.canScrollBackward ||
+                (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset <= 48)
+        }
+    }
+    val showJumpBottom by remember {
+        derivedStateOf {
+            listState.canScrollBackward &&
+                (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 120)
+        }
+    }
+    LaunchedEffect(isAtBottom) {
+        if (isAtBottom && unreadNewIds.isNotEmpty()) unreadNewIds = emptyList()
     }
 
     // 长任务本地窗口化分批展开：滑近当前已展示最老一条时自动从本地再展 25 条，0ms 不卡顿
@@ -1430,7 +1449,7 @@ fun IssueScreen(
                     WorkCache.setInProgress(issueId, iss.status == "in_progress")
                 }
                 val tail = tl.lastOrNull()?.id.orEmpty()
-                val curAtBottom = listState.firstVisibleItemIndex <= 1
+                val curAtBottom = isAtBottom
                 if (tl != entries) {
                     entries = tl
                     WorkCache.setTimeline(scopeKey, issueId, tl)
@@ -1455,7 +1474,12 @@ fun IssueScreen(
                             delay(40)
                             withTimeoutOrNull(1_200) { listState.animateScrollToItem(0) }
                         } else {
-                            hasNewBelow = true
+                            val prevIdx = tl.indexOfLast { it.id == lastTail }
+                            val newlyAdded = (if (prevIdx >= 0) tl.drop(prevIdx + 1) else emptyList())
+                                .filter { it.kind == "comment" && !it.deleted && !(it.actorType == "member" && it.actorId == myId) }
+                            if (newlyAdded.isNotEmpty()) {
+                                unreadNewIds = (unreadNewIds + newlyAdded.map { it.id }).distinct()
+                            }
                         }
                     }
                     lastTail = tail
@@ -1982,24 +2006,184 @@ fun IssueScreen(
                             }
                         }
 
-                        if (hasNewBelow) {
-                            Row(
+                        // 用户滑到未读新卡进入视口时自动消掉对应计数（按 item key 匹配，避免新消息前置导致索引偏移误消）
+                        LaunchedEffect(listState, unreadNewIds) {
+                            if (unreadNewIds.isEmpty()) return@LaunchedEffect
+                            snapshotFlow {
+                                listState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String }.toSet()
+                            }.collect { visKeys ->
+                                if (visKeys.isEmpty() || unreadNewIds.isEmpty()) return@collect
+                                val remaining = unreadNewIds.filterNot { it in visKeys }
+                                if (remaining.size != unreadNewIds.size) unreadNewIds = remaining
+                            }
+                        }
+
+                        val unreadEntries = remember(unreadNewIds, allWithLocal) {
+                            if (unreadNewIds.isEmpty()) emptyList()
+                            else {
+                                val idSet = unreadNewIds.toSet()
+                                allWithLocal.filter { it.id in idSet }
+                            }
+                        }
+                        val hasUnreadNew = unreadEntries.isNotEmpty()
+                        val hasMentionUnread = remember(unreadEntries, myId) {
+                            myId.isNotEmpty() && unreadEntries.any { it.content.contains("mention://member/$myId") }
+                        }
+                        val unreadAuthors = remember(unreadEntries) {
+                            val out = mutableListOf<Pair<String, String?>>()
+                            val seen = HashSet<String>()
+                            unreadEntries.forEach { e ->
+                                val k = "${e.actorType}:${e.actorId}"
+                                if (seen.add(k)) {
+                                    out.add(WorkText.actorName(e.actorType, e.actorId, e.actorName) to WorkText.actorAvatar(e.actorType, e.actorId, e.actorAvatar))
+                                }
+                            }
+                            out.take(2)
+                        }
+                        val botView = LocalView.current
+                        val density = LocalDensity.current
+                        val topMarginPx = remember(density) { with(density) { 12.dp.roundToPx() } }
+                        val showBtn = (showJumpBottom || hasUnreadNew) && allWithLocal.isNotEmpty()
+
+                        // 未在底部时，正文在输入框上方柔和淡出，居中的回底按钮落在淡出区里不压字
+                        val fadeAlpha by animateFloatAsState(
+                            targetValue = if (showBtn) 1f else 0f,
+                            animationSpec = tween(200),
+                            label = "workBottomFade"
+                        )
+                        if (fadeAlpha > 0f) {
+                            Box(
                                 Modifier
                                     .align(Alignment.BottomCenter)
-                                    .padding(bottom = 12.dp)
-                                    .shadow(4.dp, RoundedCornerShape(18.dp))
+                                    .fillMaxWidth()
+                                    .height(64.dp)
+                                    .graphicsLayer { alpha = fadeAlpha }
+                                    .background(
+                                        Brush.verticalGradient(
+                                            0f to Brand.SurfaceAlt.copy(alpha = 0f),
+                                            0.62f to Brand.SurfaceAlt,
+                                            1f to Brand.SurfaceAlt
+                                        )
+                                    )
+                            )
+                        }
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = showBtn,
+                            enter = fadeIn(tween(180)) + slideInVertically(spring(dampingRatio = 0.8f, stiffness = 480f)) { it / 2 },
+                            exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { it / 2 },
+                            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp)
+                        ) {
+                            val pillBg = when {
+                                hasMentionUnread -> Color(0xFF2B5CE6)
+                                hasUnreadNew -> Brand.Ink
+                                else -> Color.White
+                            }
+                            Row(
+                                Modifier
+                                    .animateContentSize(spring(dampingRatio = 0.82f, stiffness = 480f))
+                                    .height(36.dp)
+                                    .shadow(4.dp, RoundedCornerShape(18.dp), ambientColor = Color(0x1E0C0D10), spotColor = Color(0x280C0D10))
                                     .clip(RoundedCornerShape(18.dp))
-                                    .background(Brand.Ink)
+                                    .background(pillBg)
+                                    .then(if (!hasUnreadNew) Modifier.border(0.6.dp, Brand.Border, RoundedCornerShape(18.dp)) else Modifier)
                                     .clickable {
-                                        hasNewBelow = false
-                                        scope.launch { listState.animateScrollToItem(0) }
+                                        botView.tickHaptic()
+                                        scope.launch {
+                                            suspend fun scrollCardHeadIfTall(targetListIdx: Int, fallbackAbsoluteBottom: Boolean): Boolean {
+                                                val info = listState.layoutInfo
+                                                val vpH = (info.viewportEndOffset - info.viewportStartOffset).coerceAtLeast(1)
+                                                val vis = info.visibleItemsInfo.firstOrNull { it.index == targetListIdx }
+                                                if (vis != null) {
+                                                    if (vis.size > vpH * 0.85f) {
+                                                        val off = (vis.size - vpH + topMarginPx).coerceAtLeast(0)
+                                                        listState.animateScrollToItem(targetListIdx, off)
+                                                        return true
+                                                    }
+                                                    listState.animateScrollToItem(if (fallbackAbsoluteBottom) 0 else targetListIdx, 0)
+                                                    return false
+                                                }
+                                                listState.animateScrollToItem(targetListIdx, 0)
+                                                withFrameNanos { }
+                                                val afterInfo = listState.layoutInfo
+                                                val afterVp = (afterInfo.viewportEndOffset - afterInfo.viewportStartOffset).coerceAtLeast(1)
+                                                val measured = afterInfo.visibleItemsInfo.firstOrNull { it.index == targetListIdx }
+                                                if (measured != null && measured.size > afterVp * 0.85f) {
+                                                    val off = (measured.size - afterVp + topMarginPx).coerceAtLeast(0)
+                                                    listState.animateScrollToItem(targetListIdx, off)
+                                                    return true
+                                                }
+                                                if (fallbackAbsoluteBottom && targetListIdx != 0) {
+                                                    listState.animateScrollToItem(0, 0)
+                                                }
+                                                return false
+                                            }
+
+                                            if (unreadEntries.isNotEmpty()) {
+                                                // 多张未读新卡时：优先落到最早那张未读卡开头，避免跨过中间卡片
+                                                val firstUnread = unreadEntries.first()
+                                                val allIdx = allWithLocal.indexOfFirst { it.id == firstUnread.id }
+                                                val targetListIdx = if (allIdx >= 0) (allWithLocal.lastIndex - allIdx).coerceAtLeast(0) else 0
+                                                if (targetListIdx >= visibleLimit) {
+                                                    visibleLimit = (targetListIdx + 10).coerceAtMost(allWithLocal.size)
+                                                    withFrameNanos { }
+                                                }
+                                                flashEntryId = firstUnread.id
+                                                scrollCardHeadIfTall(targetListIdx, fallbackAbsoluteBottom = false)
+                                                unreadNewIds = unreadNewIds.filterNot { it == firstUnread.id }
+                                            } else {
+                                                // 无未读新卡：首次从上方跳回遇到超长最新卡时先落卡头；已在最新卡内或短卡则直接贴最底
+                                                val newestCommentAllIdx = allWithLocal.indexOfLast { it.kind == "comment" && !it.deleted }
+                                                val newestListIdx = if (newestCommentAllIdx >= 0) {
+                                                    (allWithLocal.lastIndex - newestCommentAllIdx).coerceAtLeast(0)
+                                                } else 0
+                                                if (listState.firstVisibleItemIndex <= newestListIdx) {
+                                                    listState.animateScrollToItem(0, 0)
+                                                } else {
+                                                    val landedOnHead = scrollCardHeadIfTall(newestListIdx, fallbackAbsoluteBottom = true)
+                                                    if (landedOnHead && newestCommentAllIdx >= 0) {
+                                                        flashEntryId = allWithLocal[newestCommentAllIdx].id
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
-                                    .padding(horizontal = 12.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                    .padding(horizontal = if (hasUnreadNew) 11.dp else 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
-                                Icon(Icons.Default.KeyboardArrowDown, null, tint = Color.White, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("有新动态", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                if (hasUnreadNew && unreadAuthors.isNotEmpty()) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy((-5).dp)
+                                    ) {
+                                        unreadAuthors.forEach { (aName, aAvatar) ->
+                                            Box(Modifier.border(1.2.dp, pillBg, CircleShape)) {
+                                                Avatar(aName, aAvatar, size = 17.dp)
+                                            }
+                                        }
+                                    }
+                                }
+                                Icon(
+                                    Icons.Default.KeyboardArrowDown,
+                                    "回到底部",
+                                    tint = if (hasUnreadNew) Color.White else Brand.Ink,
+                                    modifier = Modifier.size(if (hasUnreadNew) 16.dp else 20.dp)
+                                )
+                                if (hasUnreadNew) {
+                                    val label = when {
+                                        hasMentionUnread && unreadEntries.size > 1 -> "@你 · ${unreadEntries.size}"
+                                        hasMentionUnread -> "有人 @你"
+                                        unreadEntries.size > 1 -> "${unreadEntries.size} 条新消息"
+                                        else -> "有新消息"
+                                    }
+                                    Text(
+                                        label,
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                                    )
+                                }
                             }
                         }
 
