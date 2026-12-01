@@ -71,6 +71,7 @@ internal data class DigestOption(
     val label: String,
     val recommended: Boolean,
     val replyText: String,
+    val detail: String = "",
 )
 
 internal data class DigestDecision(
@@ -209,18 +210,26 @@ private fun shortTitleFromBlocks(blocks: List<MdBlock>, fallbackIdx: Int): Strin
 private fun cleanDecisionOption(raw: String, key: String, question: String): DigestOption {
     val plain = stripMd(raw)
     val rec = REC_TAG_RE.containsMatchIn(plain) || plain.endsWith("推荐")
-    var label = plain
+    val full = plain
         .replace(REC_TAG_RE, " ")
         .replace(Regex("^([A-D]|[1-4])\\s*[：:]\\s*"), "$1 · ")
         .replace(Regex("\\s+"), " ")
         .trim()
         .trimEnd('。', '；', ';')
-    if (label.length > 42) label = label.take(41).trimEnd('，', '、', '：', ':', ' ') + "…"
+    // 绝不截断选项内容；若存在简明「标题：详细说明」结构，拆成主副两层排版方便扫读且完整展示
+    val colonIdx = full.indexOfAny(charArrayOf('：', ':'))
+    val (label, detail) = if (colonIdx in 2..20 && colonIdx < full.length - 4) {
+        val head = full.substring(0, colonIdx).trim()
+        val tail = full.substring(colonIdx + 1).trim()
+        // 避免误切 URL 或路径（如 https:// 或 file:line）
+        if (tail.startsWith("//") || head.endsWith("http") || head.endsWith("https")) full to ""
+        else head to tail
+    } else full to ""
     val reply = if (question.isNotEmpty()) {
         val cleanQ = question.replace(NUMBERED_PREFIX_RE, "").trim().trimEnd('？', '?', '：', ':')
-        if (cleanQ.length <= 18) "$cleanQ：$label" else label
-    } else label
-    return DigestOption(key = key, label = label, recommended = rec, replyText = reply)
+        if (cleanQ.length <= 16) "$cleanQ：$full" else full
+    } else full
+    return DigestOption(key = key, label = label, detail = detail, recommended = rec, replyText = reply)
 }
 
 /** 解析显式 ```decision 代码块（支持 JSON 数组或 `Q: / - A` 轻量文本格式）。 */
@@ -827,7 +836,7 @@ internal fun ReplyDigestView(
                         )
                         Spacer(Modifier.height(9.dp))
                     }
-                    val sideBySide = d.options.size == 2 && d.options.all { it.label.length <= 6 && !it.recommended }
+                    val sideBySide = d.options.size == 2 && d.options.all { it.detail.isEmpty() && it.label.length <= 6 && !it.recommended }
                     val onPick: (DigestOption) -> Unit = { opt ->
                         val sel = picked[d.id]?.key == opt.key
                         view.tickHaptic()
@@ -918,6 +927,8 @@ private fun DecisionOptionCard(
     val recTint = remember {
         Brush.horizontalGradient(listOf(Color(0xFFFFFFFF), Color(0xFFF6F9FF)))
     }
+    val isCompactSingleLine = opt.detail.isEmpty() && opt.label.length <= 16
+    val showRecBadge = isRec && !opt.label.contains("推荐") && !opt.detail.contains("推荐")
     Row(
         modifier
             .then(
@@ -935,12 +946,13 @@ private fun DecisionOptionCard(
             .border(if (isRec && !selected) 0.9.dp else 0.6.dp, borderColor, optShape)
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalAlignment = if (isCompactSingleLine) Alignment.CenterVertically else Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(9.dp)
     ) {
-        // 左侧单选圆环 / 实心勾选态：用原生表单视觉语言直接表达可选与选中，无需文字说明
+        // 左侧单选圆环 / 实心勾选态：多行时顶部对齐首行文字，单行时垂直居中
         Box(
             Modifier
+                .padding(top = if (isCompactSingleLine) 0.dp else 2.dp)
                 .size(15.dp)
                 .clip(CircleShape)
                 .background(if (selected) Color.White else Color.Transparent)
@@ -959,53 +971,105 @@ private fun DecisionOptionCard(
                 AppIcons.Check(Brand.Ink, 10.dp)
             }
         }
-        Text(
-            opt.label,
-            fontSize = 13.sp,
-            fontWeight = if (selected || isRec) FontWeight.SemiBold else FontWeight.Medium,
-            color = if (selected) Color.White else if (isRec) Brand.Ink else Brand.InkSoft,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            lineHeight = 18.sp,
-            modifier = Modifier.weight(1f)
-        )
-        if (isRec && !opt.label.contains("推荐")) {
-            val badgeShape = RoundedCornerShape(999.dp)
-            Row(
-                Modifier
-                    .clip(badgeShape)
-                    .background(if (selected) Color(0x24FFFFFF) else Color(0xFFEAF0FF))
-                    .border(
-                        0.5.dp,
-                        if (selected) Color(0x33FFFFFF) else Color(0xFFD0DEFF),
-                        badgeShape
-                    )
-                    .padding(horizontal = 7.dp, vertical = 2.5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.5.dp)
-            ) {
-                Canvas(Modifier.size(8.5.dp)) {
-                    val w = size.width; val h = size.height
-                    val cx = w / 2f; val cy = h / 2f
-                    val r = w * 0.48f; val k = w * 0.11f
-                    val star = Path().apply {
-                        moveTo(cx, cy - r)
-                        quadraticTo(cx + k, cy - k, cx + r, cy)
-                        quadraticTo(cx + k, cy + k, cx, cy + r)
-                        quadraticTo(cx - k, cy + k, cx - r, cy)
-                        quadraticTo(cx - k, cy - k, cx, cy - r)
-                        close()
+        when {
+            opt.detail.isNotEmpty() -> {
+                // 结构化选项（标题：说明）：首行主标题 + 右侧星标推荐，下方全宽完整展示说明，绝不截断
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            opt.label,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (selected) Color.White else Brand.Ink,
+                            lineHeight = 18.5.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (showRecBadge) {
+                            RecommendedBadge(selected = selected, accentBlue = accentBlue)
+                        }
                     }
-                    drawPath(star, if (selected) Color.White else accentBlue)
+                    Text(
+                        opt.detail,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Normal,
+                        color = if (selected) Color.White.copy(alpha = 0.84f) else Brand.Muted,
+                        lineHeight = 17.5.sp,
+                    )
                 }
+            }
+            isCompactSingleLine -> {
+                // 简短单行选项：全行居中，推荐徽章贴右
                 Text(
-                    "推荐",
-                    fontSize = 10.5.sp,
-                    color = if (selected) Color.White else accentBlue,
-                    fontWeight = FontWeight.SemiBold,
+                    opt.label,
+                    fontSize = 13.sp,
+                    fontWeight = if (selected || isRec) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (selected) Color.White else if (isRec) Brand.Ink else Brand.InkSoft,
+                    lineHeight = 18.5.sp,
+                    modifier = Modifier.weight(1f)
                 )
+                if (showRecBadge) {
+                    RecommendedBadge(selected = selected, accentBlue = accentBlue)
+                }
+            }
+            else -> {
+                // 较长整句选项：文字占满全宽完整折行绝不截断，推荐徽章自然落在下方左对齐
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text(
+                        opt.label,
+                        fontSize = 13.sp,
+                        fontWeight = if (selected || isRec) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (selected) Color.White else if (isRec) Brand.Ink else Brand.InkSoft,
+                        lineHeight = 19.sp,
+                    )
+                    if (showRecBadge) {
+                        RecommendedBadge(selected = selected, accentBlue = accentBlue)
+                    }
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun RecommendedBadge(selected: Boolean, accentBlue: Color) {
+    val badgeShape = RoundedCornerShape(999.dp)
+    Row(
+        Modifier
+            .clip(badgeShape)
+            .background(if (selected) Color(0x24FFFFFF) else Color(0xFFEAF0FF))
+            .border(
+                0.5.dp,
+                if (selected) Color(0x33FFFFFF) else Color(0xFFD0DEFF),
+                badgeShape
+            )
+            .padding(horizontal = 7.dp, vertical = 2.5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.5.dp)
+    ) {
+        Canvas(Modifier.size(8.5.dp)) {
+            val w = size.width; val h = size.height
+            val cx = w / 2f; val cy = h / 2f
+            val r = w * 0.48f; val k = w * 0.11f
+            val star = Path().apply {
+                moveTo(cx, cy - r)
+                quadraticTo(cx + k, cy - k, cx + r, cy)
+                quadraticTo(cx + k, cy + k, cx, cy + r)
+                quadraticTo(cx - k, cy + k, cx - r, cy)
+                quadraticTo(cx - k, cy - k, cx, cy - r)
+                close()
+            }
+            drawPath(star, if (selected) Color.White else accentBlue)
+        }
+        Text(
+            "推荐",
+            fontSize = 10.5.sp,
+            color = if (selected) Color.White else accentBlue,
+            fontWeight = FontWeight.SemiBold,
+        )
     }
 }
 
