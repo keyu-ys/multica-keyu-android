@@ -27,17 +27,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * 消息区顶部的一行更新提示（与侧边栏下载图标并存）：
- * - 发现新版本时出现：同一版本 24 小时内最多出现一次，有更新的版本立刻再提示；
- * - 不常驻：15 秒内没碰会自动收起，点 × 也会收起，都记为本周期已提醒；
+ * 消息区顶部的一行更新提示（与侧边栏下载图标并存，视觉样式保持极简克制）：
+ * - 只要存在高于当前安装版本的可用更新且用户未取消该版本，就持续停留显示（不再 15 秒自动收起）；
+ * - 点「×」取消后按 versionCode 持久化记录，当前版本不再出现，直到发布更高版本时再次出现；
  * - 点「更新」原地显示下载进度，下完自动校验并拉起系统安装（复用 AutoUpdater）。
  */
-private const val TIP_PERIOD_MS = 24 * 60 * 60 * 1000L
-private const val TIP_AUTO_HIDE_MS = 15_000L
+private const val PREF_OTA_DISMISSED_VER = "ota_dismissed_ver"
 
 @Composable
 fun UpdateTip(api: Api, prefs: SharedPreferences) {
@@ -45,33 +43,13 @@ fun UpdateTip(api: Api, prefs: SharedPreferences) {
     val scope = rememberCoroutineScope()
     val ota = AppState.otaState.value
     val manifest = ota.manifest
-    var visible by remember { mutableStateOf(false) }
-    var touched by remember { mutableStateOf(false) }
+    val curVc = remember(ctx) { AutoUpdater.currentVersionCode(ctx) }
+    var dismissedVer by remember { mutableLongStateOf(prefs.getLong(PREF_OTA_DISMISSED_VER, 0L)) }
     val busy = ota.phase in setOf(AppState.OtaPhase.DOWNLOADING, AppState.OtaPhase.VERIFYING, AppState.OtaPhase.INSTALLING)
-
-    // 触发：拿到可用新版本且本周期还没提醒过
-    LaunchedEffect(manifest?.versionCode, ota.phase) {
-        if (manifest == null || ota.phase != AppState.OtaPhase.AVAILABLE || visible) return@LaunchedEffect
-        val lastVer = prefs.getLong("ota_tip_ver", 0L)
-        val lastAt = prefs.getLong("ota_tip_at", 0L)
-        val now = System.currentTimeMillis()
-        if (manifest.versionCode != lastVer || now - lastAt >= TIP_PERIOD_MS) {
-            prefs.edit().putLong("ota_tip_ver", manifest.versionCode).putLong("ota_tip_at", now).apply()
-            touched = false
-            visible = true
-        }
-    }
-    // 不常驻：没操作就自动收起；下载中不收
-    LaunchedEffect(visible, touched, busy) {
-        if (visible && !touched && !busy) {
-            delay(TIP_AUTO_HIDE_MS)
-            if (!touched && AppState.otaState.value.phase == AppState.OtaPhase.AVAILABLE) visible = false
-        }
-    }
-    // 已是最新 / 已安装后自动消失
-    LaunchedEffect(ota.phase) {
-        if (ota.phase == AppState.OtaPhase.IDLE || ota.phase == AppState.OtaPhase.UP_TO_DATE) visible = false
-    }
+    val hasNew = manifest != null && manifest.versionCode > curVc
+    val visible = hasNew && (
+        busy || (ota.phase in setOf(AppState.OtaPhase.AVAILABLE, AppState.OtaPhase.ERROR) && dismissedVer != manifest.versionCode)
+    )
 
     AnimatedVisibility(
         visible = visible && manifest != null,
@@ -119,15 +97,17 @@ fun UpdateTip(api: Api, prefs: SharedPreferences) {
                             .clip(RoundedCornerShape(8.dp))
                             .background(Brand.Navy)
                             .clickable {
-                                touched = true
                                 scope.launch { AutoUpdater.downloadAndInstall(ctx, api, m) }
                             }
                             .padding(horizontal = 10.dp, vertical = 4.dp)
                     )
                     Box(
-                        Modifier.size(30.dp).clip(CircleShape).clickable { visible = false },
+                        Modifier.size(30.dp).clip(CircleShape).clickable {
+                            dismissedVer = m.versionCode
+                            prefs.edit().putLong(PREF_OTA_DISMISSED_VER, m.versionCode).apply()
+                        },
                         contentAlignment = Alignment.Center
-                    ) { Icon(Icons.Default.Close, "收起", tint = Brand.Subtle, modifier = Modifier.size(15.dp)) }
+                    ) { Icon(Icons.Default.Close, "取消", tint = Brand.Subtle, modifier = Modifier.size(15.dp)) }
                 } else {
                     Spacer(Modifier.width(10.dp))
                 }

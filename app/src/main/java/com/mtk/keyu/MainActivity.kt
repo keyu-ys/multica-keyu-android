@@ -1256,7 +1256,7 @@ fun ChatHome(
                             }
                         }
 
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(8.dp))
 
                         // 悬浮助手（截屏 / 录屏）唯一入口：点一下开、再点一下关；开启后留在 App 内外都可用，不再关联退出应用
                         val orbOn = AppState.bubbleRunning.value
@@ -1284,60 +1284,70 @@ fun ChatHome(
                             Text("悬浮", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = if (orbOn) Color.White else Brand.InkSoft)
                         }
 
-                        Spacer(Modifier.width(2.dp))
+                        // 与「悬浮」胶囊统一 34dp 等高与全圆语言，拉开 10dp 安全间距防止误触
+                        Spacer(Modifier.width(10.dp))
 
-                        // Codex 桌面端风格弱设计更新图标：无新版时浅灰静置，有新版时亮起，点击直接下载安装
-                        Box(
-                            Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(11.dp))
-                                .background(if (hasUpdate) Brand.LavenderSoft else Color.Transparent)
-                                .clickable(enabled = !otaBusy) {
-                                    scope.launch {
-                                        val manifest = ota.manifest
-                                        if (hasUpdate) {
-                                            AutoUpdater.downloadAndInstall(ctx, api, manifest)
-                                        } else {
-                                            val msg = AutoUpdater.check(ctx, api, prefs, manual = true)
-                                            if (AppState.otaState.value.phase != AppState.OtaPhase.AVAILABLE) {
-                                                AppState.showToast(msg, MicroToastIcon.INFO)
+                        Box(Modifier.size(34.dp)) {
+                            Box(
+                                Modifier
+                                    .matchParentSize()
+                                    .clip(CircleShape)
+                                    .background(if (hasUpdate) Brand.LavenderSoft else Color(0xFFEFF1F5))
+                                    .then(
+                                        if (hasUpdate) Modifier.border(0.8.dp, Color(0xFFD0DCFA), CircleShape) else Modifier
+                                    )
+                                    .clickable(enabled = !otaBusy) {
+                                        orbView.tickHaptic()
+                                        scope.launch {
+                                            val manifest = ota.manifest
+                                            if (hasUpdate) {
+                                                AutoUpdater.downloadAndInstall(ctx, api, manifest)
+                                            } else {
+                                                val msg = AutoUpdater.check(ctx, api, prefs, manual = true)
+                                                if (AppState.otaState.value.phase != AppState.OtaPhase.AVAILABLE) {
+                                                    AppState.showToast(msg, MicroToastIcon.INFO)
+                                                }
                                             }
                                         }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                when {
+                                    ota.phase == AppState.OtaPhase.DOWNLOADING && ota.progress >= 0f -> {
+                                        CircularProgressIndicator(
+                                            progress = { ota.progress },
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 1.8.dp,
+                                            color = Brand.Navy,
+                                            trackColor = Brand.Border
+                                        )
                                     }
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            when {
-                                ota.phase == AppState.OtaPhase.DOWNLOADING && ota.progress >= 0f -> {
-                                    CircularProgressIndicator(
-                                        progress = { ota.progress },
-                                        modifier = Modifier.size(18.dp),
-                                        strokeWidth = 2.dp,
-                                        color = Brand.Navy,
-                                        trackColor = Brand.Border
-                                    )
-                                }
-                                otaBusy -> {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(18.dp),
-                                        strokeWidth = 2.dp,
-                                        color = Brand.Navy
-                                    )
-                                }
-                                else -> {
-                                    AppIcons.Download(
-                                        tint = if (hasUpdate) Brand.Navy else Brand.Subtle,
-                                        size = 19.dp
-                                    )
+                                    otaBusy -> {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 1.8.dp,
+                                            color = Brand.Navy
+                                        )
+                                    }
+                                    else -> {
+                                        AppIcons.Download(
+                                            tint = if (hasUpdate) Brand.Navy else Brand.InkSoft,
+                                            size = 16.5.dp
+                                        )
+                                    }
                                 }
                             }
                             if (hasUpdate || AppState.otaCheckStale.value) {
                                 Box(
                                     Modifier
                                         .align(Alignment.TopEnd)
-                                        .padding(top = 6.dp, end = 6.dp)
-                                        .size(6.5.dp)
-                                        .background(if (hasUpdate) Brand.Navy else Color(0xFFF5A524), CircleShape)
+                                        .offset(x = 1.dp, y = (-1).dp)
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White)
+                                        .padding(1.2.dp)
+                                        .clip(CircleShape)
+                                        .background(if (hasUpdate) Brand.Navy else Color(0xFFF5A524))
                                 )
                             }
                         }
