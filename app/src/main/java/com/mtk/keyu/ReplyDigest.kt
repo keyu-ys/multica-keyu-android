@@ -40,6 +40,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.SpanStyle
@@ -51,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -526,19 +530,17 @@ internal fun buildReplyDigest(raw: String): ReplyDigest? = DigestCache.getOrPut(
         val afterHasHeavy = afterDiv.any { it is MdBlock.Code || it is MdBlock.Table }
 
         if (beforeDiv.isNotEmpty() && !beforeHasHeavy && beforeChars in 20..620 && (afterChars >= 220 || afterHasHeavy)) {
-            val detailSections = extractSheetSections(afterDiv)
             if (decisions.isEmpty()) {
                 extractConservativeTailConfirm(afterDiv, "tail")?.let { decisions.add(it) }
             }
-            val creasePrimary = if (detailSections.size >= 2) "展开 ${detailSections.size} 节详情" else "展开详情"
             return@getOrPut ReplyDigest(
                 layout = DigestLayout.PYRAMID,
                 leadInlineBlocks = beforeDiv,
                 previewBlocks = emptyList(),
                 hasDetail = true,
-                creasePrimaryLabel = creasePrimary,
+                creasePrimaryLabel = "展开详情",
                 creaseMetaLabel = approxCharsLabel(afterChars),
-                sections = detailSections,
+                sections = emptyList(),
                 decisions = decisions,
                 inlinePassThrough = inlinePass,
                 totalChars = totalContentChars,
@@ -565,15 +567,14 @@ internal fun buildReplyDigest(raw: String): ReplyDigest? = DigestCache.getOrPut(
             if (decisions.isEmpty()) {
                 extractConservativeTailConfirm(contentBlocks, "tail")?.let { decisions.add(it) }
             }
-            val creasePrimary = if (restSections.size >= 2) "展开 ${restSections.size} 节详情" else "展开详情"
             return@getOrPut ReplyDigest(
                 layout = DigestLayout.PYRAMID,
                 leadInlineBlocks = leadBlocks,
                 previewBlocks = emptyList(),
                 hasDetail = true,
-                creasePrimaryLabel = creasePrimary,
+                creasePrimaryLabel = "展开详情",
                 creaseMetaLabel = approxCharsLabel(restChars),
-                sections = restSections,
+                sections = emptyList(),
                 decisions = decisions,
                 inlinePassThrough = inlinePass,
                 totalChars = totalContentChars,
@@ -586,18 +587,14 @@ internal fun buildReplyDigest(raw: String): ReplyDigest? = DigestCache.getOrPut(
         if (decisions.isEmpty()) {
             extractConservativeTailConfirm(contentBlocks, "tail")?.let { decisions.add(it) }
         }
-        val structuredCount = contentBlocks.count { it is MdBlock.Heading }
-        val hasRealSections = topSections.size >= 2 && structuredCount >= 2
-        val creasePrimary = if (hasRealSections) "展开 ${topSections.size} 节详情" else "阅读全文"
-        val creaseMeta = if (hasRealSections) approxCharsLabel(totalContentChars) else buildXrayMeta(contentBlocks, totalContentChars)
         return@getOrPut ReplyDigest(
             layout = DigestLayout.FREEFORM_FADE,
             leadInlineBlocks = emptyList(),
             previewBlocks = contentBlocks.take(6),
             hasDetail = true,
-            creasePrimaryLabel = creasePrimary,
-            creaseMetaLabel = creaseMeta,
-            sections = topSections,
+            creasePrimaryLabel = "阅读全文",
+            creaseMetaLabel = approxCharsLabel(totalContentChars),
+            sections = emptyList(),
             decisions = decisions,
             inlinePassThrough = inlinePass,
             totalChars = totalContentChars,
@@ -1074,7 +1071,7 @@ private fun CornerRecommendedTag(
 
 private const val DIGEST_FULL_TAB = "__full__"
 
-// ───────────────────────── 原生可下拉纯白底部精读抽屉 ─────────────────────────
+// ───────────────────────── 原生单手可达纯白底部全文抽屉 ─────────────────────────
 
 @Composable
 private fun ReplyDigestSheet(
@@ -1088,37 +1085,79 @@ private fun ReplyDigestSheet(
     val view = LocalView.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
-
-    var activeTab by remember(initialTabId) { mutableStateOf(initialTabId) }
-    val tabs = remember(digest) {
-        listOf(DIGEST_FULL_TAB to "完整原文") + digest.sections.map { it.id to it.title }
-    }
-    val tabRowState = rememberLazyListState()
     val bodyScroll = rememberScrollState()
 
     val enterAnim = remember { Animatable(0f) }
     var dragOffsetPx by remember { mutableFloatStateOf(0f) }
     var dismissing by remember { mutableStateOf(false) }
-    val dismissThresholdPx = with(density) { 108.dp.toPx() }
-    val maxSlidePx = with(density) { 520.dp.toPx() }
+    val dismissThresholdPx = with(density) { 96.dp.toPx() }
+    val maxSlidePx = with(density) { 460.dp.toPx() }
 
     fun dismissSmooth() {
         if (dismissing) return
         dismissing = true
         scope.launch {
-            enterAnim.animateTo(0f, tween(170))
+            enterAnim.animateTo(0f, tween(165))
             onDismiss()
+        }
+    }
+
+    fun settleDrag(velocityY: Float) {
+        if (dragOffsetPx > dismissThresholdPx || (dragOffsetPx > 12f && velocityY > 900f)) {
+            view.tickHaptic()
+            dismissSmooth()
+        } else if (dragOffsetPx > 0f) {
+            scope.launch {
+                val start = dragOffsetPx
+                androidx.compose.animation.core.animate(
+                    initialValue = start,
+                    targetValue = 0f,
+                    animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMedium)
+                ) { v, _ -> dragOffsetPx = v }
+            }
+        }
+    }
+
+    // 单手顺滑接管：正文滑到顶后继续下拉，无缝转为整个抽屉跟手下滑关闭
+    val sheetNestedScroll = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && dragOffsetPx > 0f) {
+                    val prev = dragOffsetPx
+                    val next = (prev + available.y).coerceAtLeast(0f)
+                    dragOffsetPx = next
+                    return Offset(0f, next - prev)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y > 0f && bodyScroll.value == 0) {
+                    dragOffsetPx = (dragOffsetPx + available.y).coerceAtLeast(0f)
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (dragOffsetPx > 0f) {
+                    settleDrag(available.y)
+                    return available
+                }
+                return Velocity.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                if (dragOffsetPx > 0f) {
+                    settleDrag(available.y)
+                }
+                return Velocity.Zero
+            }
         }
     }
 
     LaunchedEffect(Unit) {
         enterAnim.animateTo(1f, spring(dampingRatio = 0.88f, stiffness = 460f))
-    }
-
-    LaunchedEffect(activeTab) {
-        bodyScroll.scrollTo(0)
-        val idx = tabs.indexOfFirst { it.first == activeTab }
-        if (idx >= 0) tabRowState.animateScrollToItem(idx)
     }
 
     Dialog(
@@ -1127,7 +1166,7 @@ private fun ReplyDigestSheet(
     ) {
         LightDialogSystemBars()
         val dragRatio = (dragOffsetPx / maxSlidePx).coerceIn(0f, 1f)
-        val scrimAlpha = (0.38f * enterAnim.value * (1f - dragRatio)).coerceIn(0f, 0.42f)
+        val scrimAlpha = (0.36f * enterAnim.value * (1f - dragRatio)).coerceIn(0f, 0.40f)
         val sheetTranslateY = ((1f - enterAnim.value) * maxSlidePx + dragOffsetPx).coerceAtLeast(0f)
 
         Box(
@@ -1140,11 +1179,12 @@ private fun ReplyDigestSheet(
                     onClick = { dismissSmooth() }
                 )
         ) {
+            // 约 64% 屏高：顶部留足单手可点遮罩区，无顶部菜单与章节分类，直接纯粹全文阅读
             Column(
                 Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .fillMaxHeight(0.86f)
+                    .fillMaxHeight(0.64f)
                     .offset { IntOffset(0, sheetTranslateY.roundToInt()) }
                     .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
                     .background(Color.White)
@@ -1153,10 +1193,11 @@ private fun ReplyDigestSheet(
                         indication = null,
                         onClick = {}
                     )
+                    .nestedScroll(sheetNestedScroll)
                     .navigationBarsPadding()
             ) {
-                // 顶部原生拖拽关闭区：把手 + 下划线页签一体跟手下滑
-                Column(
+                // 极简居中拖动指示条（无顶部菜单、无章节标签、无冗余标题栏）
+                Box(
                     Modifier
                         .fillMaxWidth()
                         .draggable(
@@ -1164,134 +1205,33 @@ private fun ReplyDigestSheet(
                             state = rememberDraggableState { delta ->
                                 dragOffsetPx = (dragOffsetPx + delta).coerceAtLeast(0f)
                             },
-                            onDragStopped = { velocity ->
-                                if (dragOffsetPx > dismissThresholdPx || velocity > 1100f) {
-                                    view.tickHaptic()
-                                    dismissSmooth()
-                                } else {
-                                    scope.launch {
-                                        val start = dragOffsetPx
-                                        androidx.compose.animation.core.animate(
-                                            initialValue = start,
-                                            targetValue = 0f,
-                                            animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMedium)
-                                        ) { v, _ -> dragOffsetPx = v }
-                                    }
-                                }
-                            }
+                            onDragStopped = { velocity -> settleDrag(velocity) }
                         )
+                        .padding(top = 11.dp, bottom = 9.dp),
+                    contentAlignment = Alignment.Center
                 ) {
                     Box(
                         Modifier
-                            .fillMaxWidth()
-                            .padding(top = 9.dp, bottom = 2.dp, start = 18.dp, end = 8.dp)
-                    ) {
-                        Box(
-                            Modifier
-                                .align(Alignment.Center)
-                                .width(34.dp)
-                                .height(3.5.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFFDFE2EA))
-                        )
-                        IconButton(
-                            onClick = { dismissSmooth() },
-                            modifier = Modifier.align(Alignment.CenterEnd).size(30.dp)
-                        ) {
-                            Icon(Icons.Default.Close, "关闭", tint = Brand.Subtle, modifier = Modifier.size(18.dp))
-                        }
-                    }
-
-                    // 顶部导航：多节时用原生下划线页签（无灰胶囊）；单页时用静默标题行
-                    if (tabs.size <= 1) {
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 18.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text("完整原文", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Brand.Ink)
-                            Text(
-                                approxCharsLabel(digest.totalChars),
-                                style = TextStyle(fontSize = 12.sp, color = Brand.Subtle, fontFeatureSettings = "tnum")
-                            )
-                        }
-                    } else {
-                        LazyRow(
-                            state = tabRowState,
-                            contentPadding = PaddingValues(horizontal = 18.dp),
-                            horizontalArrangement = Arrangement.spacedBy(20.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            items(tabs, key = { it.first }) { (id, label) ->
-                                val sel = id == activeTab
-                                val shortTab = if (label.length > 14) label.take(13) + "…" else label
-                                Column(
-                                    Modifier
-                                        .clickable(
-                                            interactionSource = remember { MutableInteractionSource() },
-                                            indication = null
-                                        ) {
-                                            view.tickHaptic()
-                                            activeTab = id
-                                        }
-                                        .padding(top = 4.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally
-                                ) {
-                                    Text(
-                                        shortTab,
-                                        fontSize = 13.5.sp,
-                                        fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = if (sel) Brand.Ink else Brand.Muted,
-                                        maxLines = 1,
-                                    )
-                                    Spacer(Modifier.height(7.dp))
-                                    Box(
-                                        Modifier
-                                            .width(if (sel) 22.dp else 0.dp)
-                                            .height(2.dp)
-                                            .clip(CircleShape)
-                                            .background(if (sel) Brand.Ink else Color.Transparent)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    HorizontalDivider(color = Color(0xFFECEEF3), thickness = 0.5.dp)
+                            .width(36.dp)
+                            .height(4.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFFDCE0E9))
+                    )
                 }
 
-                // 正文阅读区 + 滚动顶边 12dp 柔和淡出遮罩
+                // 纯粹全文阅读区 + 滚动顶边 14dp 柔和淡出遮罩
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     Column(
                         Modifier
                             .fillMaxSize()
                             .verticalScroll(bodyScroll)
-                            .padding(horizontal = 18.dp, vertical = 14.dp),
+                            .padding(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 18.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         SelectionContainer {
-                            if (activeTab == DIGEST_FULL_TAB) {
-                                Markdown(raw.trim(), api = api, atts = atts, reveal = false)
-                            } else {
-                                val sec = digest.sections.firstOrNull { it.id == activeTab } ?: digest.sections.firstOrNull()
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    if (sec != null) {
-                                        if (sec.blocks.firstOrNull() !is MdBlock.Heading) {
-                                            Text(
-                                                sec.title,
-                                                fontSize = 16.5.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = Brand.Ink,
-                                                lineHeight = 23.sp,
-                                            )
-                                        }
-                                        sec.blocks.forEach { b -> MdBlockView(b, api, atts) }
-                                    }
-                                }
-                            }
+                            Markdown(raw.trim(), api = api, atts = atts, reveal = false)
                         }
-                        Spacer(Modifier.height(16.dp))
+                        Spacer(Modifier.height(12.dp))
                     }
                     if (bodyScroll.value > 0) {
                         Box(
