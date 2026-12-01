@@ -320,7 +320,7 @@ private fun RevealBlock(index: Int, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun MdBlockView(block: MdBlock, api: Api, atts: List<Att>) {
+internal fun MdBlockView(block: MdBlock, api: Api, atts: List<Att>) {
     when (block) {
         is MdBlock.Code -> when {
             block.closed && (block.lang == "html" || block.lang == "mermaid") && block.text.isNotBlank() ->

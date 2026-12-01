@@ -1693,7 +1693,14 @@ fun ChatHome(
                                         api = api,
                                         m = m,
                                         onShare = if (m.role != "user" && !m.isWakeupRow) { { dismissKeyboard(); shareCollabReq = true to m } } else null,
-                                        onLongPress = if (m.role == "user" && !m.isWakeupRow) { { dismissKeyboard(); msgMenu = m } } else null
+                                        onLongPress = if (m.role == "user" && !m.isWakeupRow) { { dismissKeyboard(); msgMenu = m } } else null,
+                                        smartDigest = AppState.smartDigestEnabled.value,
+                                        onFillInput = if (m.role != "user" && !m.isWakeupRow) {
+                                            { text ->
+                                                input = text
+                                                inputTfv = TextFieldValue(text, TextRange(text.length))
+                                            }
+                                        } else null
                                     )
                                     chatShares.filter { it.msgId == m.id }.forEach { sh ->
                                         Spacer(Modifier.height(8.dp))
@@ -2739,7 +2746,14 @@ fun PickedImageThumb(uri: Uri, onRemove: () -> Unit) {
 }
 
 @Composable
-fun MessageRow(api: Api, m: Msg, onShare: (() -> Unit)? = null, onLongPress: (() -> Unit)? = null) {
+fun MessageRow(
+    api: Api,
+    m: Msg,
+    onShare: (() -> Unit)? = null,
+    onLongPress: (() -> Unit)? = null,
+    smartDigest: Boolean = false,
+    onFillInput: ((String) -> Unit)? = null,
+) {
     val ctx = LocalContext.current
     if (m.isWakeupRow) {
         val t = remember(m.createdAt) { timeLabel(m.createdAt) }
@@ -2817,10 +2831,24 @@ fun MessageRow(api: Api, m: Msg, onShare: (() -> Unit)? = null, onLongPress: (()
                 Regex("/api/attachments/([0-9a-fA-F-]{36})/").findAll(m.content).map { it.groupValues[1] }.toSet()
             }
             val cleaned = m.content.replace(Regex("!(?:file)?\\[[^\\]]*]\\(/api/attachments/[^)]*\\)"), "").trim()
+            val digest = remember(m.id, m.content, smartDigest, m.failed) {
+                if (smartDigest && !m.failed && m.content.isNotBlank()) buildReplyDigest(m.content) else null
+            }
+            var showFullInline by remember(m.id) { mutableStateOf(false) }
             if (m.content.isNotBlank() || m.atts.isEmpty()) {
-                val reveal = remember(m.id) { AppState.shouldReveal(m.id, m.createdAt) }
-                SelectionContainer {
-                    Markdown(m.content.trim().ifEmpty { "（无文字回复）" }, api = api, atts = m.atts, reveal = reveal)
+                if (digest != null && !showFullInline) {
+                    ReplyDigestView(
+                        digest = digest,
+                        raw = m.content.trim(),
+                        api = api,
+                        atts = m.atts,
+                        onFillInput = onFillInput,
+                    )
+                } else {
+                    val reveal = remember(m.id) { AppState.shouldReveal(m.id, m.createdAt) }
+                    SelectionContainer {
+                        Markdown(m.content.trim().ifEmpty { "（无文字回复）" }, api = api, atts = m.atts, reveal = reveal)
+                    }
                 }
             }
             val rest = m.atts.filterNot { it.id in referenced }
@@ -2866,6 +2894,19 @@ fun MessageRow(api: Api, m: Msg, onShare: (() -> Unit)? = null, onLongPress: (()
                             AppIcons.ShareOut(Brand.Subtle, 13.dp)
                             Spacer(Modifier.width(4.dp))
                             Text("分享", fontSize = 11.5.sp, color = Brand.Subtle)
+                        }
+                    }
+                    if (digest != null) {
+                        Row(
+                            Modifier.pressOutset(6.dp, 4.dp, RoundedCornerShape(6.dp)) {
+                                msgView.tickHaptic()
+                                showFullInline = !showFullInline
+                            },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AppIcons.DocLines(Brand.Subtle, 13.dp)
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (showFullInline) "精简" else "全文", fontSize = 11.5.sp, color = Brand.Subtle)
                         }
                     }
                 }

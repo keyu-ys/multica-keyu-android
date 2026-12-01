@@ -76,6 +76,7 @@ fun SettingsScreen(
     var showServerConfig by remember { mutableStateOf(false) }
     var autoInstall by remember { mutableStateOf(prefs.getBoolean("auto_install", false)) }
     var bubbleAlert by remember { mutableStateOf(prefs.getBoolean("bubble_alert", true)) }
+    val smartDigest by AppState.smartDigestEnabled
 
     var permTick by remember { mutableIntStateOf(0) }
     DisposableEffect(lifecycleOwner) {
@@ -437,6 +438,14 @@ fun SettingsScreen(
                     ) { on ->
                         bubbleAlert = on
                         prefs.edit().putBoolean("bubble_alert", on).apply()
+                    }
+                    GroupDivider()
+                    FeatureRow(
+                        icon = { AppIcons.DocLines(Brand.InkSoft, ROW_ICON) },
+                        title = "长回复精读",
+                        checked = smartDigest
+                    ) { on ->
+                        AppState.setSmartDigest(prefs, on)
                     }
                     GroupDivider()
                     FeatureRow(

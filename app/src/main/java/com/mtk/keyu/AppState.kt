@@ -78,6 +78,8 @@ object AppState {
     // ---- 单条消息/会话免打扰（持久化在 SharedPreferences，实时生效于通知与红点角标） ----
     val mutedIssues = mutableStateOf<Set<String>>(emptySet())
     val mutedSessions = mutableStateOf<Set<String>>(emptySet())
+    /** 聊天长回复 B2 导读精读开关（默认开启，可在设置页关闭）。 */
+    val smartDigestEnabled = mutableStateOf(true)
     @Volatile private var mutedIssuesSnap: Set<String> = emptySet()
     @Volatile private var mutedSessionsSnap: Set<String> = emptySet()
     @Volatile private var mutedHydrated: Boolean = false
@@ -85,13 +87,20 @@ object AppState {
     fun hydrateMuted(prefs: SharedPreferences) {
         val iss = prefs.getStringSet("muted_issues", emptySet())?.toSet().orEmpty()
         val ses = prefs.getStringSet("muted_sessions", emptySet())?.toSet().orEmpty()
+        val digestOn = prefs.getBoolean("smart_reply_digest", true)
         mutedIssuesSnap = iss
         mutedSessionsSnap = ses
         mutedHydrated = true
         onMain {
             mutedIssues.value = iss
             mutedSessions.value = ses
+            smartDigestEnabled.value = digestOn
         }
+    }
+
+    fun setSmartDigest(prefs: SharedPreferences, enabled: Boolean) {
+        prefs.edit().putBoolean("smart_reply_digest", enabled).apply()
+        onMain { smartDigestEnabled.value = enabled }
     }
 
     fun isIssueMuted(prefs: SharedPreferences, issueId: String): Boolean {
