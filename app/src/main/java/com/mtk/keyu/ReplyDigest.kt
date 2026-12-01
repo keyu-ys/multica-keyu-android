@@ -59,12 +59,11 @@ import org.json.JSONObject
 import kotlin.math.roundToInt
 
 /**
- * 聊天长回复「极简纸张折缝」精读体系（纯客户端实现，不改动服务端）：
- * - 短回复与纯原型回复原样直出，不套多余壳子；
- * - 结构化长回复：首段结论 + 最多 3 条极简扫读要点 + 渐变水平纸张折缝（「展开 N 节详情 · 约 X 字」）；
- * - 无标题野生长文：前约 148dp 原文自然渐隐 + 同款渐变纸张折缝（「阅读全文 · N 段 · 约 X 字」）；
- * - 点击折缝平滑滑出原生纯白底部抽屉（支持顶部手势下拉关闭 + 原生下划线切节页签 + 滚动顶边柔化）；
- * - 支持显式 ```decision 约定块与常规决策小节/文末提问的克制回填交互。
+ * 聊天长回复「极简纸张折缝」精读体系（配合工作区「结论前置 + 待决策」输出规范，兼容任意普通 Markdown）：
+ * - 命中规范（开篇结论 + `---` 分隔线 / 首节为「结论」）：顶部结论原样完整直出，绝不机械截断；下方详情收进极简纸张折缝抽屉；
+ * - 未命中规范的长文（历史消息 / 野生长文）：绝不强行切碎拼假摘要，改为前约 240dp 原文自然渐隐 + 纸张折缝展开全文与切节；
+ * - 待决策区：严格识别 ` ```decision ` 或 `##/### 待决策` 规范小节（绝不把优缺点对比误拆成按钮），兼顾极克制的文末单句确认兜底；
+ * - 内联媒体、HTML/Mermaid 原型始终原样直出，不藏进抽屉。
  */
 
 internal data class DigestOption(
@@ -83,19 +82,18 @@ internal data class DigestDecision(
 internal data class DigestSection(
     val id: String,
     val title: String,
-    val tag: String,
-    val summary: String,
     val blocks: List<MdBlock>,
 )
 
-internal enum class DigestLayout { STRUCTURED_B1, FREEFORM_B3 }
+internal enum class DigestLayout { PYRAMID, FREEFORM_FADE }
 
 internal data class ReplyDigest(
     val layout: DigestLayout,
-    val leadMarkdown: String,
     val leadInlineBlocks: List<MdBlock>,
     val previewBlocks: List<MdBlock>,
-    val xrayMeta: String,
+    val hasDetail: Boolean,
+    val creasePrimaryLabel: String,
+    val creaseMetaLabel: String,
     val sections: List<DigestSection>,
     val decisions: List<DigestDecision>,
     val inlinePassThrough: List<MdBlock>,
@@ -112,19 +110,22 @@ private object DigestCache {
     }
 }
 
-private val CONCLUSION_HEADING_RE = Regex("^(?:核心)?(?:结论|总结|概览|结果|要点|摘要|TL;?DR)", RegexOption.IGNORE_CASE)
-private val DECISION_HEADING_RE = Regex(
-    "待决策|待确认|需确认|需要你确认|请你确认|取舍|拍板|二选一|先对齐|确认.*(?:点|项|偏好|取舍|细节|方向|方案)|请.*选择|你选"
+private val CONCLUSION_HEADING_RE = Regex("^(?:核心)?(?:结论|总结|概览|结果|要点|摘要|TL;?DR)$", RegexOption.IGNORE_CASE)
+// 严格匹配规范待决策标题，避免把「方案对比 / 附取舍 / 优缺点」等普通内容节误吞为待决策按钮
+private val STRICT_DECISION_HEADING_RE = Regex(
+    "^(?:待决策|需要你拍板|待拍板|待你决定|需要你确认|待确认事项?)$"
 )
-private val TAIL_QUESTION_CUE_RE = Regex(
-    "是否|要不要|需要我|要我|确认|拍板|优先|哪个|哪种|哪条|还是|先做|方案|发\\s*OTA|推.*远端|吗[？?]|呢[？?]"
+// 文末独立单句确认兜底（仅保守匹配明确是非问句，避免长文分析段误触发）
+private val TAIL_CONFIRM_RE = Regex(
+    "(?:合适吗|行不行|可以吗|要不要|需要我|要我|是否|直接.*吗|发\\s*OTA.*吗|推送.*吗)[？?]?"
 )
 private val BOLD_HEADING_LINE_RE = Regex("^\\*\\*([^*\\n]{2,36})\\*\\*[：:。]?$")
 private val NUMBERED_PREFIX_RE = Regex("^([一二三四五六七八九十]+、|\\d+[.、)）]\\s*)")
 private val MD_LINK_RE = Regex("\\[([^\\]]+)]\\([^)]+\\)")
 private val MD_IMG_RE = Regex("!\\[[^\\]]*]\\([^)]+\\)")
-private val URL_RE = Regex("https?://\\S+")
-private val OPT_SPLIT_RE = Regex("(?:^|[；;\\n])\\s*(?:方案\\s*|选项\\s*)?([A-D]|[1-4])(?:\\s*[（(][^）)]{1,10}[）)])?\\s*[：:.、)\\s]+([^；;\\n]+)")
+private val PROGRESS_LINE_RE = Regex("^(?:收到[，,。]?\\s*)?(?:开始|正在|先看|先核对|先查|稍候|准备开始)|正在(?:运行|执行|检查|构建|编译|查询|拉取|打包|处理|验证)")
+private val TRAILING_PATH_PAREN_RE = Regex("\\s*[（(][^）)]*[/.\\\\][^）)]*[）)]\\s*$")
+private val REC_TAG_RE = Regex("\\s*[（(]\\s*推荐\\s*[）)]\\s*")
 
 private fun isInlinePassThrough(b: MdBlock): Boolean = when (b) {
     is MdBlock.Code -> b.closed && (b.lang == "html" || b.lang == "mermaid") && b.text.isNotBlank()
@@ -157,16 +158,6 @@ private fun blockTextLen(b: MdBlock): Int = when (b) {
     else -> 0
 }
 
-private fun blockRawSummary(b: MdBlock): String = when (b) {
-    is MdBlock.Paragraph -> stripMd(b.text)
-    is MdBlock.ListItem -> stripMd(b.text)
-    is MdBlock.Quote -> b.lines.joinToString(" ") { stripMd(it) }
-    is MdBlock.Code -> b.text.lines().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
-    is MdBlock.Table -> b.headers.filter { it.isNotBlank() }.take(4).joinToString(" · ")
-    is MdBlock.Heading -> stripMd(b.text)
-    else -> ""
-}
-
 private fun cleanClause(text: String, maxChars: Int = 56): String {
     val s = text.trim()
     if (s.length <= maxChars) return s
@@ -175,83 +166,17 @@ private fun cleanClause(text: String, maxChars: Int = 56): String {
     return s.take(maxChars).trimEnd('，', '、', '；', ':', '：', ' ') + "…"
 }
 
-private val PROGRESS_LINE_RE = Regex("^(?:收到[，,。]?\\s*)?(?:开始|正在|先看|先核对|先查|稍候|准备开始)|正在(?:运行|执行|检查|构建|编译|查询|拉取|打包|处理|验证)")
-private val TRAILING_PATH_PAREN_RE = Regex("\\s*[（(][^）)]*[/.\\\\][^）)]*[）)]\\s*$")
+private fun cleanHeadingKey(rawTitle: String): String =
+    stripMd(rawTitle)
+        .replace(NUMBERED_PREFIX_RE, "")
+        .trim()
+        .trimEnd('：', ':', '？', '?')
 
 private fun cleanSectionTitle(rawTitle: String): String {
     var t = rawTitle.replace(NUMBERED_PREFIX_RE, "").trim().ifEmpty { rawTitle.trim() }
     val strippedPath = t.replace(TRAILING_PATH_PAREN_RE, "").trim()
     if (strippedPath.length >= 4) t = strippedPath
     return if (t.length > 22) t.take(21) + "…" else t
-}
-
-private val REDUNDANT_SUB_PREFIX_RE = Regex("^(?:问题|说明|详情|现状|结论|原因|处理|方案|要点)[：:]\\s*")
-
-private fun sectionSummary(blocks: List<MdBlock>, title: String = ""): String {
-    val candidates = blocks.filterNot { it is MdBlock.Heading || it is MdBlock.Divider }
-    val cleanTitle = title.trim().trimEnd('…', '：', ':')
-    for (idx in candidates.indices) {
-        var raw = blockRawSummary(candidates[idx])
-        if (raw.isEmpty()) continue
-        // 去掉与导读标题重复的前缀（例如「分支与提交：5.6.0...」只保留「5.6.0...」）
-        if (idx == 0 && cleanTitle.length >= 2 && raw.startsWith(cleanTitle)) {
-            raw = raw.removePrefix(cleanTitle).trimStart('：', ':', ' ', '-', '—', '·')
-        }
-        // 去掉与标题语义重复的子标签前缀（例如标题含「问题」，摘要又以「问题：」开头）
-        if (idx == 0) {
-            val m = REDUNDANT_SUB_PREFIX_RE.find(raw)
-            if (m != null) {
-                val cue = m.value.trimEnd('：', ':', ' ')
-                if (cleanTitle.contains(cue) || cleanTitle.contains('：') || cleanTitle.contains(':')) {
-                    raw = raw.substring(m.range.last + 1).trim()
-                }
-            }
-        }
-        // 若当前块仅为「xxx：」引出语，优先拼接下一条实质子要点
-        if (raw.isEmpty() || (raw.endsWith("：") || raw.endsWith(":")) && idx + 1 < candidates.size) {
-            val nextRaw = candidates.drop(idx + 1).firstNotNullOfOrNull { blockRawSummary(it).takeIf { s -> s.isNotEmpty() } }
-            if (!nextRaw.isNullOrEmpty()) {
-                val combined = if (raw.isEmpty()) nextRaw else "$raw $nextRaw"
-                return cleanClause(combined, 54)
-            }
-        }
-        if (raw.isNotEmpty()) return cleanClause(raw, 54)
-    }
-    return "点击查看详情"
-}
-
-/** 从开篇段落中跳过「收到/正在运行…」这类过程播报，优先保留真正结论句。 */
-private fun pickLeadMarkdown(leadBlocks: List<MdBlock>): String {
-    val lines = leadBlocks
-        .filterIsInstance<MdBlock.Paragraph>()
-        .flatMap { it.text.lines() }
-        .map { it.trim() }
-        .filter { it.isNotEmpty() }
-    if (lines.isEmpty()) return ""
-    val nonProgress = lines.filterNot { PROGRESS_LINE_RE.containsMatchIn(stripMd(it)) }
-    val chosen = if (nonProgress.isNotEmpty()) nonProgress else lines
-    return chosen.take(2).joinToString("\n")
-}
-
-private fun sectionTag(blocks: List<MdBlock>): String {
-    val body = blocks.filterNot { it is MdBlock.Heading || it is MdBlock.Divider }
-    val codeCount = body.count { it is MdBlock.Code && !isInlinePassThrough(it) }
-    val tableCount = body.count { it is MdBlock.Table }
-    val listCount = body.count { it is MdBlock.ListItem }
-    val hasUrl = body.any {
-        (it is MdBlock.Paragraph && URL_RE.containsMatchIn(it.text)) ||
-            (it is MdBlock.ListItem && URL_RE.containsMatchIn(it.text))
-    }
-    return when {
-        tableCount > 0 -> "表格"
-        codeCount > 0 -> if (codeCount > 1) "${codeCount} 代码" else "代码"
-        hasUrl && listCount <= 3 -> "含链接"
-        listCount >= 2 -> "${listCount} 要点"
-        else -> {
-            val paraCount = body.count { it is MdBlock.Paragraph || it is MdBlock.Quote }.coerceAtLeast(1)
-            "${paraCount} 段"
-        }
-    }
 }
 
 private fun shortTitleFromBlocks(blocks: List<MdBlock>, fallbackIdx: Int): String {
@@ -281,6 +206,23 @@ private fun shortTitleFromBlocks(blocks: List<MdBlock>, fallbackIdx: Int): Strin
     return "细节 $fallbackIdx"
 }
 
+private fun cleanDecisionOption(raw: String, key: String, question: String): DigestOption {
+    val plain = stripMd(raw)
+    val rec = REC_TAG_RE.containsMatchIn(plain) || plain.endsWith("推荐")
+    var label = plain
+        .replace(REC_TAG_RE, " ")
+        .replace(Regex("^([A-D]|[1-4])\\s*[：:]\\s*"), "$1 · ")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+        .trimEnd('。', '；', ';')
+    if (label.length > 42) label = label.take(41).trimEnd('，', '、', '：', ':', ' ') + "…"
+    val reply = if (question.isNotEmpty()) {
+        val cleanQ = question.replace(NUMBERED_PREFIX_RE, "").trim().trimEnd('？', '?', '：', ':')
+        if (cleanQ.length <= 18) "$cleanQ：$label" else label
+    } else label
+    return DigestOption(key = key, label = label, recommended = rec, replyText = reply)
+}
+
 /** 解析显式 ```decision 代码块（支持 JSON 数组或 `Q: / - A` 轻量文本格式）。 */
 private fun parseDecisionFence(raw: String, startIdx: Int): List<DigestDecision> {
     val trimmed = raw.trim()
@@ -298,37 +240,35 @@ private fun parseDecisionFence(raw: String, startIdx: Int): List<DigestDecision>
                     when (item) {
                         is JSONObject -> {
                             val lbl = item.optString("label").ifEmpty { item.optString("text") }.trim()
-                            if (lbl.isEmpty()) null else DigestOption(
-                                key = item.optString("key").ifEmpty { "${j + 1}" },
-                                label = lbl,
-                                recommended = item.optBoolean("recommended", item.optBoolean("rec", lbl.contains("推荐"))),
-                                replyText = item.optString("reply").ifEmpty { if (q.isNotEmpty()) "${q.trimEnd('？', '?', '：', ':')}选 $lbl" else lbl }
-                            )
+                            if (lbl.isEmpty()) null else {
+                                val rec = item.optBoolean("recommended", item.optBoolean("rec", REC_TAG_RE.containsMatchIn(lbl)))
+                                val cleanLbl = lbl.replace(REC_TAG_RE, "").trim()
+                                DigestOption(
+                                    key = item.optString("key").ifEmpty { "${j + 1}" },
+                                    label = cleanLbl,
+                                    recommended = rec,
+                                    replyText = item.optString("reply").ifEmpty { cleanLbl }
+                                )
+                            }
                         }
                         is String -> {
                             val lbl = item.trim()
-                            if (lbl.isEmpty()) null else DigestOption(
-                                key = "${j + 1}",
-                                label = lbl,
-                                recommended = lbl.contains("推荐"),
-                                replyText = if (q.isNotEmpty()) "${q.trimEnd('？', '?', '：', ':')}选 $lbl" else lbl
-                            )
+                            if (lbl.isEmpty()) null else cleanDecisionOption(lbl, "${j + 1}", q)
                         }
                         else -> null
                     }
                 }
-                if (q.isNotEmpty() && opts.size >= 2) {
+                if (opts.size >= 2) {
                     out.add(DigestDecision("fd_${startIdx + out.size}", q, opts.take(4)))
                 }
             }
         }
         if (out.isNotEmpty()) return out
     }
-    // 兼容极简行格式：Q: 问题 / - 选项1 / - 选项2
     var curQ = ""
     val curOpts = mutableListOf<DigestOption>()
     fun flush() {
-        if (curQ.isNotEmpty() && curOpts.size >= 2) {
+        if (curOpts.size >= 2) {
             out.add(DigestDecision("fd_${startIdx + out.size}", curQ, curOpts.take(4)))
         }
         curQ = ""; curOpts.clear()
@@ -341,16 +281,9 @@ private fun parseDecisionFence(raw: String, startIdx: Int): List<DigestDecision>
                 curQ = t.substring(2).trim()
             }
             t.startsWith("-") || t.startsWith("*") -> {
-                val lbl = stripMd(t.drop(1).trim())
+                val lbl = t.drop(1).trim()
                 if (lbl.isNotEmpty()) {
-                    curOpts.add(
-                        DigestOption(
-                            key = "${curOpts.size + 1}",
-                            label = lbl.take(22),
-                            recommended = lbl.contains("推荐"),
-                            replyText = if (curQ.isNotEmpty()) "${curQ.trimEnd('？', '?', '：', ':')}选 $lbl" else lbl
-                        )
-                    )
+                    curOpts.add(cleanDecisionOption(lbl, "${curOpts.size + 1}", curQ))
                 }
             }
         }
@@ -359,138 +292,166 @@ private fun parseDecisionFence(raw: String, startIdx: Int): List<DigestDecision>
     return out
 }
 
-/** 从一段决策小节中启发式抽取待决策项（保守策略，尽量零误判）。 */
-private fun extractDecisionsFromSection(blocks: List<MdBlock>, idPrefix: String): List<DigestDecision> {
+/**
+ * 严格解析 `## 待决策` / `### 待决策` 规范小节：
+ * 支持：
+ * 1) 问题段落 + 2~4 个列表选项（支持多组问题连续出现）
+ * 2) 编号问题列表项 + 缩进子列表选项
+ * 3) 直接在「待决策」标题下列出 2~4 个互斥选项（无单独问题行）
+ */
+private fun parseExplicitDecisionSection(blocks: List<MdBlock>, idPrefix: String): List<DigestDecision> {
     val body = blocks.filterNot { it is MdBlock.Heading || it is MdBlock.Divider }
     val out = mutableListOf<DigestDecision>()
-
     var i = 0
     while (i < body.size) {
-        val b = body[i]
-        if (b is MdBlock.ListItem && b.indent == 0) {
-            val subItems = mutableListOf<MdBlock.ListItem>()
-            var j = i + 1
-            while (j < body.size && body[j] is MdBlock.ListItem && (body[j] as MdBlock.ListItem).indent > 0) {
-                subItems.add(body[j] as MdBlock.ListItem)
-                j++
+        when (val b = body[i]) {
+            is MdBlock.Paragraph -> {
+                val q = stripMd(b.text)
+                val opts = mutableListOf<MdBlock.ListItem>()
+                var j = i + 1
+                while (j < body.size && body[j] is MdBlock.ListItem) {
+                    val li = body[j] as MdBlock.ListItem
+                    if (li.indent == 0) opts.add(li)
+                    j++
+                }
+                if (opts.size in 2..4) {
+                    val items = opts.mapIndexed { idx, li -> cleanDecisionOption(li.text, "${idx + 1}", q) }
+                    out.add(DigestDecision("${idPrefix}_${out.size}", q, items))
+                    i = j
+                } else {
+                    i++
+                }
             }
-            val parsed = parseDecisionItem(stripMd(b.text), subItems.map { stripMd(it.text) }, "${idPrefix}_${out.size}")
-            if (parsed != null) out.add(parsed)
-            i = j
-        } else if (b is MdBlock.Paragraph) {
-            val plain = stripMd(b.text)
-            val parsed = parseDecisionItem(plain, emptyList(), "${idPrefix}_${out.size}")
-            if (parsed != null) out.add(parsed)
-            i++
-        } else {
-            i++
+            is MdBlock.ListItem -> {
+                if (b.indent == 0) {
+                    // 情况 A：顶层编号问题 + 缩进子选项
+                    val subOpts = mutableListOf<MdBlock.ListItem>()
+                    var j = i + 1
+                    while (j < body.size && body[j] is MdBlock.ListItem && (body[j] as MdBlock.ListItem).indent > 0) {
+                        subOpts.add(body[j] as MdBlock.ListItem)
+                        j++
+                    }
+                    if (subOpts.size in 2..4) {
+                        val q = stripMd(b.text)
+                        val items = subOpts.mapIndexed { idx, li -> cleanDecisionOption(li.text, "${idx + 1}", q) }
+                        out.add(DigestDecision("${idPrefix}_${out.size}", q, items))
+                        i = j
+                    } else {
+                        // 情况 B：直接在「待决策」标题下放 2~4 个平级互斥选项
+                        val flatOpts = mutableListOf(b)
+                        var k = i + 1
+                        while (k < body.size && body[k] is MdBlock.ListItem && (body[k] as MdBlock.ListItem).indent == 0) {
+                            flatOpts.add(body[k] as MdBlock.ListItem)
+                            k++
+                        }
+                        if (flatOpts.size in 2..4) {
+                            val items = flatOpts.mapIndexed { idx, li -> cleanDecisionOption(li.text, "${idx + 1}", "") }
+                            out.add(DigestDecision("${idPrefix}_${out.size}", "", items))
+                            i = k
+                        } else {
+                            i++
+                        }
+                    }
+                } else {
+                    i++
+                }
+            }
+            else -> i++
         }
     }
     return out.take(4)
 }
 
-private fun parseDecisionItem(head: String, subs: List<String>, id: String): DigestDecision? {
-    if (head.isEmpty()) return null
-    val colonIdx = head.indexOfAny(charArrayOf('：', ':'))
-    val qTitle = if (colonIdx in 2..28) head.substring(0, colonIdx).trim() else cleanClause(head, 30)
-    val rest = if (colonIdx in 2..28) head.substring(colonIdx + 1).trim() else head
-
-    // 1. 子列表直接给出 A/B 或 方案1/2 选项
-    if (subs.size in 2..4) {
-        val opts = subs.mapIndexed { idx, s ->
-            val rec = s.contains("推荐")
-            val short = cleanOptionLabel(s)
-            DigestOption("${idx + 1}", short, rec, "${qTitle.trimEnd('？', '?', '：', ':')}：$short")
-        }
-        return DigestDecision(id, qTitle, opts)
-    }
-
-    // 2. 行内列出 A ...；B ... 或 方案 A ...；方案 B ...
-    val inlineMatches = OPT_SPLIT_RE.findAll(rest).toList()
-    if (inlineMatches.size in 2..4) {
-        val opts = inlineMatches.map { m ->
-            val key = m.groupValues[1]
-            val desc = m.groupValues[2].trim()
-            val fullRaw = m.value.trimStart('；', ';', ' ')
-            val rec = fullRaw.contains("推荐") || desc.contains("推荐")
-            val shortDesc = cleanOptionLabel(desc)
-            val label = "$key $shortDesc".trim()
-            DigestOption(key, label, rec, "${qTitle.trimEnd('？', '?', '：', ':')}选 $label")
-        }
-        return DigestDecision(id, qTitle, opts)
-    }
-
-    // 3. 「X 还是 Y」句式
-    parseOrChoiceQuestion(head, id)?.let { return it }
-
-    // 4. 明确问句（以 ？ 结尾）给出「采用 / 暂不」
-    if ((head.endsWith("？") || head.endsWith("?")) && TAIL_QUESTION_CUE_RE.containsMatchIn(head)) {
-        return DigestDecision(
-            id = id,
-            question = cleanClause(head, 42),
-            options = listOf(
-                DigestOption("yes", "确认采用", true, "${qTitle.trimEnd('？', '?')}：确认采用"),
-                DigestOption("no", "暂不处理", false, "${qTitle.trimEnd('？', '?')}：先不用")
-            )
-        )
-    }
-    return null
-}
-
-private fun parseOrChoiceQuestion(text: String, id: String): DigestDecision? {
-    val clean = stripMd(text)
-    if (!clean.contains("还是")) return null
-    val m = Regex("(?:倾向|选|采用|使用|偏好|做|要|先解决的是|看下|更喜欢)?\\s*[「\"“]?([^，。；？！?\\n「」\"“”]{2,22})[」\"”]?\\s*还是\\s*[「\"“]?([^，。；？！?\\n「」\"“”]{2,22})[」\"”]?").find(clean)
-        ?: return null
-    val a = m.groupValues[1].trim().trimStart('用', '走', '选', '是')
-    val b = m.groupValues[2].trim().trimEnd('呢', '呀', '吗', '好')
-    if (a.length < 2 || b.length < 2) return null
-    val q = cleanClause(clean, 44)
+/** 仅对末尾极简独立是非确认句做保守兜底（兼容历史无规范消息，绝不吞内容节）。 */
+private fun extractConservativeTailConfirm(blocks: List<MdBlock>, idPrefix: String): DigestDecision? {
+    val lastPara = blocks.lastOrNull() as? MdBlock.Paragraph ?: return null
+    val plain = stripMd(lastPara.text)
+    if (plain.length !in 6..88) return null
+    if (!plain.contains('？') && !plain.contains('?')) return null
+    if (!TAIL_CONFIRM_RE.containsMatchIn(plain)) return null
+    val q = cleanClause(plain, 52)
     return DigestDecision(
-        id = id,
+        id = "${idPrefix}_tail",
         question = q,
         options = listOf(
-            DigestOption("A", a.take(18), a.contains("推荐"), "选「$a」"),
-            DigestOption("B", b.take(18), b.contains("推荐"), "选「$b」")
+            DigestOption("yes", "可以，按建议处理", true, "可以，按建议处理"),
+            DigestOption("no", "先不用，稍后再看", false, "先不用，稍后再看")
         )
     )
 }
 
-private fun cleanOptionLabel(raw: String): String {
-    var s = raw
-        .replace(Regex("[（(]推荐[）)]"), "")
-        .replace(Regex("^([A-D]|[1-4])\\s*[：:]\\s*"), "$1 ")
-        .trim()
-    val stop = s.indexOfAny(charArrayOf('，', '。', '；', '—', '（', '('))
-    if (stop in 2..18) s = s.substring(0, stop).trim()
-    return if (s.length > 18) s.take(17) + "…" else s
-}
+/** 从一段 Markdown 块中抽取章节目录（用于原生底部抽屉的下划线切节页签，绝不改写正文）。 */
+private fun extractSheetSections(blocks: List<MdBlock>): List<DigestSection> {
+    if (blocks.isEmpty()) return emptyList()
+    val rawSections = mutableListOf<Pair<String, List<MdBlock>>>()
 
-/** 对末尾独立提问段做保守抽取（例如无标题长文最后一句问是否排期/发版）。 */
-private fun extractTailDecision(blocks: List<MdBlock>, idPrefix: String): DigestDecision? {
-    val lastPara = blocks.lastOrNull { it is MdBlock.Paragraph } as? MdBlock.Paragraph ?: return null
-    val plain = stripMd(lastPara.text)
-    if (plain.length > 120) return null
-    if (!plain.contains('？') && !plain.contains('?')) return null
-    if (!TAIL_QUESTION_CUE_RE.containsMatchIn(plain)) return null
-    parseOrChoiceQuestion(plain, "${idPrefix}_tail")?.let { return it }
-    if (Regex("要不要|是否|需要我|要我|吗[？?]|顺手").containsMatchIn(plain)) {
-        val q = cleanClause(plain, 46)
-        return DigestDecision(
-            id = "${idPrefix}_tail",
-            question = q,
-            options = listOf(
-                DigestOption("yes", "可以，按建议处理", true, "可以，按建议处理"),
-                DigestOption("no", "先不用，稍后再看", false, "先不用，稍后再看")
-            )
+    val headingIndices = blocks.mapIndexedNotNull { idx, b ->
+        if (b is MdBlock.Heading) idx to b.level else null
+    }
+    if (headingIndices.isNotEmpty()) {
+        val primaryLevel = headingIndices.minOf { it.second }
+        val primaryStarts = headingIndices.filter { it.second == primaryLevel }.map { it.first }
+        if (primaryStarts.size >= 2) {
+            primaryStarts.forEachIndexed { sIdx, start ->
+                val end = if (sIdx + 1 < primaryStarts.size) primaryStarts[sIdx + 1] else blocks.size
+                val h = blocks[start] as MdBlock.Heading
+                rawSections.add(stripMd(h.text) to blocks.subList(start, end))
+            }
+        }
+    }
+
+    if (rawSections.isEmpty()) {
+        val boldStarts = blocks.mapIndexedNotNull { idx, b ->
+            if (b is MdBlock.Paragraph && !b.text.contains('\n')) {
+                BOLD_HEADING_LINE_RE.find(b.text.trim())?.let { idx to stripMd(it.groupValues[1]) }
+            } else null
+        }
+        if (boldStarts.size >= 2) {
+            boldStarts.forEachIndexed { sIdx, (start, title) ->
+                val end = if (sIdx + 1 < boldStarts.size) boldStarts[sIdx + 1].first else blocks.size
+                val secBlocks = blocks.subList(start + 1, end)
+                if (secBlocks.isNotEmpty()) rawSections.add(title to secBlocks)
+            }
+        }
+    }
+
+    if (rawSections.isEmpty()) {
+        // 无标题时仅把代码块与表格列为快捷直达页签
+        blocks.forEachIndexed { bIdx, b ->
+            if (b is MdBlock.Code || b is MdBlock.Table) {
+                rawSections.add(shortTitleFromBlocks(listOf(b), bIdx + 1) to listOf(b))
+            }
+        }
+    }
+
+    return rawSections.mapIndexed { idx, (rawTitle, secBlocks) ->
+        DigestSection(
+            id = "sec_$idx",
+            title = cleanSectionTitle(rawTitle),
+            blocks = secBlocks,
         )
     }
-    return null
+}
+
+private fun buildXrayMeta(blocks: List<MdBlock>, chars: Int): String {
+    val parts = mutableListOf<String>()
+    val paraCount = blocks.count { it is MdBlock.Paragraph || it is MdBlock.Quote }
+    val listCount = blocks.count { it is MdBlock.ListItem }
+    val codeCount = blocks.count { it is MdBlock.Code }
+    val tableCount = blocks.count { it is MdBlock.Table }
+    if (paraCount > 0) parts.add("$paraCount 段")
+    if (listCount >= 2) parts.add("$listCount 要点")
+    if (codeCount > 0) parts.add("$codeCount 代码")
+    if (tableCount > 0) parts.add("$tableCount 表格")
+    parts.add(approxCharsLabel(chars))
+    return parts.joinToString(" · ")
 }
 
 /**
- * 将原始 Markdown 解析为 B2 精读结构；
- * 若回复较短或无需结构化，返回 null，交由原生 [Markdown] 直接全文展示。
+ * 将原始 Markdown 解析为精读视图：
+ * 1. 优先识别工作区规范「开篇结论 + `---` 分隔线 + 详述」或「首节结论 + 详述」→ 顶部结论一字不切直出；
+ * 2. 严格识别 ` ```decision ` 与 `##/### 待决策` 规范小节 → 原生待决策单选容器；
+ * 3. 非规范长文（≥ 680 字）→ 原文自然渐隐预览 + 极简纸张折缝，绝不机械截断伪摘要。
  */
 internal fun buildReplyDigest(raw: String): ReplyDigest? = DigestCache.getOrPut(raw) {
     val trimmed = raw.trim()
@@ -499,189 +460,154 @@ internal fun buildReplyDigest(raw: String): ReplyDigest? = DigestCache.getOrPut(
     if (allBlocks.isEmpty()) return@getOrPut null
 
     val inlinePass = mutableListOf<MdBlock>()
-    val explicitDecisions = mutableListOf<DigestDecision>()
+    val decisions = mutableListOf<DigestDecision>()
     val workBlocks = mutableListOf<MdBlock>()
 
     allBlocks.forEach { b ->
         when {
-            isDecisionFence(b) -> explicitDecisions.addAll(parseDecisionFence((b as MdBlock.Code).text, explicitDecisions.size))
+            isDecisionFence(b) -> decisions.addAll(parseDecisionFence((b as MdBlock.Code).text, decisions.size))
             isInlinePassThrough(b) -> inlinePass.add(b)
             else -> workBlocks.add(b)
         }
     }
 
-    val proseChars = workBlocks.sumOf { blockTextLen(it) }
-    val hasHeavyBlock = workBlocks.any { it is MdBlock.Code || it is MdBlock.Table }
-    // 短/中等回复（不到一屏）直接原样直出，不强行精简
-    if (explicitDecisions.isEmpty() && !hasHeavyBlock && proseChars < 500) return@getOrPut null
-
-    val leadBlocks = mutableListOf<MdBlock>()
-    val rawSections = mutableListOf<Pair<String, List<MdBlock>>>()
-
-    // 路径 1：按 Markdown 标题切节（支持 H1/H2/H3，也识别独立加粗行小标题）
-    val headingIndices = workBlocks.mapIndexedNotNull { idx, b ->
-        if (b is MdBlock.Heading) idx to b.level else null
-    }
-    if (headingIndices.size >= 2) {
-        val primaryLevel = headingIndices.minOf { it.second }
-        val primaryStarts = headingIndices.filter { it.second == primaryLevel }.map { it.first }
-        if (primaryStarts.size >= 2) {
-            leadBlocks.addAll(workBlocks.subList(0, primaryStarts.first()))
-            primaryStarts.forEachIndexed { sIdx, start ->
-                val end = if (sIdx + 1 < primaryStarts.size) primaryStarts[sIdx + 1] else workBlocks.size
-                val h = workBlocks[start] as MdBlock.Heading
-                val secBlocks = workBlocks.subList(start, end)
-                rawSections.add(stripMd(h.text) to secBlocks)
+    // 1. 严格剥离显式 `## 待决策` / `### 待决策` 规范小节（绝不吞掉普通内容节）
+    val contentBlocks = mutableListOf<MdBlock>()
+    var idx = 0
+    while (idx < workBlocks.size) {
+        val b = workBlocks[idx]
+        if (b is MdBlock.Heading && STRICT_DECISION_HEADING_RE.matches(cleanHeadingKey(b.text))) {
+            var end = idx + 1
+            while (end < workBlocks.size) {
+                val nb = workBlocks[end]
+                if ((nb is MdBlock.Heading && nb.level <= b.level) || nb is MdBlock.Divider) break
+                end++
+            }
+            val parsed = parseExplicitDecisionSection(workBlocks.subList(idx, end), "dec_$idx")
+            if (parsed.isNotEmpty()) {
+                decisions.addAll(parsed)
+                // 若待决策小节紧贴在一条尾部分隔线之后，同时去掉多余分隔线避免误判金字塔折缝
+                if (contentBlocks.lastOrNull() is MdBlock.Divider) {
+                    contentBlocks.removeAt(contentBlocks.lastIndex)
+                }
+                idx = end
+                continue
             }
         }
+        contentBlocks.add(b)
+        idx++
     }
 
-    // 路径 1.5：无 # 标题但有独立加粗小标题（如 **一、xxx** / **1. xxx**）
-    if (rawSections.isEmpty()) {
-        val boldStarts = workBlocks.mapIndexedNotNull { idx, b ->
-            if (b is MdBlock.Paragraph && !b.text.contains('\n')) {
-                BOLD_HEADING_LINE_RE.find(b.text.trim())?.let { idx to stripMd(it.groupValues[1]) }
-            } else null
-        }
-        if (boldStarts.size >= 2) {
-            leadBlocks.addAll(workBlocks.subList(0, boldStarts.first().first))
-            boldStarts.forEachIndexed { sIdx, (start, title) ->
-                val end = if (sIdx + 1 < boldStarts.size) boldStarts[sIdx + 1].first else workBlocks.size
-                val secBlocks = workBlocks.subList(start + 1, end)
-                if (secBlocks.isNotEmpty()) rawSections.add(title to secBlocks)
+    val totalContentChars = contentBlocks.sumOf { blockTextLen(it) }
+    val contentHasHeavy = contentBlocks.any { it is MdBlock.Code || it is MdBlock.Table }
+
+    // 2. 路径 A：命中工作区「结论前置 + `---` 分隔线 + 详述」规范
+    val firstDivIdx = contentBlocks.indexOfFirst { it is MdBlock.Divider }
+    if (firstDivIdx > 0 && firstDivIdx < contentBlocks.lastIndex) {
+        val beforeDiv = contentBlocks.subList(0, firstDivIdx)
+            .filterNot { it is MdBlock.Paragraph && PROGRESS_LINE_RE.containsMatchIn(stripMd(it.text)) }
+        val afterDiv = contentBlocks.subList(firstDivIdx + 1, contentBlocks.size)
+        val beforeChars = beforeDiv.sumOf { blockTextLen(it) }
+        val afterChars = afterDiv.sumOf { blockTextLen(it) }
+        val beforeHasHeavy = beforeDiv.any { it is MdBlock.Code || it is MdBlock.Table }
+        val afterHasHeavy = afterDiv.any { it is MdBlock.Code || it is MdBlock.Table }
+
+        if (beforeDiv.isNotEmpty() && !beforeHasHeavy && beforeChars in 20..620 && (afterChars >= 220 || afterHasHeavy)) {
+            val detailSections = extractSheetSections(afterDiv)
+            if (decisions.isEmpty()) {
+                extractConservativeTailConfirm(afterDiv, "tail")?.let { decisions.add(it) }
             }
-        }
-    }
-
-    // 路径 2：无标题但有多条顶层要点（如 1. **xxx**：... + 缩进子项）
-    if (rawSections.isEmpty()) {
-        val topListStarts = workBlocks.mapIndexedNotNull { idx, b ->
-            if (b is MdBlock.ListItem && b.indent == 0 && (b.bullet[0].isDigit() || b.text.trimStart().startsWith("**"))) idx else null
-        }
-        if (topListStarts.size >= 3) {
-            leadBlocks.addAll(workBlocks.subList(0, topListStarts.first()))
-            topListStarts.forEachIndexed { sIdx, start ->
-                val end = if (sIdx + 1 < topListStarts.size) topListStarts[sIdx + 1] else workBlocks.size
-                val secBlocks = workBlocks.subList(start, end)
-                val title = shortTitleFromBlocks(secBlocks, sIdx + 1)
-                rawSections.add(title to secBlocks)
-            }
-        }
-    }
-
-    // 路径 3：无标题野生长文 → 退化为 B3（原文渐隐预览 + 同款纸张折缝，绝不硬造假标题）
-    var isFreeformB3 = false
-    if (rawSections.isEmpty() && (proseChars >= 680 || (hasHeavyBlock && proseChars >= 520))) {
-        isFreeformB3 = true
-        // 抽屉里仍可按代码块/表格提供直达切页，正文则默认在「完整原文」查看
-        workBlocks.forEachIndexed { bIdx, b ->
-            when (b) {
-                is MdBlock.Code -> rawSections.add(shortTitleFromBlocks(listOf(b), bIdx + 1) to listOf(b))
-                is MdBlock.Table -> rawSections.add(shortTitleFromBlocks(listOf(b), bIdx + 1) to listOf(b))
-                else -> Unit
-            }
-        }
-    }
-
-    // 开篇若有简明列表（例如「先给结论：」+ 几条结论要点），整块直出不丢列表，绝不留光秃秃的「先给结论：」
-    val leadInlineBlocks = mutableListOf<MdBlock>()
-    val leadHasList = leadBlocks.any { it is MdBlock.ListItem }
-    val leadCleanBlocks = leadBlocks.filterNot { it is MdBlock.Divider || (it is MdBlock.Paragraph && PROGRESS_LINE_RE.containsMatchIn(stripMd(it.text))) }
-    val leadCleanChars = leadCleanBlocks.sumOf { blockTextLen(it) }
-    val leadNoHeavy = leadCleanBlocks.none { it is MdBlock.Code || it is MdBlock.Table }
-    val useLeadBlocksInline = leadHasList && leadCleanBlocks.isNotEmpty() && leadNoHeavy
-    if (useLeadBlocksInline) {
-        if (leadCleanChars <= 460) {
-            leadInlineBlocks.addAll(leadCleanBlocks.take(7))
-        } else {
-            // 结论列表偏长时保留开篇句 + 顶层结论要点（跳过二级展开子项），避免留空标题
-            leadInlineBlocks.addAll(
-                leadCleanBlocks.filter { it !is MdBlock.ListItem || it.indent == 0 }.take(5)
+            val creasePrimary = if (detailSections.size >= 2) "展开 ${detailSections.size} 节详情" else "展开详情"
+            return@getOrPut ReplyDigest(
+                layout = DigestLayout.PYRAMID,
+                leadInlineBlocks = beforeDiv,
+                previewBlocks = emptyList(),
+                hasDetail = true,
+                creasePrimaryLabel = creasePrimary,
+                creaseMetaLabel = approxCharsLabel(afterChars),
+                sections = detailSections,
+                decisions = decisions,
+                inlinePassThrough = inlinePass,
+                totalChars = totalContentChars,
             )
         }
     }
 
-    // 首节若本身是简明「结论 / 总结 / 概览」且不含大代码/表格，直接完整展现在主界面，不把它截成半截预览
-    val effectiveRawSections = if (!isFreeformB3 && rawSections.size >= 2) {
-        val (firstTitle, firstBlocks) = rawSections.first()
-        val firstBody = firstBlocks.filterNot { it is MdBlock.Heading || it is MdBlock.Divider }
+    // 3. 路径 B：首节为「核心结论 / 总结 / TL;DR」+ 其余详述节（无 `---` 亦无损承接）
+    val topSections = extractSheetSections(contentBlocks)
+    if (topSections.size >= 2) {
+        val firstSec = topSections.first()
+        val firstHeadIdx = contentBlocks.indexOf(firstSec.blocks.firstOrNull())
+        val firstBody = firstSec.blocks.filterNot { it is MdBlock.Heading || it is MdBlock.Divider }
         val firstChars = firstBody.sumOf { blockTextLen(it) }
         val firstHasHeavy = firstBody.any { it is MdBlock.Code || it is MdBlock.Table }
-        val cleanFirst = firstTitle.replace(NUMBERED_PREFIX_RE, "").trim()
-        if (CONCLUSION_HEADING_RE.containsMatchIn(cleanFirst) && firstChars in 1..280 && !firstHasHeavy) {
-            leadInlineBlocks.addAll(firstBlocks)
-            rawSections.drop(1)
-        } else rawSections
-    } else rawSections
+        val restSections = topSections.drop(1)
+        val restChars = restSections.sumOf { s -> s.blocks.sumOf { blockTextLen(it) } }
+        val restHasHeavy = restSections.any { s -> s.blocks.any { it is MdBlock.Code || it is MdBlock.Table } }
 
-    // 决策抽取：显式 decision 块优先，其次匹配末尾决策小节，再次保守匹配文末问句
-    val decisions = mutableListOf<DigestDecision>()
-    decisions.addAll(explicitDecisions)
-    val finalSections = mutableListOf<DigestSection>()
-
-    effectiveRawSections.forEachIndexed { idx, (rawTitle, secBlocks) ->
-        val cleanTitle = cleanSectionTitle(rawTitle)
-        val isDecisionSec = !isFreeformB3 && decisions.isEmpty() && idx >= effectiveRawSections.lastIndex - 1 && DECISION_HEADING_RE.containsMatchIn(rawTitle)
-        if (isDecisionSec) {
-            val extracted = extractDecisionsFromSection(secBlocks, "sec_$idx")
-            if (extracted.isNotEmpty()) {
-                decisions.addAll(extracted)
-                return@forEachIndexed // 已提升为底部待决策区，不重复占行（仍在「完整原文」中可看）
+        if (firstHeadIdx in 0..1 && CONCLUSION_HEADING_RE.matches(cleanHeadingKey(firstSec.title)) &&
+            firstChars in 20..520 && !firstHasHeavy && (restChars >= 260 || restHasHeavy)
+        ) {
+            val leadBlocks = if (firstHeadIdx == 1) listOf(contentBlocks.first()) + firstSec.blocks else firstSec.blocks
+            if (decisions.isEmpty()) {
+                extractConservativeTailConfirm(contentBlocks, "tail")?.let { decisions.add(it) }
             }
-        }
-        finalSections.add(
-            DigestSection(
-                id = "sec_$idx",
-                title = cleanTitle,
-                tag = sectionTag(secBlocks),
-                summary = sectionSummary(secBlocks, cleanTitle),
-                blocks = secBlocks,
+            val creasePrimary = if (restSections.size >= 2) "展开 ${restSections.size} 节详情" else "展开详情"
+            return@getOrPut ReplyDigest(
+                layout = DigestLayout.PYRAMID,
+                leadInlineBlocks = leadBlocks,
+                previewBlocks = emptyList(),
+                hasDetail = true,
+                creasePrimaryLabel = creasePrimary,
+                creaseMetaLabel = approxCharsLabel(restChars),
+                sections = restSections,
+                decisions = decisions,
+                inlinePassThrough = inlinePass,
+                totalChars = totalContentChars,
             )
+        }
+    }
+
+    // 4. 路径 C：非规范长文（历史消息 / 野生长文）→ 原文 240dp 自然渐隐预览 + 折缝展开（绝不机械切碎假摘要）
+    if (totalContentChars >= 680 || (contentHasHeavy && totalContentChars >= 520)) {
+        if (decisions.isEmpty()) {
+            extractConservativeTailConfirm(contentBlocks, "tail")?.let { decisions.add(it) }
+        }
+        val structuredCount = contentBlocks.count { it is MdBlock.Heading }
+        val hasRealSections = topSections.size >= 2 && structuredCount >= 2
+        val creasePrimary = if (hasRealSections) "展开 ${topSections.size} 节详情" else "阅读全文"
+        val creaseMeta = if (hasRealSections) approxCharsLabel(totalContentChars) else buildXrayMeta(contentBlocks, totalContentChars)
+        return@getOrPut ReplyDigest(
+            layout = DigestLayout.FREEFORM_FADE,
+            leadInlineBlocks = emptyList(),
+            previewBlocks = contentBlocks.take(6),
+            hasDetail = true,
+            creasePrimaryLabel = creasePrimary,
+            creaseMetaLabel = creaseMeta,
+            sections = topSections,
+            decisions = decisions,
+            inlinePassThrough = inlinePass,
+            totalChars = totalContentChars,
         )
     }
 
-    if (decisions.isEmpty()) {
-        extractTailDecision(workBlocks, "tail")?.let { decisions.add(it) }
+    // 5. 路径 D：短/中篇回复但包含显式「待决策」规范块 → 正文完整直出（不折叠）+ 底部原生待决策容器
+    if (decisions.isNotEmpty()) {
+        return@getOrPut ReplyDigest(
+            layout = DigestLayout.PYRAMID,
+            leadInlineBlocks = contentBlocks,
+            previewBlocks = emptyList(),
+            hasDetail = false,
+            creasePrimaryLabel = "",
+            creaseMetaLabel = "",
+            sections = emptyList(),
+            decisions = decisions,
+            inlinePassThrough = inlinePass,
+            totalChars = totalContentChars,
+        )
     }
 
-    // 最终门槛校验：只折真正超一屏的长篇大论，中等篇幅直接完整展示
-    val qualified = if (isFreeformB3) {
-        proseChars >= 680 || (hasHeavyBlock && proseChars >= 520)
-    } else {
-        (finalSections.size >= 2 && (proseChars >= 620 || (finalSections.size >= 4 && proseChars >= 500) || (hasHeavyBlock && proseChars >= 480))) ||
-            (finalSections.isNotEmpty() && leadInlineBlocks.isNotEmpty() && proseChars >= 620) ||
-            (finalSections.isNotEmpty() && decisions.isNotEmpty() && proseChars >= 520) ||
-            explicitDecisions.isNotEmpty()
-    }
-    if (!qualified) return@getOrPut null
-
-    val leadMarkdown = if (useLeadBlocksInline) "" else pickLeadMarkdown(leadBlocks)
-
-    val xrayMeta = buildString {
-        val parts = mutableListOf<String>()
-        val paraCount = workBlocks.count { it is MdBlock.Paragraph || it is MdBlock.Quote }
-        val listCount = workBlocks.count { it is MdBlock.ListItem }
-        val codeCount = workBlocks.count { it is MdBlock.Code }
-        val tableCount = workBlocks.count { it is MdBlock.Table }
-        if (paraCount > 0) parts.add("$paraCount 段")
-        if (listCount >= 2) parts.add("$listCount 要点")
-        if (codeCount > 0) parts.add("$codeCount 代码")
-        if (tableCount > 0) parts.add("$tableCount 表格")
-        parts.add("约 ${((proseChars + 49) / 50) * 50} 字")
-        append(parts.joinToString(" · "))
-    }
-
-    ReplyDigest(
-        layout = if (isFreeformB3) DigestLayout.FREEFORM_B3 else DigestLayout.STRUCTURED_B1,
-        leadMarkdown = leadMarkdown,
-        leadInlineBlocks = leadInlineBlocks,
-        previewBlocks = if (isFreeformB3) workBlocks.take(5) else emptyList(),
-        xrayMeta = xrayMeta,
-        sections = finalSections,
-        decisions = decisions,
-        inlinePassThrough = inlinePass,
-        totalChars = proseChars,
-    )
+    null
 }
 
 // ───────────────────────── 极简纸张折缝主视图 ─────────────────────────
@@ -772,7 +698,6 @@ private fun PaperCreaseRow(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ReplyDigestView(
     digest: ReplyDigest,
@@ -786,13 +711,13 @@ internal fun ReplyDigestView(
     val picked = remember(raw) { mutableStateMapOf<String, DigestOption>() }
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-        if (digest.layout == DigestLayout.FREEFORM_B3) {
-            // 无标题野生长文：前约 220dp 原文自然渐隐 + 同款极简纸张折缝收口
+        if (digest.layout == DigestLayout.FREEFORM_FADE) {
+            // 非规范长文：前约 240dp 原文自然渐隐 + 极简纸张折缝收口（绝不机械切碎假摘要）
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Box(
                     Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 220.dp)
+                        .heightIn(max = 240.dp)
                         .clipToBounds()
                 ) {
                     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -802,7 +727,7 @@ internal fun ReplyDigestView(
                         Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .height(62.dp)
+                            .height(66.dp)
                             .background(
                                 Brush.verticalGradient(
                                     0f to Color.White.copy(alpha = 0f),
@@ -812,81 +737,27 @@ internal fun ReplyDigestView(
                             )
                     )
                 }
-                PaperCreaseRow(
-                    primaryLabel = "阅读全文",
-                    metaLabel = digest.xrayMeta,
-                    onClick = { sheetTabId = DIGEST_FULL_TAB }
-                )
-            }
-        } else {
-            // 1. 首段导语 + 直出「结论」节（不截断关键结论）
-            if (digest.leadMarkdown.isNotEmpty()) {
-                SelectionContainer {
-                    Text(
-                        inline(digest.leadMarkdown),
-                        fontSize = 15.sp,
-                        lineHeight = 23.sp,
-                        color = Brand.Ink,
-                        maxLines = 6,
-                        overflow = TextOverflow.Ellipsis,
+                if (digest.hasDetail) {
+                    PaperCreaseRow(
+                        primaryLabel = digest.creasePrimaryLabel,
+                        metaLabel = digest.creaseMetaLabel,
+                        onClick = { sheetTabId = DIGEST_FULL_TAB }
                     )
                 }
             }
+        } else {
+            // 结论前置金字塔（或含待决策的短中回复）：开篇结论原样完整展示，绝不截断关键数字与对象名
             if (digest.leadInlineBlocks.isNotEmpty()) {
                 SelectionContainer {
-                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                         digest.leadInlineBlocks.forEach { b -> MdBlockView(b, api, atts) }
                     }
                 }
             }
-
-            // 2. 极简扫读要点（无外框，融入纯白正文流，最多 3 条）
-            val scanItems = digest.sections.filter { it.summary.isNotEmpty() && it.summary != "点击查看详情" }.take(3)
-            if (scanItems.isNotEmpty()) {
-                Column(
-                    Modifier.fillMaxWidth().padding(start = 1.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    scanItems.forEach { sec ->
-                        val bulletText = remember(sec.title, sec.summary) {
-                            buildAnnotatedString {
-                                withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = Brand.Ink)) {
-                                    append(sec.title)
-                                }
-                                withStyle(SpanStyle(color = Brand.Subtle)) {
-                                    append("  ·  ")
-                                }
-                                withStyle(SpanStyle(color = Brand.Muted)) {
-                                    append(sec.summary)
-                                }
-                            }
-                        }
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-                            Box(
-                                Modifier
-                                    .padding(top = 8.dp, end = 8.dp)
-                                    .size(3.5.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0xFFA6AEBD))
-                            )
-                            Text(
-                                bulletText,
-                                fontSize = 13.5.sp,
-                                lineHeight = 20.5.sp,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 3. 极简纸张折缝：无胶囊、无灰框，点击直接弹出原生抽屉切节或读全文
-            if (digest.sections.isNotEmpty()) {
+            if (digest.hasDetail) {
                 PaperCreaseRow(
-                    primaryLabel = "展开 ${digest.sections.size} 节详情",
-                    metaLabel = approxCharsLabel(digest.totalChars),
+                    primaryLabel = digest.creasePrimaryLabel,
+                    metaLabel = digest.creaseMetaLabel,
                     onClick = { sheetTabId = DIGEST_FULL_TAB }
                 )
             }
@@ -946,14 +817,16 @@ internal fun ReplyDigestView(
                     } else {
                         Spacer(Modifier.height(8.dp))
                     }
-                    Text(
-                        d.question,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Brand.Ink,
-                        lineHeight = 19.5.sp
-                    )
-                    Spacer(Modifier.height(9.dp))
+                    if (d.question.isNotBlank()) {
+                        Text(
+                            d.question,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Brand.Ink,
+                            lineHeight = 19.5.sp
+                        )
+                        Spacer(Modifier.height(9.dp))
+                    }
                     val sideBySide = d.options.size == 2 && d.options.all { it.label.length <= 6 && !it.recommended }
                     val onPick: (DigestOption) -> Unit = { opt ->
                         val sel = picked[d.id]?.key == opt.key
