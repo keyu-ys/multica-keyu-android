@@ -91,6 +91,7 @@ internal enum class DigestLayout { STRUCTURED_B1, FREEFORM_B3 }
 internal data class ReplyDigest(
     val layout: DigestLayout,
     val leadMarkdown: String,
+    val leadInlineBlocks: List<MdBlock>,
     val previewBlocks: List<MdBlock>,
     val xrayMeta: String,
     val sections: List<DigestSection>,
@@ -109,6 +110,7 @@ private object DigestCache {
     }
 }
 
+private val CONCLUSION_HEADING_RE = Regex("^(?:核心)?(?:结论|总结|概览|结果|要点|摘要|TL;?DR)", RegexOption.IGNORE_CASE)
 private val DECISION_HEADING_RE = Regex(
     "待决策|待确认|需确认|需要你确认|请你确认|取舍|拍板|二选一|先对齐|确认.*(?:点|项|偏好|取舍|细节|方向|方案)|请.*选择|你选"
 )
@@ -266,7 +268,7 @@ private fun shortTitleFromBlocks(blocks: List<MdBlock>, fallbackIdx: Int): Strin
         is MdBlock.Quote -> first.lines.firstOrNull().orEmpty()
         else -> ""
     }
-    val boldLead = Regex("^\\*\\*([^*\\n]{2,20})\\*\\*").find(rawText.trim())?.groupValues?.get(1)?.trim()
+    val boldLead = Regex("^\\*\\*([^*\\n]{2,28})\\*\\*").find(rawText.trim())?.groupValues?.get(1)?.trim()
     if (!boldLead.isNullOrEmpty()) return boldLead.trimEnd('：', ':')
     val plain = stripMd(rawText)
     if (plain.isNotEmpty()) {
@@ -507,8 +509,9 @@ internal fun buildReplyDigest(raw: String): ReplyDigest? = DigestCache.getOrPut(
     }
 
     val proseChars = workBlocks.sumOf { blockTextLen(it) }
-    // 短回复（或者仅由短导语 + HTML/Mermaid 原型组成）直接原样直出
-    if (explicitDecisions.isEmpty() && proseChars < 340 && workBlocks.size < 7) return@getOrPut null
+    val hasHeavyBlock = workBlocks.any { it is MdBlock.Code || it is MdBlock.Table }
+    // 短/中等回复（不到一屏）直接原样直出，不强行精简
+    if (explicitDecisions.isEmpty() && !hasHeavyBlock && proseChars < 500) return@getOrPut null
 
     val leadBlocks = mutableListOf<MdBlock>()
     val rawSections = mutableListOf<Pair<String, List<MdBlock>>>()
@@ -564,9 +567,9 @@ internal fun buildReplyDigest(raw: String): ReplyDigest? = DigestCache.getOrPut(
         }
     }
 
-    // 路径 3：无标题野生长文 → 退化为 B3（原文渐隐预览 + 内容透视条 + 抽屉精读，绝不硬造假标题）
+    // 路径 3：无标题野生长文 → 退化为 B3（原文渐隐预览 + 同款纸张折缝，绝不硬造假标题）
     var isFreeformB3 = false
-    if (rawSections.isEmpty() && proseChars >= 380) {
+    if (rawSections.isEmpty() && (proseChars >= 680 || (hasHeavyBlock && proseChars >= 520))) {
         isFreeformB3 = true
         // 抽屉里仍可按代码块/表格提供直达切页，正文则默认在「完整原文」查看
         workBlocks.forEachIndexed { bIdx, b ->
@@ -578,19 +581,50 @@ internal fun buildReplyDigest(raw: String): ReplyDigest? = DigestCache.getOrPut(
         }
     }
 
+    // 开篇若有简明列表（例如「先给结论：」+ 几条结论要点），整块直出不丢列表，绝不留光秃秃的「先给结论：」
+    val leadInlineBlocks = mutableListOf<MdBlock>()
+    val leadHasList = leadBlocks.any { it is MdBlock.ListItem }
+    val leadCleanBlocks = leadBlocks.filterNot { it is MdBlock.Divider || (it is MdBlock.Paragraph && PROGRESS_LINE_RE.containsMatchIn(stripMd(it.text))) }
+    val leadCleanChars = leadCleanBlocks.sumOf { blockTextLen(it) }
+    val leadNoHeavy = leadCleanBlocks.none { it is MdBlock.Code || it is MdBlock.Table }
+    val useLeadBlocksInline = leadHasList && leadCleanBlocks.isNotEmpty() && leadNoHeavy
+    if (useLeadBlocksInline) {
+        if (leadCleanChars <= 460) {
+            leadInlineBlocks.addAll(leadCleanBlocks.take(7))
+        } else {
+            // 结论列表偏长时保留开篇句 + 顶层结论要点（跳过二级展开子项），避免留空标题
+            leadInlineBlocks.addAll(
+                leadCleanBlocks.filter { it !is MdBlock.ListItem || it.indent == 0 }.take(5)
+            )
+        }
+    }
+
+    // 首节若本身是简明「结论 / 总结 / 概览」且不含大代码/表格，直接完整展现在主界面，不把它截成半截预览
+    val effectiveRawSections = if (!isFreeformB3 && rawSections.size >= 2) {
+        val (firstTitle, firstBlocks) = rawSections.first()
+        val firstBody = firstBlocks.filterNot { it is MdBlock.Heading || it is MdBlock.Divider }
+        val firstChars = firstBody.sumOf { blockTextLen(it) }
+        val firstHasHeavy = firstBody.any { it is MdBlock.Code || it is MdBlock.Table }
+        val cleanFirst = firstTitle.replace(NUMBERED_PREFIX_RE, "").trim()
+        if (CONCLUSION_HEADING_RE.containsMatchIn(cleanFirst) && firstChars in 1..280 && !firstHasHeavy) {
+            leadInlineBlocks.addAll(firstBlocks)
+            rawSections.drop(1)
+        } else rawSections
+    } else rawSections
+
     // 决策抽取：显式 decision 块优先，其次匹配末尾决策小节，再次保守匹配文末问句
     val decisions = mutableListOf<DigestDecision>()
     decisions.addAll(explicitDecisions)
     val finalSections = mutableListOf<DigestSection>()
 
-    rawSections.forEachIndexed { idx, (rawTitle, secBlocks) ->
+    effectiveRawSections.forEachIndexed { idx, (rawTitle, secBlocks) ->
         val cleanTitle = cleanSectionTitle(rawTitle)
-        val isDecisionSec = !isFreeformB3 && decisions.isEmpty() && idx >= rawSections.lastIndex - 1 && DECISION_HEADING_RE.containsMatchIn(rawTitle)
+        val isDecisionSec = !isFreeformB3 && decisions.isEmpty() && idx >= effectiveRawSections.lastIndex - 1 && DECISION_HEADING_RE.containsMatchIn(rawTitle)
         if (isDecisionSec) {
             val extracted = extractDecisionsFromSection(secBlocks, "sec_$idx")
             if (extracted.isNotEmpty()) {
                 decisions.addAll(extracted)
-                return@forEachIndexed // 已提升为底部决策卡，不在导读列表里重复占行（仍在「完整原文」中可看）
+                return@forEachIndexed // 已提升为底部待决策区，不重复占行（仍在「完整原文」中可看）
             }
         }
         finalSections.add(
@@ -608,17 +642,18 @@ internal fun buildReplyDigest(raw: String): ReplyDigest? = DigestCache.getOrPut(
         extractTailDecision(workBlocks, "tail")?.let { decisions.add(it) }
     }
 
-    // 最终门槛校验：结构化需至少 2 节（或 1 节 + 决策）；无标题长文需达到 B3 字数门槛
+    // 最终门槛校验：只折真正超一屏的长篇大论，中等篇幅直接完整展示
     val qualified = if (isFreeformB3) {
-        proseChars >= 380
+        proseChars >= 680 || (hasHeavyBlock && proseChars >= 520)
     } else {
-        (finalSections.size >= 2 && proseChars >= 340) ||
-            (finalSections.isNotEmpty() && decisions.isNotEmpty() && proseChars >= 240) ||
+        (finalSections.size >= 2 && (proseChars >= 620 || (finalSections.size >= 4 && proseChars >= 500) || (hasHeavyBlock && proseChars >= 480))) ||
+            (finalSections.isNotEmpty() && leadInlineBlocks.isNotEmpty() && proseChars >= 620) ||
+            (finalSections.isNotEmpty() && decisions.isNotEmpty() && proseChars >= 520) ||
             explicitDecisions.isNotEmpty()
     }
     if (!qualified) return@getOrPut null
 
-    val leadMarkdown = pickLeadMarkdown(leadBlocks)
+    val leadMarkdown = if (useLeadBlocksInline) "" else pickLeadMarkdown(leadBlocks)
 
     val xrayMeta = buildString {
         val parts = mutableListOf<String>()
@@ -637,7 +672,8 @@ internal fun buildReplyDigest(raw: String): ReplyDigest? = DigestCache.getOrPut(
     ReplyDigest(
         layout = if (isFreeformB3) DigestLayout.FREEFORM_B3 else DigestLayout.STRUCTURED_B1,
         leadMarkdown = leadMarkdown,
-        previewBlocks = if (isFreeformB3) workBlocks.take(3) else emptyList(),
+        leadInlineBlocks = leadInlineBlocks,
+        previewBlocks = if (isFreeformB3) workBlocks.take(5) else emptyList(),
         xrayMeta = xrayMeta,
         sections = finalSections,
         decisions = decisions,
@@ -749,12 +785,12 @@ internal fun ReplyDigestView(
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(9.dp)) {
         if (digest.layout == DigestLayout.FREEFORM_B3) {
-            // 无标题野生长文：原文自然渐隐 + 同款极简纸张折缝收口
+            // 无标题野生长文：前约 220dp 原文自然渐隐 + 同款极简纸张折缝收口
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Box(
                     Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 148.dp)
+                        .heightIn(max = 220.dp)
                         .clipToBounds()
                 ) {
                     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -764,7 +800,7 @@ internal fun ReplyDigestView(
                         Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .height(56.dp)
+                            .height(62.dp)
                             .background(
                                 Brush.verticalGradient(
                                     0f to Color.White.copy(alpha = 0f),
@@ -781,7 +817,7 @@ internal fun ReplyDigestView(
                 )
             }
         } else {
-            // 1. 首段结论（保留行内加粗、代码、可点链接）
+            // 1. 首段导语 + 直出「结论」节（不截断关键结论）
             if (digest.leadMarkdown.isNotEmpty()) {
                 SelectionContainer {
                     Text(
@@ -789,9 +825,16 @@ internal fun ReplyDigestView(
                         fontSize = 15.sp,
                         lineHeight = 23.sp,
                         color = Brand.Ink,
-                        maxLines = 4,
+                        maxLines = 6,
                         overflow = TextOverflow.Ellipsis,
                     )
+                }
+            }
+            if (digest.leadInlineBlocks.isNotEmpty()) {
+                SelectionContainer {
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        digest.leadInlineBlocks.forEach { b -> MdBlockView(b, api, atts) }
+                    }
                 }
             }
 
@@ -854,110 +897,96 @@ internal fun ReplyDigestView(
             }
         }
 
-        // 待决策区（去重边框卡片感：左侧轻竖线托住 + 原生触感选项）
+        // 待决策区（无左侧竖线装饰、无冗余卡片外框，齐左纯排版 + 原生触感选项）
         if (digest.decisions.isNotEmpty()) {
-            Row(
+            Column(
                 Modifier
                     .fillMaxWidth()
-                    .height(IntrinsicSize.Min)
-                    .padding(top = 2.dp)
+                    .padding(top = 4.dp, bottom = 2.dp)
             ) {
-                Box(
-                    Modifier
-                        .width(2.dp)
-                        .fillMaxHeight()
-                        .clip(CircleShape)
-                        .background(Color(0xFFD2D8E8))
-                )
-                Column(
-                    Modifier
-                        .weight(1f)
-                        .padding(start = 11.dp, top = 1.dp, bottom = 2.dp)
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            "待决策 · ${digest.decisions.size}",
-                            style = TextStyle(
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = Brand.Muted,
-                                fontFeatureSettings = "tnum",
-                            )
+                    Text(
+                        "待决策 · ${digest.decisions.size}",
+                        style = TextStyle(
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Brand.Muted,
+                            fontFeatureSettings = "tnum",
                         )
-                        if (onFillInput != null) {
-                            Text("点选回填", fontSize = 11.sp, color = Brand.Subtle)
-                        }
+                    )
+                    if (onFillInput != null) {
+                        Text("点选回填", fontSize = 11.sp, color = Brand.Subtle)
                     }
+                }
 
-                    digest.decisions.forEachIndexed { idx, d ->
-                        Spacer(Modifier.height(if (idx == 0) 7.dp else 10.dp))
-                        Text(
-                            d.question,
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Brand.Ink,
-                            lineHeight = 19.5.sp
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            d.options.forEach { opt ->
-                                val sel = picked[d.id]?.key == opt.key
-                                val bg by animateColorAsState(
-                                    if (sel) Brand.Ink else Color.White,
-                                    animationSpec = tween(140),
-                                    label = "optBg"
-                                )
-                                val borderColor by animateColorAsState(
-                                    if (sel) Brand.Ink else Color(0xFFDFE3EC),
-                                    animationSpec = tween(140),
-                                    label = "optBorder"
-                                )
-                                val optShape = RoundedCornerShape(8.dp)
-                                Row(
-                                    Modifier
-                                        .clip(optShape)
-                                        .background(bg)
-                                        .border(0.6.dp, borderColor, optShape)
-                                        .clickable {
-                                            view.tickHaptic()
-                                            if (sel) picked.remove(d.id) else picked[d.id] = opt
-                                            if (onFillInput != null) {
-                                                val chosen = digest.decisions.mapNotNull { dec -> picked[dec.id] }
-                                                val text = if (chosen.size <= 1) {
-                                                    chosen.firstOrNull()?.replyText.orEmpty()
-                                                } else {
-                                                    chosen.mapIndexed { i, o -> "${i + 1}. ${o.replyText}" }.joinToString("\n")
-                                                }
-                                                onFillInput(text)
+                digest.decisions.forEachIndexed { idx, d ->
+                    Spacer(Modifier.height(if (idx == 0) 7.dp else 10.dp))
+                    Text(
+                        d.question,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Brand.Ink,
+                        lineHeight = 19.5.sp
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        d.options.forEach { opt ->
+                            val sel = picked[d.id]?.key == opt.key
+                            val bg by animateColorAsState(
+                                if (sel) Brand.Ink else Color.White,
+                                animationSpec = tween(140),
+                                label = "optBg"
+                            )
+                            val borderColor by animateColorAsState(
+                                if (sel) Brand.Ink else Color(0xFFDFE3EC),
+                                animationSpec = tween(140),
+                                label = "optBorder"
+                            )
+                            val optShape = RoundedCornerShape(8.dp)
+                            Row(
+                                Modifier
+                                    .clip(optShape)
+                                    .background(bg)
+                                    .border(0.6.dp, borderColor, optShape)
+                                    .clickable {
+                                        view.tickHaptic()
+                                        if (sel) picked.remove(d.id) else picked[d.id] = opt
+                                        if (onFillInput != null) {
+                                            val chosen = digest.decisions.mapNotNull { dec -> picked[dec.id] }
+                                            val text = if (chosen.size <= 1) {
+                                                chosen.firstOrNull()?.replyText.orEmpty()
+                                            } else {
+                                                chosen.mapIndexed { i, o -> "${i + 1}. ${o.replyText}" }.joinToString("\n")
                                             }
+                                            onFillInput(text)
                                         }
-                                        .padding(horizontal = 9.dp, vertical = 5.5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Text(
-                                        opt.label,
-                                        fontSize = 12.sp,
-                                        fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
-                                        color = if (sel) Color.White else Brand.InkSoft,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (opt.recommended && !opt.label.contains("推荐")) {
-                                        Text(
-                                            "推荐",
-                                            fontSize = 10.sp,
-                                            color = if (sel) Color(0xCCFFFFFF) else Brand.Subtle,
-                                            fontWeight = FontWeight.Medium,
-                                        )
                                     }
+                                    .padding(horizontal = 9.dp, vertical = 5.5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    opt.label,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (sel) Color.White else Brand.InkSoft,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (opt.recommended && !opt.label.contains("推荐")) {
+                                    Text(
+                                        "推荐",
+                                        fontSize = 10.sp,
+                                        color = if (sel) Color(0xCCFFFFFF) else Brand.Subtle,
+                                        fontWeight = FontWeight.Medium,
+                                    )
                                 }
                             }
                         }
