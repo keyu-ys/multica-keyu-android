@@ -50,6 +50,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
@@ -1179,12 +1180,12 @@ private fun ReplyDigestSheet(
                     onClick = { dismissSmooth() }
                 )
         ) {
-            // 约 64% 屏高：顶部留足单手可点遮罩区，无顶部菜单与章节分类，直接纯粹全文阅读
+            // 约 78% 屏高：顶部留足单手可点遮罩区，无顶部菜单与章节分类，直接杂志留白精排全文阅读
             Column(
                 Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .fillMaxHeight(0.64f)
+                    .fillMaxHeight(0.78f)
                     .offset { IntOffset(0, sheetTranslateY.roundToInt()) }
                     .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
                     .background(Color.White)
@@ -1196,7 +1197,7 @@ private fun ReplyDigestSheet(
                     .nestedScroll(sheetNestedScroll)
                     .navigationBarsPadding()
             ) {
-                // 极简居中拖动指示条（无顶部菜单、无章节标签、无冗余标题栏）
+                // 极简居中拖动指示条（顶部留足呼吸气口，绝不贴脸）
                 Box(
                     Modifier
                         .fillMaxWidth()
@@ -1207,7 +1208,7 @@ private fun ReplyDigestSheet(
                             },
                             onDragStopped = { velocity -> settleDrag(velocity) }
                         )
-                        .padding(top = 11.dp, bottom = 9.dp),
+                        .padding(top = 11.dp, bottom = 12.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Box(
@@ -1219,26 +1220,29 @@ private fun ReplyDigestSheet(
                     )
                 }
 
-                // 纯粹全文阅读区 + 滚动顶边 14dp 柔和淡出遮罩
+                // 方向 A · 杂志留白精排正文阅读区（22dp 宽边距 + 1.7x 黄金行距 + 三阶炭墨 + 结论轻托 + 上下柔化渐隐）
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     Column(
                         Modifier
                             .fillMaxSize()
                             .verticalScroll(bodyScroll)
-                            .padding(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 18.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                            .padding(start = 22.dp, end = 22.dp, top = 2.dp, bottom = 36.dp)
                     ) {
                         SelectionContainer {
-                            Markdown(raw.trim(), api = api, atts = atts, reveal = false)
+                            EditorialMarkdownBody(
+                                digest = digest,
+                                raw = raw.trim(),
+                                api = api,
+                                atts = atts,
+                            )
                         }
-                        Spacer(Modifier.height(12.dp))
                     }
                     if (bodyScroll.value > 0) {
                         Box(
                             Modifier
                                 .align(Alignment.TopCenter)
                                 .fillMaxWidth()
-                                .height(14.dp)
+                                .height(16.dp)
                                 .background(
                                     Brush.verticalGradient(
                                         0f to Color.White,
@@ -1247,9 +1251,205 @@ private fun ReplyDigestSheet(
                                 )
                         )
                     }
+                    if (bodyScroll.canScrollForward) {
+                        Box(
+                            Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .height(28.dp)
+                                .background(
+                                    Brush.verticalGradient(
+                                        0f to Color.White.copy(alpha = 0f),
+                                        0.72f to Color.White.copy(alpha = 0.94f),
+                                        1f to Color.White
+                                    )
+                                )
+                        )
+                    }
                 }
             }
             MicroToastHost()
         }
+    }
+}
+
+private val EDITORIAL_BODY_INK = Color(0xFF2E3440)
+private val EDITORIAL_BULLET_DOT = Color(0xFFA3ACBE)
+
+/**
+ * 杂志留白精排渲染器：
+ * - 若命中「结论前置 + `---` + 详述」，顶部结论用极轻浅灰圆角块（无左竖线）温柔托起，下面拉出清晰呼吸线再展详情；
+ * - 严格按块类型控制节拍：列表紧排、段落舒展、大标题前拉大呼吸空隙，告别挤成一坨。
+ */
+@Composable
+private fun EditorialMarkdownBody(
+    digest: ReplyDigest,
+    raw: String,
+    api: Api,
+    atts: List<Att>,
+) {
+    val allBlocks = remember(raw) {
+        MarkdownCache.get(raw) ?: parseMarkdown(raw).also { MarkdownCache.put(raw, it) }
+    }
+    val (leadBlocks, bodyBlocks) = remember(allBlocks, digest) {
+        if (digest.layout == DigestLayout.PYRAMID && digest.hasDetail && digest.leadInlineBlocks.isNotEmpty()) {
+            val divIdx = allBlocks.indexOfFirst { it is MdBlock.Divider }
+            if (divIdx in 1 until allBlocks.lastIndex) {
+                allBlocks.subList(0, divIdx) to allBlocks.subList(divIdx + 1, allBlocks.size)
+            } else {
+                val leadCount = digest.leadInlineBlocks.size
+                if (leadCount in 1 until allBlocks.size) {
+                    allBlocks.subList(0, leadCount) to allBlocks.subList(leadCount, allBlocks.size)
+                } else emptyList<MdBlock>() to allBlocks
+            }
+        } else {
+            emptyList<MdBlock>() to allBlocks
+        }
+    }
+
+    Column(Modifier.fillMaxWidth()) {
+        if (leadBlocks.isNotEmpty()) {
+            val hasConclusionHead = (leadBlocks.firstOrNull() as? MdBlock.Heading)?.let {
+                CONCLUSION_HEADING_RE.matches(cleanHeadingKey(it.text))
+            } == true
+            val leadShape = RoundedCornerShape(14.dp)
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(leadShape)
+                    .background(Color(0xFFF6F7FA))
+                    .padding(horizontal = 15.dp, vertical = 13.dp)
+            ) {
+                if (!hasConclusionHead) {
+                    Text(
+                        "核心结论",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFF8A92A3),
+                        letterSpacing = 0.4.sp,
+                    )
+                    Spacer(Modifier.height(7.dp))
+                }
+                EditorialBlockSequence(leadBlocks, api, atts, compact = true)
+            }
+            Spacer(Modifier.height(16.dp))
+            HorizontalDivider(color = Color(0xFFEEF0F5), thickness = 0.6.dp)
+            Spacer(Modifier.height(16.dp))
+        }
+        EditorialBlockSequence(bodyBlocks, api, atts, compact = false)
+    }
+}
+
+@Composable
+private fun EditorialBlockSequence(
+    blocks: List<MdBlock>,
+    api: Api,
+    atts: List<Att>,
+    compact: Boolean,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        blocks.forEachIndexed { idx, block ->
+            val prev = if (idx > 0) blocks[idx - 1] else null
+            if (prev != null) {
+                val gap = when {
+                    block is MdBlock.Heading -> if (prev is MdBlock.Divider) 12.dp else 20.dp
+                    block is MdBlock.Divider -> 14.dp
+                    prev is MdBlock.Divider -> 14.dp
+                    prev is MdBlock.Heading -> 8.dp
+                    prev is MdBlock.ListItem && block is MdBlock.ListItem -> if (compact) 6.dp else 7.dp
+                    prev is MdBlock.ListItem || block is MdBlock.ListItem -> if (compact) 9.dp else 12.dp
+                    block is MdBlock.Code || block is MdBlock.Table || prev is MdBlock.Code || prev is MdBlock.Table -> 13.dp
+                    else -> if (compact) 9.dp else 12.dp
+                }
+                Spacer(Modifier.height(gap))
+            }
+            EditorialBlockView(block, api, atts, compact)
+        }
+    }
+}
+
+@Composable
+private fun EditorialBlockView(block: MdBlock, api: Api, atts: List<Att>, compact: Boolean) {
+    val bodySize = if (compact) 13.5.sp else 14.sp
+    val bodyLine = if (compact) 22.5.sp else 24.sp
+    when (block) {
+        is MdBlock.Heading -> Text(
+            inline(block.text),
+            fontWeight = FontWeight.Bold,
+            color = Brand.Ink,
+            fontSize = when (block.level) {
+                1 -> 16.5.sp
+                2 -> 15.5.sp
+                else -> 14.5.sp
+            },
+            lineHeight = 22.5.sp,
+        )
+        is MdBlock.Paragraph -> Text(
+            inline(block.text),
+            fontSize = bodySize,
+            lineHeight = bodyLine,
+            color = EDITORIAL_BODY_INK,
+        )
+        is MdBlock.ListItem -> Row(
+            Modifier.fillMaxWidth().padding(start = (block.indent * 15).dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            when (block.checked) {
+                null -> if (block.bullet == "•") {
+                    Box(
+                        Modifier
+                            .padding(top = if (compact) 9.dp else 10.dp, end = 9.dp, start = 2.dp)
+                            .size(if (block.indent > 0) 3.5.dp else 4.dp)
+                            .clip(CircleShape)
+                            .background(EDITORIAL_BULLET_DOT)
+                    )
+                } else {
+                    Text(
+                        "${block.bullet} ",
+                        style = TextStyle(
+                            fontSize = 13.sp,
+                            lineHeight = bodyLine,
+                            color = Color(0xFF7A8294),
+                            fontWeight = FontWeight.SemiBold,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        modifier = Modifier.padding(end = 3.dp)
+                    )
+                }
+                else -> Box(
+                    Modifier
+                        .padding(top = 4.dp, end = 8.dp)
+                        .size(14.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(if (block.checked) Brand.Navy else Color.White)
+                        .border(1.2.dp, if (block.checked) Brand.Navy else Brand.Subtle, RoundedCornerShape(4.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (block.checked) AppIcons.Check(Color.White, 9.dp)
+                }
+            }
+            Text(
+                inline(block.text),
+                fontSize = bodySize,
+                lineHeight = bodyLine,
+                color = if (block.checked == true) Brand.Muted else EDITORIAL_BODY_INK,
+                textDecoration = if (block.checked == true) TextDecoration.LineThrough else null,
+                modifier = Modifier.weight(1f)
+            )
+        }
+        is MdBlock.Quote -> Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color(0xFFF6F7FA))
+                .padding(horizontal = 13.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            block.lines.forEach { ql ->
+                Text(inline(ql), color = Color(0xFF4C5364), fontSize = 13.5.sp, lineHeight = 22.sp)
+            }
+        }
+        is MdBlock.Divider -> HorizontalDivider(color = Color(0xFFEEF0F5), thickness = 0.6.dp)
+        else -> MdBlockView(block, api, atts)
     }
 }
