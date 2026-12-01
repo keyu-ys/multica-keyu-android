@@ -26,6 +26,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.*
 import androidx.compose.animation.fadeIn
@@ -421,6 +422,9 @@ fun ChatHome(
     var pendingLocalMsg by remember(sessionId) { mutableStateOf<Msg?>(null) }
     var pendingLocalQueued by remember(sessionId) { mutableStateOf<String?>(null) }
     var loadingSession by remember { mutableStateOf(sessionId.isNotEmpty() && msgs.isEmpty()) }
+    // 方案 2 过渡幕布：切进带未读蓝点且尚未预热的会话时，不先展示过期旧缓存，而是用极简骨架过渡，待最新消息贴底定位完成后一次性淡出
+    var sessionCurtain by remember { mutableStateOf(false) }
+    val prefetchedUpdatedAt = remember(scopeKey) { mutableMapOf<String, String>() }
     var reloadTrigger by remember { mutableIntStateOf(0) }
     var lastLocalSendAtMs by remember(sessionId) { mutableLongStateOf(0L) }
     var hasNewBelow by remember(sessionId) { mutableStateOf(false) }
@@ -680,7 +684,17 @@ fun ChatHome(
         sessionId = sid
         agentId = aid
         if (!sameSession) {
+            val targetSession = sessions.firstOrNull { it.id == sid }
             val cached = if (sid.isNotEmpty()) LocalStore.loadChatMessages(scopeKey, sid, 80) else emptyList()
+            val targetIsUnread = targetSession?.unread == true
+            val alreadyPrefetched = targetSession != null && targetSession.updatedAt.isNotEmpty() &&
+                prefetchedUpdatedAt[sid] == targetSession.updatedAt
+            val cachedTailMs = parseIsoMs(cached.lastOrNull()?.createdAt)
+            val sessionUpdMs = parseIsoMs(targetSession?.updatedAt)
+            // 除未读会话外，在电脑端/其他手机刚产生新消息导致本地缓存落后的会话同样启用骨架幕布，彻底消灭先闪旧画面再跳走
+            val cacheLooksStale = cached.isEmpty() ||
+                (sessionUpdMs > 0L && (cachedTailMs == 0L || sessionUpdMs > cachedTailMs + 3_000L))
+            val needCurtain = sid.isNotEmpty() && !alreadyPrefetched && (targetIsUnread || cacheLooksStale)
             msgs = cached
             input = LocalStore.loadDraft(scopeKey, "chat:$sid")
             hasMoreOlder = false
@@ -690,6 +704,7 @@ fun ChatHome(
             pendingLocalMsg = null
             pendingLocalQueued = null
             loadingSession = sid.isNotEmpty() && cached.isEmpty()
+            sessionCurtain = needCurtain
             sending = false
             stopping = false
             pendingTaskId = AppState.runningTasks[sid]
@@ -698,6 +713,9 @@ fun ChatHome(
             liveTaskId = ""
             waiting = pendingTaskId != null
             hasNewBelow = false
+            if (!needCurtain && cached.isNotEmpty()) {
+                scope.launch { listState.scrollToItem((cached.size - 1).coerceAtLeast(0)) }
+            }
         }
         status = ""
         reloadTrigger++
@@ -723,6 +741,7 @@ fun ChatHome(
         pendingLocalMsg = null
         pendingLocalQueued = null
         loadingSession = false
+        sessionCurtain = false
         sending = false
         stopping = false
         pendingTaskId = null
@@ -866,10 +885,26 @@ fun ChatHome(
     }
     DisposableEffect(Unit) { onDispose { AppState.drawerOpen = false; AppState.notifyBubble() } }
 
-    // 侧边栏打开时实时轮询所有会话与正在输入状态，同时静默检查一次应用新版本（带节流）
+    // 侧边栏打开时实时轮询所有会话与正在输入状态，同时静默预热前 2 个未读会话的最新消息（只读缓存、绝不标已读）与检查应用新版本
     LaunchedEffect(drawer.isOpen) {
+        fun prefetchUnreadSessions(list: List<Session>) {
+            val targets = list.filter { s ->
+                s.unread && s.id != sessionId && s.updatedAt.isNotEmpty() && prefetchedUpdatedAt[s.id] != s.updatedAt
+            }.take(2)
+            targets.forEach { target ->
+                launch {
+                    io { api.messagesPage(target.id, limit = 35) }.onSuccess { page ->
+                        if (page.messages.isNotEmpty()) {
+                            io { LocalStore.upsertChatMessages(scopeKey, target.id, page.messages) }
+                        }
+                        prefetchedUpdatedAt[target.id] = target.updatedAt
+                    }
+                }
+            }
+        }
         if (drawer.isOpen) {
             launch { AutoUpdater.check(ctx, api, prefs, manual = false) }
+            prefetchUnreadSessions(sessions)
         }
         while (drawer.isOpen) {
             io {
@@ -879,8 +914,17 @@ fun ChatHome(
                 s
             }.onSuccess { list ->
                 AppState.recomputeUnreadCount(list)
+                prefetchUnreadSessions(list)
             }.onFailure(::fail)
             AppState.foregroundPause(3000)
+        }
+    }
+
+    // 方案 2 过渡幕布安全超时：极端弱网下若本地已有旧缓存，最多等待 4.5 秒后自动淡出，不卡死界面
+    LaunchedEffect(sessionCurtain, sessionId) {
+        if (sessionCurtain) {
+            delay(4_500L)
+            if (msgs.isNotEmpty()) sessionCurtain = false
         }
     }
 
@@ -996,10 +1040,16 @@ fun ChatHome(
                 if (firstLoad || ((newVisibleArrived || promotedFromQueue || liveGrew) && wasBottom)) {
                     delay(45)
                     // 滚动动画依赖帧时钟，页面不可见时可能长时间挂起；限时，绝不让它卡住后续同步
-                    withTimeoutOrNull(1_200) { scrollToBottom(animate = !firstLoad) }
+                    withTimeoutOrNull(1_200) { scrollToBottom(animate = !firstLoad && !sessionCurtain) }
                     hasNewBelow = false
                 } else if (newVisibleArrived && !wasBottom) {
                     hasNewBelow = true
+                }
+                if (firstLoad) {
+                    sessionCurtain = false
+                    sessions.firstOrNull { it.id == activeSid }?.updatedAt?.takeIf { it.isNotEmpty() }?.let {
+                        prefetchedUpdatedAt[activeSid] = it
+                    }
                 }
                 lastVisibleTailId = nextTailId
                 firstLoad = false
@@ -1007,6 +1057,7 @@ fun ChatHome(
                 status = ""
             }.onFailure { e ->
                 loadingSession = false
+                sessionCurtain = false
                 fail(e)
             }
             val nextDelay = when {
@@ -1609,9 +1660,7 @@ fun ChatHome(
                     }
             ) {
                 if (loadingSession && msgs.isEmpty() && pendingLocalMsg == null) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = Brand.Lavender)
-                    }
+                    ChatSyncSkeleton()
                 } else if (msgs.isEmpty() && pendingLocalMsg == null && !waiting) {
                     Column(
                         Modifier.align(Alignment.Center).padding(horizontal = 32.dp),
@@ -1811,6 +1860,16 @@ fun ChatHome(
                             }
                         }
                     )
+                }
+
+                // 方案 2：带未读会话首帧直接以纯白极简流光骨架承接，待最新消息贴底就绪后 190ms 柔和淡出
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = sessionCurtain,
+                    enter = EnterTransition.None,
+                    exit = fadeOut(tween(190)),
+                    modifier = Modifier.matchParentSize()
+                ) {
+                    ChatSyncSkeleton()
                 }
             }
 
@@ -2274,6 +2333,7 @@ fun ChatHome(
                                 pendingLocalMsg = null
                                 pendingLocalQueued = null
                                 loadingSession = false
+                                sessionCurtain = false
                                 pendingTaskId = null
                                 pendingTask = null
                                 liveTaskMsgs = emptyList()
@@ -3133,5 +3193,75 @@ private fun ShareTraceCard(sh: ChatShare, onClick: () -> Unit) {
         }
         Spacer(Modifier.width(6.dp))
         AppIcons.ChevronRight(Brand.Subtle, 15.dp)
+    }
+}
+
+private fun parseIsoMs(iso: String?): Long {
+    if (iso.isNullOrBlank()) return 0L
+    return runCatching { java.time.OffsetDateTime.parse(iso).toInstant().toEpochMilli() }.getOrDefault(0L)
+}
+
+/**
+ * 切进带未读会话或冷加载时的极简流光骨架（方案 2）：
+ * 纯白底 + 克制水平微流光占位，避免先甩过期旧缓存再硬切跳屏；最新消息贴底后一次性柔和淡出。
+ */
+@Composable
+private fun ChatSyncSkeleton() {
+    val transition = rememberInfiniteTransition(label = "chatSyncSkel")
+    val shimmerX by transition.animateFloat(
+        initialValue = -0.6f,
+        targetValue = 1.6f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1150, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "shimmerX"
+    )
+    BoxWithConstraints(
+        Modifier
+            .fillMaxSize()
+            .background(Color.White)
+            .padding(horizontal = 18.dp, vertical = 18.dp)
+    ) {
+        val widthPx = with(androidx.compose.ui.platform.LocalDensity.current) { maxWidth.toPx().coerceAtLeast(1f) }
+        val brush = Brush.horizontalGradient(
+            colors = listOf(Color(0xFFF0F2F7), Color(0xFFF8F9FC), Color(0xFFF0F2F7)),
+            startX = (shimmerX - 0.5f) * widthPx,
+            endX = (shimmerX + 0.5f) * widthPx
+        )
+        Column(
+            Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.Bottom)
+        ) {
+            // 右侧用户提问气泡骨架
+            Box(
+                Modifier
+                    .align(Alignment.End)
+                    .fillMaxWidth(0.52f)
+                    .height(38.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(brush)
+            )
+            // 左侧 AI 结论与正文骨架
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(Modifier.fillMaxWidth(0.32f).height(11.dp).clip(RoundedCornerShape(6.dp)).background(brush))
+                Box(Modifier.fillMaxWidth(0.94f).height(13.dp).clip(RoundedCornerShape(6.dp)).background(brush))
+                Box(Modifier.fillMaxWidth(0.86f).height(13.dp).clip(RoundedCornerShape(6.dp)).background(brush))
+                Box(Modifier.fillMaxWidth(0.64f).height(13.dp).clip(RoundedCornerShape(6.dp)).background(brush))
+            }
+            // 底部轻量卡片骨架
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xFFF7F8FB))
+                    .padding(13.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                Box(Modifier.fillMaxWidth(0.28f).height(10.dp).clip(RoundedCornerShape(5.dp)).background(brush))
+                Box(Modifier.fillMaxWidth().height(36.dp).clip(RoundedCornerShape(10.dp)).background(brush))
+                Box(Modifier.fillMaxWidth().height(36.dp).clip(RoundedCornerShape(10.dp)).background(brush))
+            }
+        }
     }
 }
