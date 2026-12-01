@@ -51,7 +51,7 @@ import androidx.compose.ui.window.DialogProperties
 /** 富内容里的一张图 / 一段视频：url 可以是站内附件地址（/api/attachments/<id>/download）或外链。 */
 data class MediaRef(val url: String, val name: String)
 
-private val IMAGE_EXT = Regex("\\.(png|jpe?g|gif|webp|bmp|heic|heif|avif)(\\?.*)?$", RegexOption.IGNORE_CASE)
+private val IMAGE_EXT = Regex("\\.(png|jpe?g|gif|webp|bmp|heic|heif|avif|svg)(\\?.*)?$", RegexOption.IGNORE_CASE)
 private val VIDEO_EXT = Regex("\\.(mp4|mov|m4v|webm|3gp|mkv)(\\?.*)?$", RegexOption.IGNORE_CASE)
 
 fun looksLikeImage(nameOrUrl: String) = IMAGE_EXT.containsMatchIn(nameOrUrl.substringBefore('#'))

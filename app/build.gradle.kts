@@ -89,4 +89,5 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.9.4")
     implementation("androidx.savedstate:savedstate:1.4.0")
     implementation("androidx.customview:customview-poolingcontainer:1.0.0")
+    implementation("com.caverock:androidsvg-aar:1.4")
 }

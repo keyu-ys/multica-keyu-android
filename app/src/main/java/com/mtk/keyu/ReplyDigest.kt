@@ -46,8 +46,10 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -930,9 +932,14 @@ private fun DecisionOptionCard(
         Brush.horizontalGradient(listOf(Color(0xFFFFFFFF), Color(0xFFF6F9FF)))
     }
     val showRecBadge = isRec
-    val fontScale = LocalDensity.current.fontScale.coerceIn(1f, 1.35f)
-    val contentTopPad = if (showRecBadge) 17.5.dp * fontScale else 10.5.dp
-    Box(
+    val density = LocalDensity.current
+    val fontScale = density.fontScale.coerceIn(1f, 1.35f)
+    val titleWeight = if (selected || isRec || opt.detail.isNotEmpty()) FontWeight.SemiBold else FontWeight.Medium
+    val titleStyle = remember(titleWeight) {
+        TextStyle(fontSize = 13.sp, fontWeight = titleWeight, lineHeight = 19.sp)
+    }
+    val textMeasurer = rememberTextMeasurer()
+    BoxWithConstraints(
         modifier
             .then(
                 if (isRec && !selected) Modifier.shadow(
@@ -949,6 +956,22 @@ private fun DecisionOptionCard(
             .border(if (isRec && !selected) 0.9.dp else 0.6.dp, borderColor, optShape)
             .clickable(onClick = onClick)
     ) {
+        // 精确实测首行文字右缘：仅当首行会触及右上角标区域时才下让顶距；短/中行保持上下完全等距居中
+        val line1HitsBadge = if (showRecBadge) {
+            val availWidthPx = with(density) { (maxWidth - 24.dp - 15.dp - 9.dp).roundToPx() }.coerceAtLeast(1)
+            val badgeSafePx = with(density) { (58.dp * fontScale).roundToPx() }
+            remember(opt.label, availWidthPx, badgeSafePx, titleStyle) {
+                val res = textMeasurer.measure(
+                    text = opt.label,
+                    style = titleStyle,
+                    constraints = Constraints(maxWidth = availWidthPx)
+                )
+                res.lineCount > 0 && res.getLineRight(0) > (availWidthPx - badgeSafePx)
+            }
+        } else false
+        val contentTopPad = if (line1HitsBadge) 18.dp * fontScale else 11.dp
+        val contentBottomPad = if (line1HitsBadge) 12.dp else 11.dp
+
         if (showRecBadge) {
             // 方案 2：右上角内嵌切角贴边标，随卡片外圆角无缝咬合，不占正文宽度，适配任意屏宽与字数
             CornerRecommendedTag(
@@ -960,7 +983,7 @@ private fun DecisionOptionCard(
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = 12.dp, top = contentTopPad, bottom = 10.5.dp),
+                .padding(start = 12.dp, end = 12.dp, top = contentTopPad, bottom = contentBottomPad),
             verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(9.dp)
         ) {
@@ -989,10 +1012,8 @@ private fun DecisionOptionCard(
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
                     opt.label,
-                    fontSize = 13.sp,
-                    fontWeight = if (selected || isRec || opt.detail.isNotEmpty()) FontWeight.SemiBold else FontWeight.Medium,
+                    style = titleStyle,
                     color = if (selected) Color.White else if (isRec || opt.detail.isNotEmpty()) Brand.Ink else Brand.InkSoft,
-                    lineHeight = 19.sp,
                 )
                 if (opt.detail.isNotEmpty()) {
                     Text(

@@ -51,15 +51,8 @@ object AvatarLoader {
         return File(dir, "$hex.img")
     }
 
-    private fun decodeDownsampled(bytes: ByteArray, maxPx: Int = 256): Bitmap? {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-        var sample = 1
-        while (bounds.outWidth / sample > maxPx && bounds.outHeight / sample > maxPx) sample *= 2
-        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-    }
+    private fun decodeDownsampled(bytes: ByteArray, maxPx: Int = 256): Bitmap? =
+        MediaCache.decodeBitmapOrSvg(bytes, maxPx)
 
     suspend fun load(ctx: Context, api: Api, url: String): Bitmap? = withContext(Dispatchers.IO) {
         if (url.isBlank() || isEmoji(url)) return@withContext null

@@ -36,25 +36,15 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import java.io.File
 
-fun Att.isImage() = type.startsWith("image/") || Regex("\\.(png|jpe?g|webp|gif)$", RegexOption.IGNORE_CASE).containsMatchIn(name)
+fun Att.isImage() = type.startsWith("image/") || Regex("\\.(png|jpe?g|webp|gif|svg)$", RegexOption.IGNORE_CASE).containsMatchIn(name)
 
-private fun decodeSampled(bytes: ByteArray, maxWidth: Int): ImageBitmap {
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-    var sample = 1
-    while (bounds.outWidth / sample > maxWidth) sample *= 2
-    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)!!.asImageBitmap()
-}
+private fun decodeSampled(bytes: ByteArray, maxWidth: Int): ImageBitmap =
+    MediaCache.decodeBitmapOrSvg(bytes, maxWidth)?.asImageBitmap() ?: error("无法解析图片")
 
 private fun decodeSampledFile(file: File, maxWidth: Int): ImageBitmap? {
     if (!file.exists()) return null
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeFile(file.absolutePath, bounds)
-    var sample = 1
-    while (bounds.outWidth / sample > maxWidth) sample *= 2
-    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-    return BitmapFactory.decodeFile(file.absolutePath, opts)?.asImageBitmap()
+    val bytes = runCatching { file.readBytes() }.getOrNull() ?: return null
+    return MediaCache.decodeBitmapOrSvg(bytes, maxWidth)?.asImageBitmap()
 }
 
 /** 发送框里本地待发图片（Uri）的全屏高清预览弹窗，支持双指缩放与双击放大。 */
