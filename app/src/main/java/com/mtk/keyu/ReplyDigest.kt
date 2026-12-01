@@ -33,9 +33,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
@@ -897,12 +899,18 @@ internal fun ReplyDigestView(
             }
         }
 
-        // 待决策区（无左侧竖线装饰、无冗余卡片外框，齐左纯排版 + 原生触感选项）
+        // 待决策区：极简浅灰容器 + 选项左侧单选圆环/勾选视觉暗示（不写任何操作解释文案）
         if (digest.decisions.isNotEmpty()) {
+            val boxShape = RoundedCornerShape(14.dp)
+            val chosenCount = digest.decisions.count { picked.containsKey(it.id) }
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .padding(top = 4.dp, bottom = 2.dp)
+                    .padding(top = 2.dp)
+                    .clip(boxShape)
+                    .background(Color(0xFFF5F6FA))
+                    .border(0.5.dp, Color(0xFFEAEDF3), boxShape)
+                    .padding(horizontal = 13.dp, vertical = 11.dp)
             ) {
                 Row(
                     Modifier.fillMaxWidth(),
@@ -910,21 +918,34 @@ internal fun ReplyDigestView(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        "待决策 · ${digest.decisions.size}",
-                        style = TextStyle(
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = Brand.Muted,
-                            fontFeatureSettings = "tnum",
-                        )
+                        "待决策",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Brand.Muted,
                     )
-                    if (onFillInput != null) {
-                        Text("点选回填", fontSize = 11.sp, color = Brand.Subtle)
+                    if (digest.decisions.size > 1) {
+                        Text(
+                            "$chosenCount/${digest.decisions.size}",
+                            style = TextStyle(
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (chosenCount == digest.decisions.size) Brand.Ink else Brand.Subtle,
+                                fontFeatureSettings = "tnum",
+                            )
+                        )
                     }
                 }
 
                 digest.decisions.forEachIndexed { idx, d ->
-                    Spacer(Modifier.height(if (idx == 0) 7.dp else 10.dp))
+                    if (idx > 0) {
+                        HorizontalDivider(
+                            color = Color(0xFFE9ECF2),
+                            thickness = 0.5.dp,
+                            modifier = Modifier.padding(vertical = 9.dp)
+                        )
+                    } else {
+                        Spacer(Modifier.height(8.dp))
+                    }
                     Text(
                         d.question,
                         fontSize = 13.5.sp,
@@ -932,62 +953,48 @@ internal fun ReplyDigestView(
                         color = Brand.Ink,
                         lineHeight = 19.5.sp
                     )
-                    Spacer(Modifier.height(6.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        d.options.forEach { opt ->
-                            val sel = picked[d.id]?.key == opt.key
-                            val bg by animateColorAsState(
-                                if (sel) Brand.Ink else Color.White,
-                                animationSpec = tween(140),
-                                label = "optBg"
-                            )
-                            val borderColor by animateColorAsState(
-                                if (sel) Brand.Ink else Color(0xFFDFE3EC),
-                                animationSpec = tween(140),
-                                label = "optBorder"
-                            )
-                            val optShape = RoundedCornerShape(8.dp)
-                            Row(
-                                Modifier
-                                    .clip(optShape)
-                                    .background(bg)
-                                    .border(0.6.dp, borderColor, optShape)
-                                    .clickable {
-                                        view.tickHaptic()
-                                        if (sel) picked.remove(d.id) else picked[d.id] = opt
-                                        if (onFillInput != null) {
-                                            val chosen = digest.decisions.mapNotNull { dec -> picked[dec.id] }
-                                            val text = if (chosen.size <= 1) {
-                                                chosen.firstOrNull()?.replyText.orEmpty()
-                                            } else {
-                                                chosen.mapIndexed { i, o -> "${i + 1}. ${o.replyText}" }.joinToString("\n")
-                                            }
-                                            onFillInput(text)
-                                        }
-                                    }
-                                    .padding(horizontal = 9.dp, vertical = 5.5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    opt.label,
-                                    fontSize = 12.sp,
-                                    fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
-                                    color = if (sel) Color.White else Brand.InkSoft,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                    Spacer(Modifier.height(9.dp))
+                    val sideBySide = d.options.size == 2 && d.options.all { it.label.length <= 6 && !it.recommended }
+                    val onPick: (DigestOption) -> Unit = { opt ->
+                        val sel = picked[d.id]?.key == opt.key
+                        view.tickHaptic()
+                        if (sel) picked.remove(d.id) else picked[d.id] = opt
+                        if (onFillInput != null) {
+                            val chosen = digest.decisions.mapNotNull { dec -> picked[dec.id] }
+                            val text = if (chosen.size <= 1) {
+                                chosen.firstOrNull()?.replyText.orEmpty()
+                            } else {
+                                chosen.mapIndexed { i, o -> "${i + 1}. ${o.replyText}" }.joinToString("\n")
+                            }
+                            onFillInput(text)
+                        }
+                    }
+                    if (sideBySide) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            d.options.forEach { opt ->
+                                DecisionOptionCard(
+                                    opt = opt,
+                                    selected = picked[d.id]?.key == opt.key,
+                                    onClick = { onPick(opt) },
+                                    modifier = Modifier.weight(1f)
                                 )
-                                if (opt.recommended && !opt.label.contains("推荐")) {
-                                    Text(
-                                        "推荐",
-                                        fontSize = 10.sp,
-                                        color = if (sel) Color(0xCCFFFFFF) else Brand.Subtle,
-                                        fontWeight = FontWeight.Medium,
-                                    )
-                                }
+                            }
+                        }
+                    } else {
+                        Column(
+                            Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            d.options.forEach { opt ->
+                                DecisionOptionCard(
+                                    opt = opt,
+                                    selected = picked[d.id]?.key == opt.key,
+                                    onClick = { onPick(opt) },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
                             }
                         }
                     }
@@ -1005,6 +1012,127 @@ internal fun ReplyDigestView(
             atts = atts,
             onDismiss = { sheetTabId = null },
         )
+    }
+}
+
+@Composable
+private fun DecisionOptionCard(
+    opt: DigestOption,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isRec = opt.recommended
+    val accentBlue = Color(0xFF2453DB)
+    val optShape = RoundedCornerShape(11.dp)
+    val bgColor by animateColorAsState(
+        when {
+            selected -> Brand.Ink
+            else -> Color.White
+        },
+        animationSpec = tween(150),
+        label = "optBg"
+    )
+    val borderColor by animateColorAsState(
+        when {
+            selected -> Brand.Ink
+            isRec -> Color(0xFFBCD0FA)
+            else -> Color(0xFFE6E9F0)
+        },
+        animationSpec = tween(150),
+        label = "optBorder"
+    )
+    val recTint = remember {
+        Brush.horizontalGradient(listOf(Color(0xFFFFFFFF), Color(0xFFF6F9FF)))
+    }
+    Row(
+        modifier
+            .then(
+                if (isRec && !selected) Modifier.shadow(
+                    elevation = 2.5.dp,
+                    shape = optShape,
+                    ambientColor = Color(0x1E2453DB),
+                    spotColor = Color(0x282453DB)
+                ) else Modifier
+            )
+            .clip(optShape)
+            .then(
+                if (isRec && !selected) Modifier.background(recTint) else Modifier.background(bgColor)
+            )
+            .border(if (isRec && !selected) 0.9.dp else 0.6.dp, borderColor, optShape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(9.dp)
+    ) {
+        // 左侧单选圆环 / 实心勾选态：用原生表单视觉语言直接表达可选与选中，无需文字说明
+        Box(
+            Modifier
+                .size(15.dp)
+                .clip(CircleShape)
+                .background(if (selected) Color.White else Color.Transparent)
+                .border(
+                    width = if (selected) 0.dp else if (isRec) 1.5.dp else 1.3.dp,
+                    color = when {
+                        selected -> Color.Transparent
+                        isRec -> accentBlue
+                        else -> Color(0xFFC4CAD7)
+                    },
+                    shape = CircleShape
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            if (selected) {
+                AppIcons.Check(Brand.Ink, 10.dp)
+            }
+        }
+        Text(
+            opt.label,
+            fontSize = 13.sp,
+            fontWeight = if (selected || isRec) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (selected) Color.White else if (isRec) Brand.Ink else Brand.InkSoft,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            lineHeight = 18.sp,
+            modifier = Modifier.weight(1f)
+        )
+        if (isRec && !opt.label.contains("推荐")) {
+            val badgeShape = RoundedCornerShape(999.dp)
+            Row(
+                Modifier
+                    .clip(badgeShape)
+                    .background(if (selected) Color(0x24FFFFFF) else Color(0xFFEAF0FF))
+                    .border(
+                        0.5.dp,
+                        if (selected) Color(0x33FFFFFF) else Color(0xFFD0DEFF),
+                        badgeShape
+                    )
+                    .padding(horizontal = 7.dp, vertical = 2.5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.5.dp)
+            ) {
+                Canvas(Modifier.size(8.5.dp)) {
+                    val w = size.width; val h = size.height
+                    val cx = w / 2f; val cy = h / 2f
+                    val r = w * 0.48f; val k = w * 0.11f
+                    val star = Path().apply {
+                        moveTo(cx, cy - r)
+                        quadraticTo(cx + k, cy - k, cx + r, cy)
+                        quadraticTo(cx + k, cy + k, cx, cy + r)
+                        quadraticTo(cx - k, cy + k, cx - r, cy)
+                        quadraticTo(cx - k, cy - k, cx, cy - r)
+                        close()
+                    }
+                    drawPath(star, if (selected) Color.White else accentBlue)
+                }
+                Text(
+                    "推荐",
+                    fontSize = 10.5.sp,
+                    color = if (selected) Color.White else accentBlue,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
     }
 }
 
