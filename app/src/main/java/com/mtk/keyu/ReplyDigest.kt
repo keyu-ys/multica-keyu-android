@@ -126,7 +126,8 @@ private val MD_LINK_RE = Regex("\\[([^\\]]+)]\\([^)]+\\)")
 private val MD_IMG_RE = Regex("!\\[[^\\]]*]\\([^)]+\\)")
 private val PROGRESS_LINE_RE = Regex("^(?:收到[，,。]?\\s*)?(?:开始|正在|先看|先核对|先查|稍候|准备开始)|正在(?:运行|执行|检查|构建|编译|查询|拉取|打包|处理|验证)")
 private val TRAILING_PATH_PAREN_RE = Regex("\\s*[（(][^）)]*[/.\\\\][^）)]*[）)]\\s*$")
-private val REC_TAG_RE = Regex("\\s*[（(]\\s*推荐\\s*[）)]\\s*")
+private val REC_TAG_RE = Regex("\\s*[（(【\\[]\\s*推荐\\s*[）)】\\]]\\s*")
+private val REC_SPACE_SUFFIX_RE = Regex("\\s+推荐$")
 
 private fun isInlinePassThrough(b: MdBlock): Boolean = when (b) {
     is MdBlock.Code -> b.closed && (b.lang == "html" || b.lang == "mermaid") && b.text.isNotBlank()
@@ -209,9 +210,10 @@ private fun shortTitleFromBlocks(blocks: List<MdBlock>, fallbackIdx: Int): Strin
 
 private fun cleanDecisionOption(raw: String, key: String, question: String): DigestOption {
     val plain = stripMd(raw)
-    val rec = REC_TAG_RE.containsMatchIn(plain) || plain.endsWith("推荐")
+    val rec = REC_TAG_RE.containsMatchIn(plain) || REC_SPACE_SUFFIX_RE.containsMatchIn(plain)
     val full = plain
         .replace(REC_TAG_RE, " ")
+        .replace(REC_SPACE_SUFFIX_RE, "")
         .replace(Regex("^([A-D]|[1-4])\\s*[：:]\\s*"), "$1 · ")
         .replace(Regex("\\s+"), " ")
         .trim()
@@ -927,9 +929,10 @@ private fun DecisionOptionCard(
     val recTint = remember {
         Brush.horizontalGradient(listOf(Color(0xFFFFFFFF), Color(0xFFF6F9FF)))
     }
-    val isCompactSingleLine = opt.detail.isEmpty() && opt.label.length <= 16
-    val showRecBadge = isRec && !opt.label.contains("推荐") && !opt.detail.contains("推荐")
-    Row(
+    val showRecBadge = isRec
+    val fontScale = LocalDensity.current.fontScale.coerceIn(1f, 1.35f)
+    val contentTopPad = if (showRecBadge) 17.5.dp * fontScale else 10.5.dp
+    Box(
         modifier
             .then(
                 if (isRec && !selected) Modifier.shadow(
@@ -945,53 +948,53 @@ private fun DecisionOptionCard(
             )
             .border(if (isRec && !selected) 0.9.dp else 0.6.dp, borderColor, optShape)
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = if (isCompactSingleLine) Alignment.CenterVertically else Alignment.Top,
-        horizontalArrangement = Arrangement.spacedBy(9.dp)
     ) {
-        // 左侧单选圆环 / 实心勾选态：多行时顶部对齐首行文字，单行时垂直居中
-        Box(
-            Modifier
-                .padding(top = if (isCompactSingleLine) 0.dp else 2.dp)
-                .size(15.dp)
-                .clip(CircleShape)
-                .background(if (selected) Color.White else Color.Transparent)
-                .border(
-                    width = if (selected) 0.dp else if (isRec) 1.5.dp else 1.3.dp,
-                    color = when {
-                        selected -> Color.Transparent
-                        isRec -> accentBlue
-                        else -> Color(0xFFC4CAD7)
-                    },
-                    shape = CircleShape
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            if (selected) {
-                AppIcons.Check(Brand.Ink, 10.dp)
-            }
+        if (showRecBadge) {
+            // 方案 2：右上角内嵌切角贴边标，随卡片外圆角无缝咬合，不占正文宽度，适配任意屏宽与字数
+            CornerRecommendedTag(
+                selected = selected,
+                accentBlue = accentBlue,
+                modifier = Modifier.align(Alignment.TopEnd)
+            )
         }
-        when {
-            opt.detail.isNotEmpty() -> {
-                // 结构化选项（标题：说明）：首行主标题 + 右侧星标推荐，下方全宽完整展示说明，绝不截断
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            opt.label,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (selected) Color.White else Brand.Ink,
-                            lineHeight = 18.5.sp,
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (showRecBadge) {
-                            RecommendedBadge(selected = selected, accentBlue = accentBlue)
-                        }
-                    }
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 12.dp, top = contentTopPad, bottom = 10.5.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(9.dp)
+        ) {
+            // 左侧单选圆环 / 实心勾选态：精确对齐首行文字光学中心（单行/多行一致）
+            Box(
+                Modifier
+                    .padding(top = 2.dp)
+                    .size(15.dp)
+                    .clip(CircleShape)
+                    .background(if (selected) Color.White else Color.Transparent)
+                    .border(
+                        width = if (selected) 0.dp else if (isRec) 1.5.dp else 1.3.dp,
+                        color = when {
+                            selected -> Color.Transparent
+                            isRec -> accentBlue
+                            else -> Color(0xFFC4CAD7)
+                        },
+                        shape = CircleShape
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                if (selected) {
+                    AppIcons.Check(Brand.Ink, 10.dp)
+                }
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    opt.label,
+                    fontSize = 13.sp,
+                    fontWeight = if (selected || isRec || opt.detail.isNotEmpty()) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (selected) Color.White else if (isRec || opt.detail.isNotEmpty()) Brand.Ink else Brand.InkSoft,
+                    lineHeight = 19.sp,
+                )
+                if (opt.detail.isNotEmpty()) {
                     Text(
                         opt.detail,
                         fontSize = 12.sp,
@@ -1001,56 +1004,30 @@ private fun DecisionOptionCard(
                     )
                 }
             }
-            isCompactSingleLine -> {
-                // 简短单行选项：全行居中，推荐徽章贴右
-                Text(
-                    opt.label,
-                    fontSize = 13.sp,
-                    fontWeight = if (selected || isRec) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (selected) Color.White else if (isRec) Brand.Ink else Brand.InkSoft,
-                    lineHeight = 18.5.sp,
-                    modifier = Modifier.weight(1f)
-                )
-                if (showRecBadge) {
-                    RecommendedBadge(selected = selected, accentBlue = accentBlue)
-                }
-            }
-            else -> {
-                // 较长整句选项：文字占满全宽完整折行绝不截断，推荐徽章自然落在下方左对齐
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text(
-                        opt.label,
-                        fontSize = 13.sp,
-                        fontWeight = if (selected || isRec) FontWeight.SemiBold else FontWeight.Medium,
-                        color = if (selected) Color.White else if (isRec) Brand.Ink else Brand.InkSoft,
-                        lineHeight = 19.sp,
-                    )
-                    if (showRecBadge) {
-                        RecommendedBadge(selected = selected, accentBlue = accentBlue)
-                    }
-                }
-            }
         }
     }
 }
 
 @Composable
-private fun RecommendedBadge(selected: Boolean, accentBlue: Color) {
-    val badgeShape = RoundedCornerShape(999.dp)
+private fun CornerRecommendedTag(
+    selected: Boolean,
+    accentBlue: Color,
+    modifier: Modifier = Modifier,
+) {
+    val tagBg by animateColorAsState(
+        if (selected) Color(0x26FFFFFF) else Color(0xFFE6EEFF),
+        animationSpec = tween(150),
+        label = "recTagBg"
+    )
     Row(
-        Modifier
-            .clip(badgeShape)
-            .background(if (selected) Color(0x24FFFFFF) else Color(0xFFEAF0FF))
-            .border(
-                0.5.dp,
-                if (selected) Color(0x33FFFFFF) else Color(0xFFD0DEFF),
-                badgeShape
-            )
-            .padding(horizontal = 7.dp, vertical = 2.5.dp),
+        modifier
+            .clip(RoundedCornerShape(bottomStart = 9.dp))
+            .background(tagBg)
+            .padding(start = 8.dp, end = 9.dp, top = 2.5.dp, bottom = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(3.5.dp)
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
-        Canvas(Modifier.size(8.5.dp)) {
+        Canvas(Modifier.size(8.dp)) {
             val w = size.width; val h = size.height
             val cx = w / 2f; val cy = h / 2f
             val r = w * 0.48f; val k = w * 0.11f
@@ -1066,7 +1043,8 @@ private fun RecommendedBadge(selected: Boolean, accentBlue: Color) {
         }
         Text(
             "推荐",
-            fontSize = 10.5.sp,
+            fontSize = 10.sp,
+            lineHeight = 12.sp,
             color = if (selected) Color.White else accentBlue,
             fontWeight = FontWeight.SemiBold,
         )
