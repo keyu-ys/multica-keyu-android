@@ -2906,7 +2906,7 @@ fun MessageRow(
                         ) {
                             AppIcons.DocLines(Brand.Subtle, 13.dp)
                             Spacer(Modifier.width(4.dp))
-                            Text(if (showFullInline) "精简" else "全文", fontSize = 11.5.sp, color = Brand.Subtle)
+                            Text(if (showFullInline) "收起" else "展开", fontSize = 11.5.sp, color = Brand.Subtle)
                         }
                     }
                 }

@@ -36,10 +36,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * 聊天长回复 B2 导读精读体系（纯客户端实现，不改动服务端）：
+ * 聊天长回复 B1 + B3 精读体系（纯客户端实现，不改动服务端）：
  * - 短回复与纯原型回复原样直出，不套多余壳子；
- * - 长回复在主消息流中呈现为「首段结论 + 单行导读列表 + 待决策勾选卡（有才显示）」；
- * - 点击任意导读行弹出纯白高对比底部抽屉，支持横向切换章节与「完整原文」，保留代码块复制、表格、链接与媒体渲染；
+ * - 结构化长回复（B1）：首段结论 + 最多 3 条轻盈扫读要点 + 紧凑章节胶囊行 + 待决策勾选卡（有才显示）；
+ * - 无标题野生长文（B3）：原文渐隐预览 + 内容透视条，不硬造假标题；
+ * - 点击任意胶囊或透视条弹出纯白高对比底部抽屉，支持横向切换章节与「完整原文」，保留代码块复制、表格、链接与媒体渲染；
  * - 支持显式 ```decision 约定块，同时对常规 Markdown 里的待决策小节与文末提问做启发式识别。
  */
 
@@ -64,7 +65,7 @@ internal data class DigestSection(
     val blocks: List<MdBlock>,
 )
 
-internal enum class DigestLayout { STRUCTURED_B2, FREEFORM_B3 }
+internal enum class DigestLayout { STRUCTURED_B1, FREEFORM_B3 }
 
 internal data class ReplyDigest(
     val layout: DigestLayout,
@@ -598,7 +599,7 @@ internal fun buildReplyDigest(raw: String): ReplyDigest? = DigestCache.getOrPut(
     }
 
     ReplyDigest(
-        layout = if (isFreeformB3) DigestLayout.FREEFORM_B3 else DigestLayout.STRUCTURED_B2,
+        layout = if (isFreeformB3) DigestLayout.FREEFORM_B3 else DigestLayout.STRUCTURED_B1,
         leadMarkdown = leadMarkdown,
         previewBlocks = if (isFreeformB3) workBlocks.take(3) else emptyList(),
         xrayMeta = xrayMeta,
@@ -696,92 +697,97 @@ internal fun ReplyDigestView(
                 }
             }
 
-            // 2. B2 单行导读列表：每块「标题 + 轻标签 + 首句单行摘要 + ›」，点击抽屉下钻
+            // 2. B1 轻盈要点扫读（无卡片外框，保留自然聊天呼吸感，最多 3 条）
+            val scanItems = digest.sections.filter { it.summary.isNotEmpty() && it.summary != "点击查看详情" }.take(3)
+            if (scanItems.isNotEmpty()) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    scanItems.forEach { sec ->
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                            Box(
+                                Modifier
+                                    .padding(top = 8.dp, end = 8.dp)
+                                    .size(4.5.dp)
+                                    .clip(CircleShape)
+                                    .background(Brand.Navy)
+                            )
+                            Text(
+                                inline("**${sec.title}**：${sec.summary}"),
+                                fontSize = 14.sp,
+                                lineHeight = 21.sp,
+                                color = Brand.InkSoft,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 3. B1 紧凑目录胶囊行：点击任意章节拉出底部纯白抽屉精读
             if (digest.sections.isNotEmpty()) {
                 val shown = digest.sections.take(5)
-                val restCount = (digest.sections.size - shown.size).coerceAtLeast(0)
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(13.dp))
-                        .background(Color.White)
-                        .border(0.7.dp, Brand.Border, RoundedCornerShape(13.dp))
+                val hasMore = digest.sections.size > shown.size
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    shown.forEachIndexed { idx, sec ->
-                        if (idx > 0) {
-                            HorizontalDivider(color = Color(0xFFEFEFF4), thickness = 0.6.dp)
-                        }
+                    shown.forEach { sec ->
+                        val shortLabel = if (sec.title.length > 14) sec.title.take(13) + "…" else sec.title
                         Row(
                             Modifier
-                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(Brand.SurfaceAlt)
+                                .border(0.7.dp, Brand.Border, RoundedCornerShape(99.dp))
                                 .clickable {
                                     view.tickHaptic()
                                     sheetTabId = sec.id
                                 }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(
-                                        sec.title,
-                                        fontSize = 13.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = Brand.Ink,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false)
-                                    )
-                                    Text(
-                                        sec.tag,
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = Brand.Muted,
-                                        maxLines = 1,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(5.dp))
-                                            .background(Brand.SurfaceAlt)
-                                            .padding(horizontal = 5.dp, vertical = 1.dp)
-                                    )
-                                }
-                                Spacer(Modifier.height(2.dp))
-                                Text(
-                                    sec.summary,
-                                    fontSize = 12.sp,
-                                    color = Brand.Muted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            AppIcons.ChevronRight(Brand.Subtle, 15.dp)
-                        }
-                    }
-                    if (restCount > 0) {
-                        HorizontalDivider(color = Color(0xFFEFEFF4), thickness = 0.6.dp)
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .background(Color(0xFFFAFBFD))
-                                .clickable {
-                                    view.tickHaptic()
-                                    sheetTabId = DIGEST_FULL_TAB
-                                }
-                                .padding(horizontal = 12.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             Text(
-                                "其余 $restCount 节 · 查看完整原文",
-                                fontSize = 12.5.sp,
+                                shortLabel,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
-                                color = Brand.Navy,
-                                modifier = Modifier.weight(1f)
+                                color = Brand.InkSoft,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
-                            AppIcons.ChevronRight(Brand.Navy, 14.dp)
+                            if (sec.tag == "代码" || sec.tag == "表格" || sec.tag.endsWith("代码")) {
+                                Text(
+                                    sec.tag,
+                                    fontSize = 10.5.sp,
+                                    color = Brand.Subtle,
+                                    maxLines = 1,
+                                )
+                            }
+                            AppIcons.ChevronRight(Brand.Subtle, 12.dp)
                         }
+                    }
+                    Row(
+                        Modifier
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(Color(0xFFF0F3FA))
+                            .border(0.7.dp, Color(0xFFD5DDF2), RoundedCornerShape(99.dp))
+                            .clickable {
+                                view.tickHaptic()
+                                sheetTabId = DIGEST_FULL_TAB
+                            }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            if (hasMore) "全部 ${digest.sections.size} 节" else "全文",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Brand.Navy,
+                            maxLines = 1,
+                        )
+                        AppIcons.ChevronRight(Brand.Navy, 12.dp)
                     }
                 }
             }
