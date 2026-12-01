@@ -31,6 +31,8 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.*
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -81,13 +83,17 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.TextRange
@@ -407,6 +413,44 @@ fun ChatHome(
     var agents by remember { mutableStateOf(AppState.allAgents().ifEmpty { initHydrated }) }
     var runtimes by remember { mutableStateOf(AppState.allRuntimes()) }
     val sessions = AppState.sessions
+    // 方案 C 空间实景卡片流状态（底部跟手上拉缩放进入，保留原有侧边栏不变）
+    var spaceOpen by remember { mutableStateOf(false) }
+    val spaceProgress = remember { Animatable(0f) }
+    var spacePullX by remember { mutableFloatStateOf(0f) }
+    var spacePullY by remember { mutableFloatStateOf(0f) }
+    var spaceDragging by remember { mutableStateOf(false) }
+    var spaceCornerTarget by remember { mutableStateOf<Session?>(null) }
+
+    fun openSpaceDeck() {
+        if (sessions.isEmpty()) return
+        dismissKeyboard()
+        spaceOpen = true
+        spacePullX = 0f
+        spacePullY = 0f
+        spaceDragging = false
+        spaceCornerTarget = null
+        scope.launch {
+            spaceProgress.animateTo(
+                1f,
+                spring(dampingRatio = 0.82f, stiffness = 400f)
+            )
+        }
+    }
+
+    fun closeSpaceDeck() {
+        spaceOpen = false
+        spacePullX = 0f
+        spacePullY = 0f
+        spaceDragging = false
+        spaceCornerTarget = null
+        scope.launch {
+            spaceProgress.animateTo(
+                0f,
+                spring(dampingRatio = 0.84f, stiffness = 440f)
+            )
+        }
+    }
+
     var agentId by remember { mutableStateOf(prefs.getString("agent", "")!!) }
     var sessionId by remember { mutableStateOf(prefs.getString("current_session", "")!!) }
     var msgs by remember {
@@ -723,6 +767,7 @@ fun ChatHome(
         AppState.rememberAgentSession(prefs, aid, sid)
         AppState.notifyBubble()
         tab = "chat"
+        if (spaceOpen || spaceProgress.value > 0.01f) closeSpaceDeck()
         scope.launch { drawer.close() }
     }
 
@@ -754,6 +799,7 @@ fun ChatHome(
         prefs.edit().putString("current_session", "").apply()
         AppState.notifyBubble()
         tab = "chat"
+        if (spaceOpen || spaceProgress.value > 0.01f) closeSpaceDeck()
         scope.launch { drawer.close() }
     }
 
@@ -877,16 +923,17 @@ fun ChatHome(
         }.onFailure(::fail)
     }
 
-    // 侧边栏打开（含开合动画）期间悬浮球让开
+    // 侧边栏或空间卡片流打开期间悬浮球让开
     val drawerShowing = drawer.targetValue == DrawerValue.Open || drawer.currentValue == DrawerValue.Open
-    LaunchedEffect(drawerShowing) {
-        AppState.drawerOpen = drawerShowing
+    LaunchedEffect(drawerShowing, spaceOpen) {
+        AppState.drawerOpen = drawerShowing || spaceOpen
         AppState.notifyBubble()
     }
     DisposableEffect(Unit) { onDispose { AppState.drawerOpen = false; AppState.notifyBubble() } }
 
-    // 侧边栏打开时实时轮询所有会话与正在输入状态，同时静默预热前 2 个未读会话的最新消息（只读缓存、绝不标已读）与检查应用新版本
-    LaunchedEffect(drawer.isOpen) {
+    // 侧边栏或空间卡片流打开时实时轮询所有会话与正在输入状态，同时静默预热未读会话最新消息（只读缓存、绝不标已读）
+    val sessionSwitcherOpen = drawer.isOpen || spaceOpen
+    LaunchedEffect(sessionSwitcherOpen) {
         fun prefetchUnreadSessions(list: List<Session>) {
             val targets = list.filter { s ->
                 s.unread && s.id != sessionId && s.updatedAt.isNotEmpty() && prefetchedUpdatedAt[s.id] != s.updatedAt
@@ -902,11 +949,11 @@ fun ChatHome(
                 }
             }
         }
-        if (drawer.isOpen) {
-            launch { AutoUpdater.check(ctx, api, prefs, manual = false) }
+        if (sessionSwitcherOpen) {
+            if (drawer.isOpen) launch { AutoUpdater.check(ctx, api, prefs, manual = false) }
             prefetchUnreadSessions(sessions)
         }
-        while (drawer.isOpen) {
+        while (sessionSwitcherOpen) {
             io {
                 val s = api.sessions()
                 LocalStore.saveSessions(scopeKey, s)
@@ -1070,11 +1117,13 @@ fun ChatHome(
     }
 
     BackHandler(drawer.isOpen) { scope.launch { drawer.close() } }
-    BackHandler(tab == "work" && openIssue == null && !drawer.isOpen) { tab = "chat" }
+    BackHandler(spaceOpen && !drawer.isOpen) { closeSpaceDeck() }
+    BackHandler(tab == "work" && openIssue == null && !drawer.isOpen && !spaceOpen) { tab = "chat" }
 
     // 点击「工作」类系统通知 → 切到工作页并打开对应任务
     LaunchedEffect(AppState.openIssueReq.value) {
         val req = AppState.openIssueReq.value ?: return@LaunchedEffect
+        if (spaceOpen || spaceProgress.value > 0.01f) closeSpaceDeck()
         scope.launch { drawer.close() }
         tab = "work"
         issueStack = listOf(Triple(req.first, "", ""))
@@ -1123,7 +1172,7 @@ fun ChatHome(
             drawer.currentValue != DrawerValue.Closed ||
                 drawer.targetValue != DrawerValue.Closed ||
                 drawer.isAnimationRunning ||
-                (pagerState.currentPage == 0 && !pagerState.isScrollInProgress && openIssue == null && !horizontalGuard.locked)
+                (pagerState.currentPage == 0 && !pagerState.isScrollInProgress && openIssue == null && !horizontalGuard.locked && !spaceOpen && !spaceDragging && spaceProgress.value < 0.02f)
             ),
         scrimColor = Color(0x24000000),
         drawerContent = {
@@ -1407,7 +1456,62 @@ fun ChatHome(
             }
         }
     ) {
-        Column(Modifier.fillMaxSize().background(Color.White)) {
+        val mainDensity = LocalDensity.current
+        val sp = spaceProgress.value.coerceIn(0f, 1f)
+        Box(Modifier.fillMaxSize().background(Color(0xFFF2F4F9))) {
+            if (spaceOpen || sp > 0.005f) {
+                Box(Modifier.fillMaxSize().zIndex(if (spaceOpen) 2f else 1f)) {
+                    SpatialSessionDeckOverlay(
+                        sessions = sessions,
+                        agents = agents,
+                        currentSessionId = sessionId,
+                        scopeKey = scopeKey,
+                        spaceProgress = sp,
+                        isInteractive = spaceOpen && !drawer.isOpen,
+                        mutedSessions = mutedSessions,
+                        runningTasks = AppState.runningTasks,
+                        onSelectSession = { s -> openSessionById(s.id, s.agentId) },
+                        onDismiss = { closeSpaceDeck() },
+                        onOpenClassicDrawer = { scope.launch { drawer.open() } },
+                        onMarkReadOnly = { s ->
+                            AppState.markSessionReadLocally(s.id)
+                            scope.launch { io { api.markRead(s.id) } }
+                            AppState.showToast("已标为已读")
+                        },
+                        onPrefetchSession = { s ->
+                            io { api.messagesPage(s.id, limit = 30) }.getOrNull()?.let { page ->
+                                if (page.messages.isNotEmpty()) {
+                                    io { LocalStore.upsertChatMessages(scopeKey, s.id, page.messages) }
+                                }
+                                if (s.updatedAt.isNotEmpty()) {
+                                    prefetchedUpdatedAt[s.id] = s.updatedAt
+                                }
+                                page.messages
+                            }
+                        }
+                    )
+                }
+            }
+
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .zIndex(if (spaceOpen) 0f else 2f)
+                    .graphicsLayer {
+                        if (sp > 0.003f || spaceDragging) {
+                            val sc = 1f - sp * 0.24f
+                            scaleX = sc
+                            scaleY = sc
+                            translationX = spacePullX * 0.30f
+                            translationY = spacePullY * 0.16f + with(mainDensity) { (sp * 18f).dp.toPx() }
+                            shape = RoundedCornerShape((sp * 28f).dp)
+                            clip = true
+                            shadowElevation = with(mainDensity) { (sp * 22f).dp.toPx() }
+                            alpha = (1f - ((sp - 0.58f) / 0.42f).coerceIn(0f, 1f))
+                        }
+                    }
+                    .background(Color.White)
+            ) {
             // 极简通透顶栏（点击空白处自动收起键盘）；切换器按整屏宽度绝对居中
             Box(
                 Modifier
@@ -1952,17 +2056,145 @@ fun ChatHome(
                     )
                 }
 
-                // 底部输入胶囊：空闲发消息，运行中默认排队
+                // 底部输入胶囊 + 空间卡片流上拉热区（仅软键盘收起时响应，绝不干扰打字与多行滚动）
                 val canChatCurrentAgent = currentAgent?.canInvoke == true
                 val hasDraft = input.isNotBlank() || images.isNotEmpty()
                 val showStopBtn = waiting && !hasDraft && !sending
                 val canSend = !sending && agentId.isNotEmpty() && canChatCurrentAgent && hasDraft
                 val agentPermissionDenied = agentId.isNotEmpty() && currentAgent != null && !canChatCurrentAgent
+                val pullView = LocalView.current
+                val latestImeVisible by rememberUpdatedState(imeVisible)
+                val latestSessionsForPull by rememberUpdatedState(sessions)
+                val latestSessionIdForPull by rememberUpdatedState(sessionId)
+                val latestInputForPull by rememberUpdatedState(input)
+                val latestSpaceOpen by rememberUpdatedState(spaceOpen)
 
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .pointerInput(tab, openIssue) {
+                            val slop = viewConfiguration.touchSlop
+                            val pullMaxPx = 148.dp.toPx()
+                            val triggerY = 52.dp.toPx()
+                            val cornerMinY = 40.dp.toPx()
+                            val cornerMinX = 52.dp.toPx()
+                            val handleZonePx = 28.dp.toPx()
+
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                if (latestImeVisible || tab != "chat" || openIssue != null || drawer.isOpen || latestSpaceOpen || latestSessionsForPull.isEmpty()) {
+                                    return@awaitEachGesture
+                                }
+                                val curText = latestInputForPull
+                                val multiLineDraft = curText.length >= 48 || curText.count { it == '\n' } >= 2
+                                if (multiLineDraft && down.position.y < size.height - handleZonePx) {
+                                    return@awaitEachGesture
+                                }
+
+                                val tracker = VelocityTracker()
+                                tracker.addPosition(down.uptimeMillis, down.position)
+                                var totalDx = 0f
+                                var totalDy = 0f
+                                var locked = false
+                                var guardHeld = false
+                                var thresholdTicked = false
+
+                                try {
+                                    while (true) {
+                                        val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                        if (!ch.pressed) {
+                                            if (locked) {
+                                                ch.consume()
+                                                val vy = tracker.calculateVelocity().y
+                                                val corner = spaceCornerTarget
+                                                spaceDragging = false
+                                                spaceCornerTarget = null
+                                                if (corner != null) {
+                                                    pullView.tickHaptic(strong = true)
+                                                    val targetName = agents.firstOrNull { it.id == corner.agentId }?.name
+                                                        ?: corner.title.ifEmpty { "会话" }
+                                                    openSessionById(corner.id, corner.agentId)
+                                                    AppState.showToast("已切至 $targetName")
+                                                } else if (totalDy <= -triggerY || vy < -680f) {
+                                                    pullView.tickHaptic(strong = true)
+                                                    openSpaceDeck()
+                                                } else {
+                                                    closeSpaceDeck()
+                                                }
+                                            }
+                                            break
+                                        }
+
+                                        val delta = ch.positionChange()
+                                        if (delta != Offset.Zero) {
+                                            tracker.addPosition(ch.uptimeMillis, ch.position)
+                                            totalDx += delta.x
+                                            totalDy += delta.y
+
+                                            if (!locked) {
+                                                if (totalDy < -slop && abs(totalDy) > abs(totalDx) * 1.08f) {
+                                                    locked = true
+                                                    spaceDragging = true
+                                                    horizontalGuard.acquire()
+                                                    guardHeld = true
+                                                } else if (abs(totalDx) > slop * 1.4f || totalDy > slop) {
+                                                    // 非向上拉动手势，交还给系统/输入法
+                                                    break
+                                                }
+                                            }
+
+                                            if (locked) {
+                                                ch.consume()
+                                                val prog = ((-totalDy) / pullMaxPx).coerceIn(0f, 0.88f)
+                                                spacePullY = totalDy.coerceAtMost(0f)
+                                                spacePullX = totalDx.coerceIn(-120.dp.toPx(), 120.dp.toPx())
+                                                scope.launch { spaceProgress.snapTo(prog) }
+
+                                                if (totalDy <= -triggerY && !thresholdTicked) {
+                                                    thresholdTicked = true
+                                                    pullView.tickHaptic()
+                                                } else if (totalDy > -triggerY + 12.dp.toPx()) {
+                                                    thresholdTicked = false
+                                                }
+
+                                                // 上拉一拐秒切：向上越过阈值且明显向左/右拐弯时锁定相邻会话
+                                                if (totalDy <= -cornerMinY && abs(totalDx) >= cornerMinX) {
+                                                    val deckList = latestSessionsForPull.take(12)
+                                                    val curIdx = deckList.indexOfFirst { it.id == latestSessionIdForPull }
+                                                    val nextIdx = when {
+                                                        curIdx < 0 -> 0
+                                                        totalDx < 0f -> (curIdx + 1).coerceAtMost(deckList.lastIndex)
+                                                        else -> (curIdx - 1).coerceAtLeast(0)
+                                                    }
+                                                    val candidate = deckList.getOrNull(nextIdx)
+                                                        ?.takeIf { it.id != latestSessionIdForPull }
+                                                    if (candidate?.id != spaceCornerTarget?.id) {
+                                                        spaceCornerTarget = candidate
+                                                        if (candidate != null) pullView.tickHaptic()
+                                                    }
+                                                } else if (spaceCornerTarget != null) {
+                                                    spaceCornerTarget = null
+                                                }
+                                            }
+                                        }
+                                    }
+                                } finally {
+                                    if (guardHeld) horizontalGuard.release()
+                                    if (locked && spaceDragging) {
+                                        spaceDragging = false
+                                        spaceCornerTarget = null
+                                        if (!spaceOpen) closeSpaceDeck()
+                                    }
+                                }
+                            }
+                        }
+                ) {
+                Column(Modifier.fillMaxWidth()) {
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .padding(start = 12.dp, end = 12.dp, top = 5.dp, bottom = 8.dp)
+                        .padding(start = 12.dp, end = 12.dp, top = 5.dp, bottom = if (!imeVisible && sessions.isNotEmpty()) 2.dp else 8.dp)
                         .clip(RoundedCornerShape(26.dp))
                         .background(Brand.Surface)
                         .border(0.7.dp, Brand.Border, RoundedCornerShape(26.dp))
@@ -2166,10 +2398,73 @@ fun ChatHome(
                         }
                     }
                 }
+                if (!imeVisible && sessions.isNotEmpty()) {
+                    val handleW by animateDpAsState(
+                        targetValue = if (spaceDragging) 54.dp else 38.dp,
+                        animationSpec = spring(dampingRatio = 0.78f, stiffness = 520f),
+                        label = "spaceHandleW"
+                    )
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) {
+                                pullView.tickHaptic()
+                                openSpaceDeck()
+                            }
+                            .padding(top = 5.dp, bottom = 7.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            Modifier
+                                .width(handleW)
+                                .height(3.5.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(if (spaceDragging) Brand.Navy.copy(alpha = 0.65f) else Color(0xFFD2D7E2))
+                        )
+                    }
+                }
+                }
+
+                // 上拉一拐秒切实时浮标（纯实色高对比，避免半透明糊字）
+                val cornerSession = spaceCornerTarget
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = cornerSession != null,
+                    enter = fadeIn(tween(120)) + scaleIn(initialScale = 0.88f, animationSpec = tween(140)),
+                    exit = fadeOut(tween(100)) + scaleOut(targetScale = 0.90f, animationSpec = tween(100)),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .offset(y = (-34).dp)
+                ) {
+                    val c = cornerSession
+                    val cAgent = c?.let { agents.firstOrNull { a -> a.id == it.agentId }?.name }.orEmpty()
+                    val cTitle = c?.title?.takeIf { it.isNotBlank() } ?: "新对话"
+                    val label = if (cAgent.isNotEmpty()) "松手直达 · $cAgent" else "松手直达 · $cTitle"
+                    Box(
+                        Modifier
+                            .shadow(10.dp, RoundedCornerShape(999.dp))
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Brand.Navy)
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            label,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                }
             }
             }
             }
             }
+        }
         }
     }
     }
