@@ -2834,9 +2834,8 @@ fun MessageRow(
             val digest = remember(m.id, m.content, smartDigest, m.failed) {
                 if (smartDigest && !m.failed && m.content.isNotBlank()) buildReplyDigest(m.content) else null
             }
-            var showFullInline by remember(m.id) { mutableStateOf(false) }
             if (m.content.isNotBlank() || m.atts.isEmpty()) {
-                if (digest != null && !showFullInline) {
+                if (digest != null) {
                     ReplyDigestView(
                         digest = digest,
                         raw = m.content.trim(),
@@ -2894,19 +2893,6 @@ fun MessageRow(
                             AppIcons.ShareOut(Brand.Subtle, 13.dp)
                             Spacer(Modifier.width(4.dp))
                             Text("分享", fontSize = 11.5.sp, color = Brand.Subtle)
-                        }
-                    }
-                    if (digest != null) {
-                        Row(
-                            Modifier.pressOutset(6.dp, 4.dp, RoundedCornerShape(6.dp)) {
-                                msgView.tickHaptic()
-                                showFullInline = !showFullInline
-                            },
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            AppIcons.DocLines(Brand.Subtle, 13.dp)
-                            Spacer(Modifier.width(4.dp))
-                            Text(if (showFullInline) "收起" else "展开", fontSize = 11.5.sp, color = Brand.Subtle)
                         }
                     }
                 }

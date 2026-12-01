@@ -3,6 +3,7 @@ package com.mtk.keyu
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -26,8 +27,11 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -160,15 +164,27 @@ private fun cleanSectionTitle(rawTitle: String): String {
     return if (t.length > 22) t.take(21) + "…" else t
 }
 
+private val REDUNDANT_SUB_PREFIX_RE = Regex("^(?:问题|说明|详情|现状|结论|原因|处理|方案|要点)[：:]\\s*")
+
 private fun sectionSummary(blocks: List<MdBlock>, title: String = ""): String {
     val candidates = blocks.filterNot { it is MdBlock.Heading || it is MdBlock.Divider }
     val cleanTitle = title.trim().trimEnd('…', '：', ':')
     for (idx in candidates.indices) {
         var raw = blockRawSummary(candidates[idx])
         if (raw.isEmpty()) continue
-        // 去掉与导读行标题重复的前缀（例如「分支与提交：5.6.0...」只保留「5.6.0...」）
+        // 去掉与导读标题重复的前缀（例如「分支与提交：5.6.0...」只保留「5.6.0...」）
         if (idx == 0 && cleanTitle.length >= 2 && raw.startsWith(cleanTitle)) {
             raw = raw.removePrefix(cleanTitle).trimStart('：', ':', ' ', '-', '—', '·')
+        }
+        // 去掉与标题语义重复的子标签前缀（例如标题含「问题」，摘要又以「问题：」开头）
+        if (idx == 0) {
+            val m = REDUNDANT_SUB_PREFIX_RE.find(raw)
+            if (m != null) {
+                val cue = m.value.trimEnd('：', ':', ' ')
+                if (cleanTitle.contains(cue) || cleanTitle.contains('：') || cleanTitle.contains(':')) {
+                    raw = raw.substring(m.range.last + 1).trim()
+                }
+            }
         }
         // 若当前块仅为「xxx：」引出语，优先拼接下一条实质子要点
         if (raw.isEmpty() || (raw.endsWith("：") || raw.endsWith(":")) && idx + 1 < candidates.size) {
@@ -420,10 +436,13 @@ private fun parseOrChoiceQuestion(text: String, id: String): DigestDecision? {
 }
 
 private fun cleanOptionLabel(raw: String): String {
-    var s = raw.replace(Regex("[（(]推荐[）)]"), "").trim()
+    var s = raw
+        .replace(Regex("[（(]推荐[）)]"), "")
+        .replace(Regex("^([A-D]|[1-4])\\s*[：:]\\s*"), "$1 ")
+        .trim()
     val stop = s.indexOfAny(charArrayOf('，', '。', '；', '—', '（', '('))
-    if (stop in 2..16) s = s.substring(0, stop).trim()
-    return if (s.length > 16) s.take(15) + "…" else s
+    if (stop in 2..18) s = s.substring(0, stop).trim()
+    return if (s.length > 18) s.take(17) + "…" else s
 }
 
 /** 对末尾独立提问段做保守抽取（例如无标题长文最后一句问是否排期/发版）。 */
@@ -625,62 +644,64 @@ internal fun ReplyDigestView(
     var sheetTabId by remember(raw) { mutableStateOf<String?>(null) }
     val picked = remember(raw) { mutableStateMapOf<String, DigestOption>() }
 
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (digest.layout == DigestLayout.FREEFORM_B3) {
             // 无标题野生长文自动退化为 B3：零改写原文渐隐预览 + 内容透视条 → 抽屉精读
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 156.dp)
-                    .clipToBounds()
-            ) {
-                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    digest.previewBlocks.forEach { b -> MdBlockView(b, api, atts) }
-                }
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Box(
                     Modifier
-                        .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .height(58.dp)
-                        .background(
-                            Brush.verticalGradient(
-                                0f to Color.White.copy(alpha = 0f),
-                                0.68f to Color.White.copy(alpha = 0.94f),
-                                1f to Color.White
-                            )
-                        )
-                )
-            }
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(Brand.SurfaceAlt)
-                    .border(0.7.dp, Brand.Border, RoundedCornerShape(11.dp))
-                    .clickable {
-                        view.tickHaptic()
-                        sheetTabId = DIGEST_FULL_TAB
+                        .heightIn(max = 152.dp)
+                        .clipToBounds()
+                ) {
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        digest.previewBlocks.forEach { b -> MdBlockView(b, api, atts) }
                     }
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    digest.xrayMeta,
-                    fontSize = 12.sp,
-                    color = Brand.Muted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    "抽屉精读",
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Brand.Navy,
-                )
-                Spacer(Modifier.width(2.dp))
-                AppIcons.ChevronRight(Brand.Navy, 14.dp)
+                    Box(
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(58.dp)
+                            .background(
+                                Brush.verticalGradient(
+                                    0f to Color.White.copy(alpha = 0f),
+                                    0.66f to Color.White.copy(alpha = 0.94f),
+                                    1f to Color.White
+                                )
+                            )
+                    )
+                }
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFFF4F5F9))
+                        .border(0.5.dp, Color(0xFFE8EBF2), RoundedCornerShape(10.dp))
+                        .clickable {
+                            view.tickHaptic()
+                            sheetTabId = DIGEST_FULL_TAB
+                        }
+                        .padding(horizontal = 11.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        digest.xrayMeta,
+                        fontSize = 12.sp,
+                        color = Brand.Muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "阅读全文",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Brand.Navy,
+                    )
+                    Spacer(Modifier.width(2.dp))
+                    AppIcons.ChevronRight(Brand.Navy, 12.dp)
+                }
             }
         } else {
             // 1. 首段结论（保留行内加粗、代码、可点链接）
@@ -689,7 +710,7 @@ internal fun ReplyDigestView(
                     Text(
                         inline(digest.leadMarkdown),
                         fontSize = 15.sp,
-                        lineHeight = 22.5.sp,
+                        lineHeight = 23.sp,
                         color = Brand.Ink,
                         maxLines = 4,
                         overflow = TextOverflow.Ellipsis,
@@ -697,24 +718,39 @@ internal fun ReplyDigestView(
                 }
             }
 
-            // 2. B1 轻盈要点扫读（无卡片外框，保留自然聊天呼吸感，最多 3 条）
+            // 2. B1 精致扫读要点（无外框，细圆点 + 克制色阶分层，最多 3 条）
             val scanItems = digest.sections.filter { it.summary.isNotEmpty() && it.summary != "点击查看详情" }.take(3)
             if (scanItems.isNotEmpty()) {
-                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Column(
+                    Modifier.fillMaxWidth().padding(start = 1.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     scanItems.forEach { sec ->
+                        val bulletText = remember(sec.title, sec.summary) {
+                            buildAnnotatedString {
+                                withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = Brand.Ink)) {
+                                    append(sec.title)
+                                }
+                                withStyle(SpanStyle(color = Brand.Subtle)) {
+                                    append("  ·  ")
+                                }
+                                withStyle(SpanStyle(color = Brand.Muted)) {
+                                    append(sec.summary)
+                                }
+                            }
+                        }
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
                             Box(
                                 Modifier
                                     .padding(top = 8.dp, end = 8.dp)
-                                    .size(4.5.dp)
+                                    .size(3.5.dp)
                                     .clip(CircleShape)
-                                    .background(Brand.Navy)
+                                    .background(Color(0xFFA2AAB9))
                             )
                             Text(
-                                inline("**${sec.title}**：${sec.summary}"),
-                                fontSize = 14.sp,
-                                lineHeight = 21.sp,
-                                color = Brand.InkSoft,
+                                bulletText,
+                                fontSize = 13.5.sp,
+                                lineHeight = 20.5.sp,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
@@ -724,27 +760,31 @@ internal fun ReplyDigestView(
                 }
             }
 
-            // 3. B1 紧凑目录胶囊行：点击任意章节拉出底部纯白抽屉精读
+            // 3. B1 单行精致目录芯片条（横向顺滑滚动，不出现孤立换行胶囊；点击直开抽屉精读）
             if (digest.sections.isNotEmpty()) {
-                val shown = digest.sections.take(5)
+                val shown = digest.sections.take(6)
                 val hasMore = digest.sections.size > shown.size
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
+                val chipShape = RoundedCornerShape(9.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .claimHorizontalGestures()
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     shown.forEach { sec ->
-                        val shortLabel = if (sec.title.length > 14) sec.title.take(13) + "…" else sec.title
+                        val shortLabel = if (sec.title.length > 12) sec.title.take(11) + "…" else sec.title
                         Row(
                             Modifier
-                                .clip(RoundedCornerShape(99.dp))
-                                .background(Brand.SurfaceAlt)
-                                .border(0.7.dp, Brand.Border, RoundedCornerShape(99.dp))
+                                .clip(chipShape)
+                                .background(Color(0xFFF3F4F8))
+                                .border(0.5.dp, Color(0xFFE7EAF1), chipShape)
                                 .clickable {
                                     view.tickHaptic()
                                     sheetTabId = sec.id
                                 }
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                                .padding(horizontal = 9.dp, vertical = 5.5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
@@ -759,24 +799,23 @@ internal fun ReplyDigestView(
                             if (sec.tag == "代码" || sec.tag == "表格" || sec.tag.endsWith("代码")) {
                                 Text(
                                     sec.tag,
-                                    fontSize = 10.5.sp,
+                                    fontSize = 10.sp,
                                     color = Brand.Subtle,
                                     maxLines = 1,
                                 )
                             }
-                            AppIcons.ChevronRight(Brand.Subtle, 12.dp)
+                            AppIcons.ChevronRight(Color(0xFFA3AAB9), 11.dp)
                         }
                     }
                     Row(
                         Modifier
-                            .clip(RoundedCornerShape(99.dp))
-                            .background(Color(0xFFF0F3FA))
-                            .border(0.7.dp, Color(0xFFD5DDF2), RoundedCornerShape(99.dp))
+                            .clip(chipShape)
+                            .background(Color(0xFFEDF1FA))
                             .clickable {
                                 view.tickHaptic()
                                 sheetTabId = DIGEST_FULL_TAB
                             }
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                            .padding(horizontal = 9.dp, vertical = 5.5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
@@ -787,7 +826,7 @@ internal fun ReplyDigestView(
                             color = Brand.Navy,
                             maxLines = 1,
                         )
-                        AppIcons.ChevronRight(Brand.Navy, 12.dp)
+                        AppIcons.ChevronRight(Brand.Navy, 11.dp)
                     }
                 }
             }
@@ -800,14 +839,15 @@ internal fun ReplyDigestView(
             }
         }
 
-        // 4. 待决策勾选卡（仅当检测到待决策项时出现）
+        // 4. 待决策勾选卡（克制浅灰底 + 极细描边，仅当检测到待决策项时出现）
         if (digest.decisions.isNotEmpty()) {
+            val cardShape = RoundedCornerShape(14.dp)
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(13.dp))
-                    .background(Color(0xFFF8FAFE))
-                    .border(0.9.dp, Color(0xFFD6DEF5), RoundedCornerShape(13.dp))
+                    .clip(cardShape)
+                    .background(Color(0xFFF8F9FC))
+                    .border(0.6.dp, Color(0xFFE4E7F0), cardShape)
                     .padding(horizontal = 12.dp, vertical = 10.dp)
             ) {
                 Row(
@@ -817,34 +857,25 @@ internal fun ReplyDigestView(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Text("待决策", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = Brand.Navy)
-                        Text(
-                            "${digest.decisions.size}",
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(Brand.Navy)
-                                .padding(horizontal = 6.dp, vertical = 1.dp)
-                        )
+                        Text("待决策", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Brand.InkSoft)
+                        Text("· ${digest.decisions.size}", fontSize = 11.5.sp, color = Brand.Subtle)
                     }
                     if (onFillInput != null) {
-                        Text("点选填入输入框", fontSize = 11.sp, color = Brand.Muted)
+                        Text("点选回填", fontSize = 11.sp, color = Brand.Subtle)
                     }
                 }
 
                 digest.decisions.forEachIndexed { idx, d ->
                     if (idx > 0) {
                         HorizontalDivider(
-                            color = Color(0xFFE4E9F6),
-                            thickness = 0.6.dp,
-                            modifier = Modifier.padding(vertical = 7.dp)
+                            color = Color(0xFFEAECEF),
+                            thickness = 0.5.dp,
+                            modifier = Modifier.padding(vertical = 8.dp)
                         )
                     } else {
-                        Spacer(Modifier.height(7.dp))
+                        Spacer(Modifier.height(8.dp))
                     }
                     Text(
                         d.question,
@@ -860,14 +891,15 @@ internal fun ReplyDigestView(
                     ) {
                         d.options.forEach { opt ->
                             val sel = picked[d.id]?.key == opt.key
+                            val optShape = RoundedCornerShape(9.dp)
                             Row(
                                 Modifier
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(optShape)
                                     .background(if (sel) Brand.Ink else Color.White)
                                     .border(
-                                        width = 0.8.dp,
-                                        color = if (sel) Brand.Ink else Color(0xFFD2D8E8),
-                                        shape = RoundedCornerShape(8.dp)
+                                        width = 0.6.dp,
+                                        color = if (sel) Brand.Ink else Color(0xFFDFE3EC),
+                                        shape = optShape
                                     )
                                     .clickable {
                                         view.tickHaptic()
@@ -882,9 +914,9 @@ internal fun ReplyDigestView(
                                             onFillInput(text)
                                         }
                                     }
-                                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                                    .padding(horizontal = 9.dp, vertical = 5.5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
                                 Text(
                                     opt.label,
@@ -898,8 +930,12 @@ internal fun ReplyDigestView(
                                     Text(
                                         "推荐",
                                         fontSize = 10.sp,
-                                        color = if (sel) Color(0xCCFFFFFF) else Brand.Navy,
+                                        color = if (sel) Color(0xD9FFFFFF) else Brand.Navy,
                                         fontWeight = FontWeight.Medium,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(if (sel) Color(0x28FFFFFF) else Color(0xFFEDF1FA))
+                                            .padding(horizontal = 4.dp, vertical = 1.dp)
                                     )
                                 }
                             }
@@ -986,54 +1022,55 @@ private fun ReplyDigestSheet(
                 Box(
                     Modifier
                         .fillMaxWidth()
-                        .padding(top = 8.dp, bottom = 4.dp, start = 14.dp, end = 8.dp)
+                        .padding(top = 8.dp, bottom = 2.dp, start = 16.dp, end = 8.dp)
                 ) {
                     Box(
                         Modifier
                             .align(Alignment.Center)
-                            .width(36.dp)
-                            .height(4.dp)
+                            .width(34.dp)
+                            .height(3.5.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFFDFE2E9))
+                            .background(Color(0xFFE1E4EC))
                     )
                     IconButton(
                         onClick = onDismiss,
-                        modifier = Modifier.align(Alignment.CenterEnd).size(32.dp)
+                        modifier = Modifier.align(Alignment.CenterEnd).size(30.dp)
                     ) {
-                        Icon(Icons.Default.Close, "关闭", tint = Brand.Muted, modifier = Modifier.size(19.dp))
+                        Icon(Icons.Default.Close, "关闭", tint = Brand.Subtle, modifier = Modifier.size(18.dp))
                     }
                 }
 
-                // 横向章节切换胶囊
+                // 横向章节切换芯片
                 LazyRow(
                     state = tabRowState,
-                    contentPadding = PaddingValues(horizontal = 14.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
                 ) {
                     items(tabs, key = { it.first }) { (id, label) ->
                         val sel = id == activeTab
+                        val tabShape = RoundedCornerShape(9.dp)
                         Text(
                             label,
                             fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
                             color = if (sel) Color.White else Brand.InkSoft,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
-                                .widthIn(max = 180.dp)
-                                .clip(RoundedCornerShape(99.dp))
-                                .background(if (sel) Brand.Ink else Brand.SurfaceAlt)
+                                .widthIn(max = 172.dp)
+                                .clip(tabShape)
+                                .background(if (sel) Brand.Ink else Color(0xFFF3F4F8))
                                 .clickable {
                                     view.tickHaptic()
                                     activeTab = id
                                 }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                .padding(horizontal = 11.dp, vertical = 5.5.dp)
                         )
                     }
                 }
 
-                HorizontalDivider(color = Brand.Border, thickness = 0.6.dp)
+                HorizontalDivider(color = Color(0xFFECEEF3), thickness = 0.5.dp)
 
                 // 正文阅读区：完全复用原生 Markdown 块渲染器
                 Column(
@@ -1041,7 +1078,7 @@ private fun ReplyDigestSheet(
                         .weight(1f)
                         .fillMaxWidth()
                         .verticalScroll(bodyScroll)
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     SelectionContainer {
