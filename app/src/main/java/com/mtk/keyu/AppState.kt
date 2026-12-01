@@ -78,7 +78,7 @@ object AppState {
     // ---- 单条消息/会话免打扰（持久化在 SharedPreferences，实时生效于通知与红点角标） ----
     val mutedIssues = mutableStateOf<Set<String>>(emptySet())
     val mutedSessions = mutableStateOf<Set<String>>(emptySet())
-    /** 聊天长回复 B1+B3 精读开关（默认开启，可在设置页关闭）。 */
+    /** 聊天长回复「极简纸张折缝」精读开关（默认开启，可在设置页关闭）。 */
     val smartDigestEnabled = mutableStateOf(true)
     @Volatile private var mutedIssuesSnap: Set<String> = emptySet()
     @Volatile private var mutedSessionsSnap: Set<String> = emptySet()
