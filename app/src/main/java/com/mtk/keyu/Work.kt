@@ -8,10 +8,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -24,18 +27,23 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -63,6 +71,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -73,6 +84,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Velocity
+import androidx.compose.ui.zIndex
 import kotlin.math.roundToInt
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -272,6 +285,92 @@ fun workUnreadOf(items: List<InboxItem>, muted: Set<String> = AppState.mutedIssu
 // 收件箱列表
 // ============================================================
 
+/** 为未出现在收件箱通知里的「进行中」任务构造轻量工作卡片条目，确保工作列表与活跃工作快切绝不漏掉正在干活的任务。 */
+private const val INPROG_ITEM_PREFIX = "inprog:"
+private fun InboxItem.isSynthInProgress() = id.startsWith(INPROG_ITEM_PREFIX)
+
+private fun buildRunningWorkGroups(
+    inboxItems: List<InboxItem>,
+    inProgRefs: List<InProgressRef>,
+    activeTasks: Map<String, PendingTask>,
+    childActiveTasks: Map<String, PendingTask>,
+): List<InboxGroup> {
+    val allByIssue = groupInbox(inboxItems, relevantOnly = false).associateBy { it.latest.issueId.ifEmpty { it.key } }
+    val picked = LinkedHashMap<String, InboxGroup>()
+    // 1. 已有收件箱分组且处于运行中 / 子任务运行中 / in_progress
+    for ((iid, g) in allByIssue) {
+        val isRun = iid in activeTasks || iid in childActiveTasks || g.latest.issueStatus == "in_progress" ||
+            inProgRefs.any { it.id == iid }
+        if (isRun) picked[iid] = g
+    }
+    // 2. 补齐未在收件箱出现（或旧通知已归档）的全区顶层进行中任务
+    for (ref in inProgRefs) {
+        if (ref.id.isEmpty() || ref.id in picked) continue
+        // 若是子任务且父任务已在列表中，则优先在父任务卡片体现「子任务运行中」，避免重复刷屏；若父任务不在列表则直接露出
+        if (ref.parentId.isNotEmpty() && ref.parentId in picked) continue
+        val synth = InboxItem(
+            id = INPROG_ITEM_PREFIX + ref.id,
+            type = "issue_in_progress",
+            issueId = ref.id,
+            issueIdentifier = ref.identifier,
+            title = ref.title.ifEmpty { ref.identifier.ifEmpty { "进行中任务" } },
+            body = "",
+            read = true,
+            archived = false,
+            createdAt = ref.updatedAt,
+            issueStatus = ref.status.ifEmpty { "in_progress" },
+            actorType = ref.assigneeType.ifEmpty { "agent" },
+            actorId = ref.assigneeId,
+            details = "",
+        )
+        picked[ref.id] = InboxGroup(key = ref.id, latest = synth, items = listOf(synth))
+    }
+    return picked.values.sortedWith(
+        compareByDescending<InboxGroup> { g ->
+            val iid = g.latest.issueId
+            when {
+                iid in activeTasks -> 3
+                iid in childActiveTasks -> 2
+                g.unread > 0 -> 1
+                else -> 0
+            }
+        }.thenByDescending { it.latest.createdAt }
+    )
+}
+
+/** 构造 72% 活跃工作快切浮层的有序工作列表：已完成未读 → 进行中（含实时运行态）→ 最近活跃。 */
+internal fun buildActiveWorkDeckGroups(
+    inboxItems: List<InboxItem>,
+    inProgRefs: List<InProgressRef>,
+    activeTasks: Map<String, PendingTask>,
+    childActiveTasks: Map<String, PendingTask>,
+    currentIssueId: String,
+): List<InboxGroup> {
+    val allGroups = groupInbox(inboxItems, relevantOnly = false)
+    val runningGroups = buildRunningWorkGroups(inboxItems, inProgRefs, activeTasks, childActiveTasks)
+    val merged = LinkedHashMap<String, InboxGroup>()
+    for (g in runningGroups) merged[g.latest.issueId.ifEmpty { g.key }] = g
+    for (g in allGroups) {
+        val iid = g.latest.issueId.ifEmpty { g.key }
+        if (iid.isNotEmpty() && iid !in merged) merged[iid] = g
+    }
+    return merged.values
+        .filter { it.latest.issueId.isNotEmpty() }
+        .sortedWith(
+            compareBy<InboxGroup> { g ->
+                val iid = g.latest.issueId
+                val running = iid in activeTasks || iid in childActiveTasks
+                when {
+                    g.unread > 0 && !running -> 0
+                    running -> 1
+                    iid == currentIssueId -> 2
+                    else -> 3
+                }
+            }.thenByDescending { it.latest.createdAt }
+        )
+        .take(18)
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WorkInbox(
@@ -286,13 +385,24 @@ fun WorkInbox(
     val prefs = remember { ctx.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE) }
     val scopeKey = remember(api.server, api.slug) { LocalStore.scopeOf(api, prefs) }
     val scope = rememberCoroutineScope()
+    var filterMode by remember(scopeKey) {
+        val saved = prefs.getString("work_filter_mode", null)
+        mutableStateOf(
+            when (saved) {
+                "relevant", "running", "all" -> saved
+                else -> if (relevantOnly) "relevant" else "all"
+            }
+        )
+    }
     var items by remember(scopeKey) {
         val initial = WorkCache.getInbox(scopeKey)
         mutableStateOf(initial)
     }
     var inProgressIds by remember(scopeKey) { mutableStateOf(WorkCache.inProgressIssueIds) }
+    var inProgressRefs by remember(scopeKey) { mutableStateOf(WorkCache.inProgressRefs) }
     var activeTasks by remember(scopeKey) { mutableStateOf(WorkCache.activeTasks) }
     var childActiveTasks by remember(scopeKey) { mutableStateOf(WorkCache.childActiveTasks) }
+    var liveSteps by remember(scopeKey) { mutableStateOf(WorkCache.liveStepByTaskId) }
     var menuGroup by remember { mutableStateOf<InboxGroup?>(null) }
     var shareGroup by remember { mutableStateOf<InboxGroup?>(null) }
     val myUserId = remember { prefs.getString("user_id", "").orEmpty() }
@@ -304,7 +414,7 @@ fun WorkInbox(
         if (synthIssueIds.isNotEmpty()) {
             prefs.edit().putStringSet("hidden_my_shares", hiddenShares() + synthIssueIds).apply()
         }
-        val real = ids.filterNot { it.startsWith(SHARE_ITEM_PREFIX) }
+        val real = ids.filterNot { it.startsWith(SHARE_ITEM_PREFIX) || it.startsWith(INPROG_ITEM_PREFIX) }
         if (real.isNotEmpty()) scope.launch { io { real.forEach { api.archiveInbox(it) } } }
     }
     val mutedIssues = AppState.mutedIssues.value
@@ -345,51 +455,82 @@ fun WorkInbox(
             myShareIds = shares.map { it.issueId }.toSet()
             inboxDef.await().map { mergeMyShares(it, shares, myUserId, hiddenShares()) to inProgDef.await() }
         }
-        res.onSuccess { (rawList, inProgRefs) ->
+        res.onSuccess { (rawList, inProgRefsList) ->
             val list = WorkCache.applyRecentReads(rawList)
-            val inProg = inProgRefs.map { it.id }.toSet()
-            val childrenByParent = inProgRefs.filter { it.parentId.isNotEmpty() }.groupBy({ it.parentId }, { it.id })
+            val inProg = inProgRefsList.map { it.id }.toSet()
+            val childrenByParent = inProgRefsList.filter { it.parentId.isNotEmpty() }.groupBy({ it.parentId }, { it.id })
             if (list != items) items = list
             WorkCache.setInbox(scopeKey, list)
             inProgressIds = inProg
+            inProgressRefs = inProgRefsList
             WorkCache.inProgressIssueIds = inProg
+            WorkCache.inProgressRefs = inProgRefsList
             AppState.workUnread.intValue = workUnreadOf(list)
             error = ""
-            // 并发查询靠前任务、进行中任务及其活跃子任务的智能体实时运行态，让卡片一眼可见「智能体正在工作」
-            val curGroups = groupInbox(list, relevantOnly)
+            // 并发查询靠前任务、全区进行中任务及其活跃子任务的实时运行态 + 最新执行步骤摘要
+            val curGroups = groupInbox(list, filterMode == "relevant")
             val visibleIssueIds = curGroups.take(16).mapNotNull { it.latest.issueId.takeIf { id -> id.isNotEmpty() } }
-            val childProbePairs = visibleIssueIds.flatMap { pid ->
-                childrenByParent[pid].orEmpty().map { cid -> pid to cid }
-            }
+            val childProbePairs = (visibleIssueIds + inProgRefsList.filter { it.parentId.isEmpty() }.map { it.id })
+                .distinct()
+                .flatMap { pid -> childrenByParent[pid].orEmpty().map { cid -> pid to cid } }
             val probeIds = buildList {
                 addAll(visibleIssueIds)
-                groupInbox(list, false).forEach { g ->
-                    if (g.latest.issueId in inProg) add(g.latest.issueId)
-                }
+                inProgRefsList.filter { it.parentId.isEmpty() }.forEach { add(it.id) }
                 childProbePairs.forEach { add(it.second) }
-            }.distinct().take(24)
+            }.distinct().take(28)
             if (probeIds.isNotEmpty()) {
                 scope.launch {
-                    val found = coroutineScope {
+                    val foundLists = coroutineScope {
                         probeIds.map { id ->
-                            async(Dispatchers.IO) { id to api.activeIssueTask(id) }
-                        }.awaitAll().mapNotNull { (id, task) -> task?.let { id to it } }.toMap()
+                            async(Dispatchers.IO) { id to api.activeIssueTasks(id) }
+                        }.awaitAll().toMap()
                     }
-                    val merged = WorkCache.activeTasks.toMutableMap()
+                    val mergedLists = WorkCache.activeTasksByIssue.toMutableMap()
+                    val mergedPrimary = WorkCache.activeTasks.toMutableMap()
                     probeIds.forEach { id ->
-                        val t = found[id]
-                        if (t != null) merged[id] = t else merged.remove(id)
+                        val tl = foundLists[id].orEmpty()
+                        if (tl.isNotEmpty()) {
+                            mergedLists[id] = tl
+                            mergedPrimary[id] = tl.first()
+                        } else {
+                            mergedLists.remove(id)
+                            mergedPrimary.remove(id)
+                        }
                     }
-                    WorkCache.activeTasks = merged
-                    activeTasks = merged
+                    WorkCache.activeTasksByIssue = mergedLists
+                    WorkCache.activeTasks = mergedPrimary
+                    activeTasks = mergedPrimary
 
                     val childActive = mutableMapOf<String, PendingTask>()
                     for ((pid, cid) in childProbePairs) {
-                        val t = found[cid] ?: continue
+                        val t = mergedPrimary[cid] ?: continue
                         if (pid !in childActive || t.status == "running") childActive[pid] = t
                     }
                     WorkCache.childActiveTasks = childActive
                     childActiveTasks = childActive
+
+                    // 为当前真正处于运行中的前 6 个任务补拉实时步骤摘要，卡片第二行直出正在做的具体步骤
+                    val runningList = (mergedPrimary.values + childActive.values)
+                        .distinctBy { it.taskId }
+                        .filter { it.status == "running" || it.status == "dispatched" }
+                        .take(6)
+                    if (runningList.isNotEmpty()) {
+                        val stepUpdates = coroutineScope {
+                            runningList.map { task ->
+                                async(Dispatchers.IO) {
+                                    val msgs = runCatching { api.taskMessages(task.taskId) }.getOrNull().orEmpty()
+                                    val digest = extractThinkingDigest(task, msgs)
+                                    task.taskId to liveStepHeadline(digest)
+                                }
+                            }.awaitAll().toMap()
+                        }
+                        if (stepUpdates.isNotEmpty()) {
+                            val nextSteps = WorkCache.liveStepByTaskId.toMutableMap()
+                            nextSteps.putAll(stepUpdates)
+                            WorkCache.liveStepByTaskId = nextSteps
+                            liveSteps = nextSteps
+                        }
+                    }
                 }
             }
             // 后台静默预取顶部未读/最新任务，点进去 0ms 秒开
@@ -416,11 +557,11 @@ fun WorkInbox(
         }
     }
 
-    LaunchedEffect(refreshKey, relevantOnly, AppState.resumeTick.intValue) {
+    LaunchedEffect(refreshKey, filterMode, AppState.resumeTick.intValue) {
         while (true) {
             load()
             val delayMs = when {
-                activeTasks.isNotEmpty() -> if (RealtimeClient.connected.value) 10_000L else 5_000L
+                activeTasks.isNotEmpty() || childActiveTasks.isNotEmpty() -> if (RealtimeClient.connected.value) 8_000L else 4_500L
                 RealtimeClient.connected.value -> 25_000L
                 else -> 10_000L
             }
@@ -430,73 +571,63 @@ fun WorkInbox(
         }
     }
 
-    val groups = remember(items, relevantOnly) { groupInbox(items, relevantOnly) }
+    // 列表运行时长每秒轻跳，让进行中卡片上的耗时活起来
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(activeTasks.isNotEmpty() || childActiveTasks.isNotEmpty()) {
+        if (activeTasks.isEmpty() && childActiveTasks.isEmpty()) return@LaunchedEffect
+        while (true) {
+            delay(1000L)
+            nowMs = System.currentTimeMillis()
+        }
+    }
 
-    Column(Modifier.fillMaxSize().background(Color.White)) {
+    val runningGroups = remember(items, inProgressRefs, activeTasks, childActiveTasks) {
+        buildRunningWorkGroups(items, inProgressRefs, activeTasks, childActiveTasks)
+    }
+    val activeRunningCount = remember(activeTasks, childActiveTasks, runningGroups) {
+        val liveIds = (activeTasks.keys + childActiveTasks.keys).distinct()
+        if (liveIds.isNotEmpty()) liveIds.size else runningGroups.size
+    }
+    val groups = remember(items, filterMode, runningGroups) {
+        when (filterMode) {
+            "running" -> runningGroups
+            "all" -> groupInbox(items, relevantOnly = false)
+            else -> groupInbox(items, relevantOnly = true)
+        }
+    }
+
+    Column(Modifier.fillMaxSize().background(Color(0xFFF6F7FA))) {
         val filterView = androidx.compose.ui.platform.LocalView.current
-        val filterProgress by androidx.compose.animation.core.animateFloatAsState(
-            targetValue = if (relevantOnly) 0f else 1f,
-            animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.80f, stiffness = 480f),
-            label = "workFilter"
-        )
         Row(
-            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 8.dp),
+            Modifier
+                .fillMaxWidth()
+                .background(Color.White)
+                .padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 9.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            SpringDualPill(
-                progress = filterProgress,
-                cornerRadius = 17.dp,
-                pad = 2.5.dp,
-                left = {
-                    Text(
-                        "与我相关",
-                        fontSize = 12.5.sp,
-                        fontWeight = if (relevantOnly) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (relevantOnly) Brand.Ink else Brand.Muted,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) {
-                                if (!relevantOnly) {
-                                    filterView.tickHaptic()
-                                    onRelevantChange(true)
-                                }
-                            }
-                            .padding(horizontal = 13.dp, vertical = 5.dp)
-                    )
-                },
-                right = {
-                    Text(
-                        "全部",
-                        fontSize = 12.5.sp,
-                        fontWeight = if (!relevantOnly) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (!relevantOnly) Brand.Ink else Brand.Muted,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) {
-                                if (relevantOnly) {
-                                    filterView.tickHaptic()
-                                    onRelevantChange(false)
-                                }
-                            }
-                            .padding(horizontal = 13.dp, vertical = 5.dp)
-                    )
+            WorkThreeModeFilterBar(
+                selected = filterMode,
+                runningCount = activeRunningCount,
+                onSelect = { next ->
+                    if (next != filterMode) {
+                        filterView.tickHaptic()
+                        filterMode = next
+                        prefs.edit().putString("work_filter_mode", next).apply()
+                        if (next == "relevant") onRelevantChange(true)
+                        else if (next == "all") onRelevantChange(false)
+                    }
                 }
             )
             Spacer(Modifier.weight(1f))
             if (error.isNotEmpty()) {
                 Text(
-                    if (items.isNotEmpty()) "离线 · 显示已缓存" else "网络异常，稍后重试",
+                    if (items.isNotEmpty()) "离线" else "网络异常",
                     fontSize = 11.sp,
                     color = if (items.isNotEmpty()) Brand.Muted else Brand.Danger
                 )
             }
         }
+        HorizontalDivider(color = Color(0xFFECEEF3), thickness = 0.5.dp)
 
         PullToRefreshBox(
             isRefreshing = refreshing,
@@ -504,57 +635,85 @@ fun WorkInbox(
             modifier = Modifier.weight(1f).fillMaxWidth()
         ) {
             when {
-                loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = Brand.Lavender)
-                }
+                loading -> ChatSyncSkeleton()
                 groups.isEmpty() -> Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(top = 160.dp)) {
-                        Text("暂无动态", fontSize = 15.sp, color = Brand.InkSoft, fontWeight = FontWeight.Medium)
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(top = 150.dp, start = 28.dp, end = 28.dp)) {
+                        Text(
+                            if (filterMode == "running") "当前没有进行中的工作" else "暂无动态",
+                            fontSize = 15.sp,
+                            color = Brand.InkSoft,
+                            fontWeight = FontWeight.Medium
+                        )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            if (relevantOnly) "有人 @你、派任务给你或智能体回复时会出现在这里" else "收件箱是空的",
-                            fontSize = 12.sp, color = Brand.Subtle
+                            when (filterMode) {
+                                "running" -> "有智能体正在执行或状态为进行中的任务会实时汇总在这里"
+                                "relevant" -> "有人 @你、派任务给你或智能体回复时会出现在这里"
+                                else -> "收件箱是空的"
+                            },
+                            fontSize = 12.sp,
+                            color = Brand.Subtle,
+                            textAlign = TextAlign.Center
                         )
                     }
                 }
-                else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
-                    items(groups, key = { it.key }) { g ->
-                        SwipeArchiveRow(onArchive = {
-                            val ids = g.items.map { it.id }.toSet()
-                            items = items.filterNot { it.id in ids }
-                            WorkCache.setInbox(scopeKey, items)
-                            AppState.workUnread.intValue = workUnreadOf(items)
-                            archiveIds(ids)
-                        }) {
-                            val issId = g.latest.issueId
-                            val muteKey = issId.ifEmpty { g.key }
+                else -> LazyColumn(
+                    Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(9.dp)
+                ) {
+                    itemsIndexed(groups, key = { _, g -> g.key }) { idx, g ->
+                        val issId = g.latest.issueId
+                        val muteKey = issId.ifEmpty { g.key }
+                        val canArchive = !g.latest.isSynthInProgress()
+                        val openCard = {
+                            val targetIssueId = g.latest.issueId
+                            if (targetIssueId.isNotEmpty() && !g.latest.isSynthInProgress()) {
+                                val allGroupIds = items.filter { it.issueId == targetIssueId }.map { it.id }.toSet()
+                                val unreadIds = items.filter { !it.read && it.issueId == targetIssueId }.map { it.id }
+                                items = WorkCache.markReadLocally(scopeKey, targetIssueId, allGroupIds, items)
+                                if (unreadIds.isNotEmpty()) {
+                                    scope.launch { io { api.markIssueInboxRead(targetIssueId, unreadIds) } }
+                                }
+                            } else if (!g.latest.isSynthInProgress()) {
+                                val allGroupIds = g.items.map { it.id }.toSet()
+                                val unreadIds = g.items.filter { !it.read }.map { it.id }
+                                items = WorkCache.markReadLocally(scopeKey, "", allGroupIds, items)
+                                if (unreadIds.isNotEmpty()) {
+                                    scope.launch { io { api.markIssueInboxRead("", unreadIds) } }
+                                }
+                            }
+                            onOpen(g)
+                        }
+                        val effTask = issId.takeIf { it.isNotEmpty() }?.let { activeTasks[it] ?: childActiveTasks[it] }
+                        val liveStep = effTask?.let { liveSteps[it.taskId] }
+                        val cardContent: @Composable () -> Unit = {
                             InboxCard(
                                 g = g,
                                 inProgress = issId.isNotEmpty() && (issId in inProgressIds || g.latest.issueStatus == "in_progress"),
                                 activeTask = issId.takeIf { it.isNotEmpty() }?.let { activeTasks[it] },
                                 childActiveTask = issId.takeIf { it.isNotEmpty() }?.let { childActiveTasks[it] },
+                                liveStepLabel = liveStep,
+                                nowMs = nowMs,
+                                phaseOffset = (idx * 0.27f) % 1f,
                                 muted = muteKey in mutedIssues,
                                 mine = issId.isNotEmpty() && issId in myShareIds,
-                                onLongPress = { menuGroup = g }
-                            ) {
-                                // 乐观标记该任务全部通知已读，并立刻同步服务端持久化（绝不回弹）
-                                val targetIssueId = g.latest.issueId
-                                val allGroupIds = if (targetIssueId.isNotEmpty()) {
-                                    items.filter { it.issueId == targetIssueId }.map { it.id }.toSet()
-                                } else {
-                                    g.items.map { it.id }.toSet()
-                                }
-                                val unreadIds = if (targetIssueId.isNotEmpty()) {
-                                    items.filter { !it.read && it.issueId == targetIssueId }.map { it.id }
-                                } else {
-                                    g.items.filter { !it.read }.map { it.id }
-                                }
-                                items = WorkCache.markReadLocally(scopeKey, targetIssueId, allGroupIds, items)
-                                if (unreadIds.isNotEmpty() || targetIssueId.isNotEmpty()) {
-                                    scope.launch { io { api.markIssueInboxRead(targetIssueId, unreadIds) } }
-                                }
-                                onOpen(g)
+                                onLongPress = { if (!g.latest.isSynthInProgress()) menuGroup = g },
+                                onClick = openCard
+                            )
+                        }
+                        if (canArchive) {
+                            SwipeArchiveRow(onArchive = {
+                                val ids = g.items.map { it.id }.toSet()
+                                items = items.filterNot { it.id in ids }
+                                WorkCache.setInbox(scopeKey, items)
+                                AppState.workUnread.intValue = workUnreadOf(items)
+                                archiveIds(ids)
+                            }) {
+                                cardContent()
                             }
+                        } else {
+                            cardContent()
                         }
                     }
                 }
@@ -675,13 +834,59 @@ object WorkCache {
     /** 我从聊天发起的分享（工作 id 集合用于「我发起」标签；列表用于拉取失败时沿用）。 */
     @Volatile var myShares: List<ChatShare> = emptyList()
     @Volatile var inProgressIssueIds: Set<String> = emptySet()
+    @Volatile var inProgressRefs: List<InProgressRef> = emptyList()
     @Volatile var activeTasks: Map<String, PendingTask> = emptyMap()
+    @Volatile var activeTasksByIssue: Map<String, List<PendingTask>> = emptyMap()
     @Volatile var childActiveTasks: Map<String, PendingTask> = emptyMap()
+    @Volatile var liveStepByTaskId: Map<String, String> = emptyMap()
     private val issues = java.util.concurrent.ConcurrentHashMap<String, IssueBrief>()
     private val timelines = java.util.concurrent.ConcurrentHashMap<String, List<TimelineEntry>>()
     private val lastSyncedMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val recentlyReadAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val commentThinking = java.util.concurrent.ConcurrentHashMap<String, Pair<List<ThinkingNode>, Long?>>()
+    private val finishedTaskCache = java.util.concurrent.ConcurrentHashMap<String, Triple<String, List<ThinkingNode>, Long?>>()
     private val prefetchMutex = kotlinx.coroutines.sync.Mutex()
+
+    /** 记录某智能体在当前任务上刚刚完成的思考节点，待对应评论落入时间线后自动挂载可折叠思考过程。 */
+    fun saveFinishedTaskThinking(issueId: String, agentId: String, taskId: String, nodes: List<ThinkingNode>, elapsedMs: Long?) {
+        if (issueId.isEmpty() || nodes.isEmpty()) return
+        finishedTaskCache["$issueId|$agentId"] = Triple(taskId, nodes, elapsedMs)
+        if (taskId.isNotEmpty()) LocalStore.saveThinking(taskId, nodes)
+    }
+
+    /** 尝试将刚结束任务的思考过程绑定到对应智能体最新产出的评论上。 */
+    fun bindFinishedThinkingToComment(issueId: String, comment: TimelineEntry) {
+        if (comment.kind != "comment" || comment.actorType != "agent") return
+        if (commentThinking.containsKey(comment.id)) return
+        val key = "$issueId|${comment.actorId}"
+        val hit = finishedTaskCache.remove(key) ?: finishedTaskCache.remove("$issueId|") ?: return
+        commentThinking[comment.id] = hit.second to hit.third
+    }
+
+    fun getCommentThinking(commentId: String): Pair<List<ThinkingNode>, Long?>? = commentThinking[commentId]
+
+    fun setActiveTasks(issueId: String, tasks: List<PendingTask>) {
+        if (issueId.isEmpty()) return
+        val nextList = activeTasksByIssue.toMutableMap()
+        val nextPrimary = activeTasks.toMutableMap()
+        if (tasks.isNotEmpty()) {
+            nextList[issueId] = tasks
+            nextPrimary[issueId] = tasks.first()
+        } else {
+            nextList.remove(issueId)
+            nextPrimary.remove(issueId)
+        }
+        activeTasksByIssue = nextList
+        activeTasks = nextPrimary
+    }
+
+    fun setLiveStep(taskId: String, step: String) {
+        if (taskId.isEmpty() || step.isBlank()) return
+        if (liveStepByTaskId[taskId] == step) return
+        val next = liveStepByTaskId.toMutableMap()
+        next[taskId] = step
+        liveStepByTaskId = next
+    }
 
     /** 本地乐观标已读并记录 10 秒保护窗，防止刚点进详情马上返回时被旧拉取覆盖回弹。 */
     fun markReadLocally(
@@ -791,11 +996,121 @@ object WorkCache {
     fun clear() {
         items = emptyList()
         inProgressIssueIds = emptySet()
+        inProgressRefs = emptyList()
         activeTasks = emptyMap()
+        activeTasksByIssue = emptyMap()
         childActiveTasks = emptyMap()
+        liveStepByTaskId = emptyMap()
         issues.clear()
         timelines.clear()
         lastSyncedMs.clear()
+        commentThinking.clear()
+        finishedTaskCache.clear()
+    }
+}
+
+/** 工作列表三态极简筛选胶囊：与我相关 / 进行中(N) / 全部。 */
+@Composable
+private fun WorkThreeModeFilterBar(
+    selected: String,
+    runningCount: Int,
+    onSelect: (String) -> Unit,
+) {
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(18.dp))
+            .background(Color(0xFFF3F4F8))
+            .padding(2.5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        val tabs = listOf("relevant" to "与我相关", "running" to "进行中", "all" to "全部")
+        tabs.forEach { (key, label) ->
+            val active = selected == key
+            Row(
+                Modifier
+                    .clip(CircleShape)
+                    .then(
+                        if (active) Modifier
+                            .shadow(1.5.dp, CircleShape, ambientColor = Color(0x141B2550), spotColor = Color(0x141B2550))
+                            .background(Color.White)
+                        else Modifier
+                    )
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { onSelect(key) }
+                    .padding(horizontal = 12.dp, vertical = 5.5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    label,
+                    fontSize = 12.5.sp,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (active) Brand.Ink else Brand.Muted,
+                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                )
+                if (key == "running" && runningCount > 0) {
+                    Box(
+                        Modifier
+                            .clip(CircleShape)
+                            .background(if (active) Brand.LavenderSoft else Color(0xFFE7EBF6))
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "$runningCount",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Brand.Navy,
+                            style = TextStyle(
+                                fontFeatureSettings = "tnum",
+                                platformStyle = PlatformTextStyle(includeFontPadding = false)
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 卡片第二行极细冷靛旋转微环（统一替代旧版绿点与粗糙系统转圈）。 */
+@Composable
+internal fun MiniIndigoSpinner(size: androidx.compose.ui.unit.Dp = 11.5.dp) {
+    val tr = rememberInfiniteTransition(label = "miniIndigoSpin")
+    val angle by tr.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(1100, easing = LinearEasing)),
+        label = "miniAngle"
+    )
+    Canvas(Modifier.size(size)) {
+        val sw = 1.4.dp.toPx()
+        val inset = sw / 2f
+        val arcSize = Size(this.size.width - sw, this.size.height - sw)
+        drawCircle(
+            color = Color(0xFFE2E6F2),
+            radius = (this.size.minDimension - sw) / 2f,
+            style = Stroke(sw)
+        )
+        rotate(angle) {
+            drawArc(
+                brush = Brush.sweepGradient(
+                    0.0f to Color.Transparent,
+                    0.2f to Brand.Lavender,
+                    0.48f to Color(0xFF3B52A8),
+                    0.62f to Color.Transparent
+                ),
+                startAngle = 0f,
+                sweepAngle = 175f,
+                useCenter = false,
+                topLeft = Offset(inset, inset),
+                size = arcSize,
+                style = Stroke(sw, cap = StrokeCap.Round)
+            )
+        }
     }
 }
 
@@ -842,11 +1157,12 @@ private fun SwipeArchiveRow(onArchive: () -> Unit, content: @Composable () -> Un
     val offsetX = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
 
-    Box(Modifier.fillMaxWidth()) {
+    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(15.dp))) {
         if (offsetX.value < -1f) {
             Box(
                 Modifier
                     .matchParentSize()
+                    .clip(RoundedCornerShape(15.dp))
                     .background(Brand.LavenderSoft)
                     .padding(end = 20.dp),
                 contentAlignment = Alignment.CenterEnd
@@ -911,13 +1227,17 @@ private fun SwipeArchiveRow(onArchive: () -> Unit, content: @Composable () -> Un
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun InboxCard(
+internal fun InboxCard(
     g: InboxGroup,
     inProgress: Boolean,
     activeTask: PendingTask?,
     childActiveTask: PendingTask?,
+    liveStepLabel: String? = null,
+    nowMs: Long = System.currentTimeMillis(),
+    phaseOffset: Float = 0f,
     muted: Boolean = false,
     mine: Boolean = false,
+    isCurrent: Boolean = false,
     onLongPress: () -> Unit = {},
     onClick: () -> Unit,
 ) {
@@ -932,100 +1252,107 @@ private fun InboxCard(
     val isChildOnly = activeTask == null && childActiveTask != null
     val isQueued = effectiveTask?.status == "queued" || effectiveTask?.status == "waiting_local_directory"
     val showInProgress = agentWorking || inProgress
-    val workingAgentName = remember(effectiveTask?.chatSessionId, i.actorType, actor) {
-        effectiveTask?.chatSessionId?.takeIf { it.isNotEmpty() }?.let { AppState.agent(it)?.name }
-            ?: if (i.actorType == "agent") actor else "智能体"
+    val workingAgentId = effectiveTask?.chatSessionId.orEmpty()
+    val workingAgentObj = remember(workingAgentId) {
+        workingAgentId.takeIf { it.isNotEmpty() }?.let { AppState.agent(it) }
+    }
+    val workingAgentName = workingAgentObj?.name
+        ?: if (i.actorType == "agent") actor else "智能体"
+    val elapsedSec = remember(effectiveTask?.createdAt, nowMs) {
+        val start = parseEpochMs(effectiveTask?.createdAt) ?: return@remember 0L
+        ((nowMs - start) / 1000L).coerceAtLeast(0L)
     }
     val noFontPad = PlatformTextStyle(includeFontPadding = false)
-    val pulseAlpha = if (agentWorking) {
-        val tr = rememberInfiniteTransition(label = "agent_work_pulse")
-        tr.animateFloat(
-            initialValue = 0.45f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse),
-            label = "dot_alpha"
-        ).value
-    } else 1f
+    val cardShape = RoundedCornerShape(15.dp)
+    val isProminent = agentWorking || unread
+    val borderColor = if (unread && !agentWorking) Color(0xFFDFE3F0) else Color(0xFFE7EAF0)
+    val shadowElev = if (isProminent) 3.dp else 1.dp
+    val spotTint = if (isProminent) Color(0x161B2550) else Color(0x0D0C0D10)
 
-    val rowBg = when {
-        agentWorking -> Color(0xFFF4FBF7)
-        unread -> Brand.SurfaceAlt
-        else -> Color.White
-    }
-    Column(Modifier.fillMaxWidth().background(rowBg)) {
+    // 统一纯白极简高对比卡片（彻底去绿，与活跃会话浮层 100% 视觉同源：运行中用上边框冷靛流光 + 第二行实时步骤）
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .shadow(elevation = shadowElev, shape = cardShape, ambientColor = spotTint, spotColor = spotTint)
+            .clip(cardShape)
+            .background(Color.White)
+            .border(if (unread) 0.85.dp else 0.7.dp, borderColor, cardShape)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onLongPress()
+                }
+            )
+    ) {
+        if (agentWorking) {
+            AnimatedTopBorderIndigoGlint(
+                phaseOffset = phaseOffset,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(7.dp)
+            )
+        }
         Row(
             Modifier
                 .fillMaxWidth()
-                .combinedClickable(
-                    onClick = onClick,
-                    onLongClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onLongPress()
-                    }
-                )
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 13.dp, vertical = 11.5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(Modifier.size(44.dp)) {
-                Avatar(actor, WorkText.actorAvatar(i.actorType, i.actorId), size = 44.dp)
-                if (agentWorking) {
-                    Box(
-                        Modifier
-                            .align(Alignment.BottomEnd)
-                            .size(13.dp)
-                            .clip(CircleShape)
-                            .background(Color.White)
-                            .padding(2.dp)
-                    ) {
-                        Box(
-                            Modifier
-                                .fillMaxSize()
-                                .alpha(pulseAlpha)
-                                .clip(CircleShape)
-                                .background(Color(0xFF12A150))
-                        )
-                    }
-                }
-            }
-            Spacer(Modifier.width(12.dp))
+            val avatarName = if (agentWorking && workingAgentObj != null) workingAgentObj.name else actor
+            val avatarUrl = if (agentWorking && workingAgentObj != null) workingAgentObj.avatarUrl else WorkText.actorAvatar(i.actorType, i.actorId)
+            Avatar(avatarName, avatarUrl, size = 42.dp)
+            Spacer(Modifier.width(11.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                  Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        i.title.ifEmpty { "（无标题）" },
-                        fontSize = 15.5.sp,
-                        lineHeight = 21.sp,
-                        fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Medium,
-                        color = Brand.Ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = TextStyle(platformStyle = noFontPad),
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    if (mine) {
-                        Spacer(Modifier.width(6.dp))
+                    Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            "我发起",
-                            fontSize = 11.sp,
-                            lineHeight = 14.sp,
-                            color = Brand.Subtle,
+                            i.title.ifEmpty { "（无标题）" },
+                            fontSize = 15.sp,
+                            lineHeight = 20.sp,
+                            fontWeight = if (unread || agentWorking) FontWeight.SemiBold else FontWeight.Medium,
+                            color = Brand.Ink,
                             maxLines = 1,
-                            softWrap = false,
-                            style = TextStyle(platformStyle = noFontPad)
+                            overflow = TextOverflow.Ellipsis,
+                            style = TextStyle(platformStyle = noFontPad),
+                            modifier = Modifier.weight(1f, fill = false)
                         )
+                        if (isCurrent) {
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "· 当前",
+                                fontSize = 11.sp,
+                                color = Brand.Navy,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
+                                style = TextStyle(platformStyle = noFontPad)
+                            )
+                        } else if (mine) {
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "我发起",
+                                fontSize = 11.sp,
+                                lineHeight = 14.sp,
+                                color = Brand.Subtle,
+                                maxLines = 1,
+                                softWrap = false,
+                                style = TextStyle(platformStyle = noFontPad)
+                            )
+                        }
                     }
-                  }
-                    // 状态不再用彩色胶囊挤标题：工作中由头像角标脉冲 + 第二行绿字表达；进行中仅留时间旁一个小点
                     if (!agentWorking && showInProgress) {
-                        Spacer(Modifier.width(8.dp))
-                        Box(Modifier.size(6.dp).background(Color(0xFFD98200), CircleShape))
+                        Spacer(Modifier.width(6.dp))
+                        Box(Modifier.size(6.dp).background(Brand.Lavender, CircleShape))
                     }
                     Spacer(Modifier.width(8.dp))
                     Text(
                         timeLabel(i.createdAt),
                         fontSize = 11.5.sp,
                         lineHeight = 16.sp,
-                        color = Brand.Subtle,
+                        fontWeight = if (unread) FontWeight.Medium else FontWeight.Normal,
+                        color = if (unread && !muted) Brand.Navy else Brand.Subtle,
                         maxLines = 1,
                         softWrap = false,
                         style = TextStyle(platformStyle = noFontPad)
@@ -1035,22 +1362,50 @@ private fun InboxCard(
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     if (agentWorking) {
                         val prefix = if (isChildOnly) "子任务 · " else ""
-                        Text(
-                            if (isQueued) "${prefix}$workingAgentName 排队待处理…" else "${prefix}$workingAgentName 正在工作…",
-                            fontSize = 13.sp,
-                            lineHeight = 18.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = Color(0xFF0E8A44),
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                            style = TextStyle(platformStyle = noFontPad),
-                            modifier = Modifier.weight(1f)
-                        )
+                        val stepText = when {
+                            !liveStepLabel.isNullOrBlank() -> "${prefix}$liveStepLabel"
+                            isQueued -> "${prefix}${foldDisplayName(workingAgentName, 10)} · 排队待处理"
+                            else -> "${prefix}${foldDisplayName(workingAgentName, 10)} · 正在处理"
+                        }
+                        val durSuffix = if (elapsedSec > 0L) " · ${formatDurationSec(elapsedSec)}" else ""
+                        MiniIndigoSpinner(11.5.dp)
+                        Spacer(Modifier.width(6.dp))
+                        Row(
+                            Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                stepText,
+                                fontSize = 12.5.sp,
+                                lineHeight = 17.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Brand.Navy,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                style = TextStyle(platformStyle = noFontPad),
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (durSuffix.isNotEmpty()) {
+                                Text(
+                                    durSuffix,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 17.5.sp,
+                                    color = Brand.Subtle,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    style = TextStyle(fontFeatureSettings = "tnum", platformStyle = noFontPad)
+                                )
+                            }
+                        }
                     } else {
+                        val summaryLine = when {
+                            i.isSynthInProgress() -> "${foldDisplayName(actor, 12)} · 进行中"
+                            preview != null && i.type in setOf("new_comment", "mentioned") -> "$actor：$preview"
+                            else -> "$actor ${WorkText.inboxVerb(i)}" + (preview?.let { "：$it" } ?: "")
+                        }
                         Text(
-                            if (preview != null && i.type in setOf("new_comment", "mentioned")) "$actor：$preview"
-                            else "$actor ${WorkText.inboxVerb(i)}" + (preview?.let { "：$it" } ?: ""),
+                            summaryLine,
                             fontSize = 13.sp,
                             lineHeight = 18.sp,
                             color = if (failed) Brand.Danger else Brand.Muted,
@@ -1070,17 +1425,12 @@ private fun InboxCard(
                         if (muted) {
                             Box(Modifier.size(7.dp).clip(CircleShape).background(Color(0xFFC2C7D2)))
                         } else {
-                            CountBadge(g.unread)
+                            CountBadge(g.unread, bg = Brand.Navy)
                         }
                     }
                 }
             }
         }
-        HorizontalDivider(
-            modifier = Modifier.padding(start = 72.dp, end = 16.dp),
-            color = Color(0xFFF0F1F4),
-            thickness = 0.5.dp
-        )
     }
 }
 
@@ -1250,6 +1600,7 @@ fun IssueScreen(
     identifierHint: String,
     onBack: () -> Unit,
     onOpenChild: (String, String, String) -> Unit = { _, _, _ -> },
+    onSwitchIssue: (String, String, String) -> Unit = { _, _, _ -> },
     onAuthExpired: () -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -1270,14 +1621,25 @@ fun IssueScreen(
     var issue by remember(issueId) { mutableStateOf(WorkCache.getIssue(scopeKey, issueId)) }
     var entries by remember(issueId) { mutableStateOf(WorkCache.getTimeline(scopeKey, issueId)) }
     var children by remember(issueId) { mutableStateOf(listOf<ChildIssueBrief>()) }
+    var activeChildTasks by remember(issueId) { mutableStateOf(listOf<Pair<ChildIssueBrief, PendingTask>>()) }
     var pendingLocalComment by remember(issueId) { mutableStateOf<TimelineEntry?>(null) }
     var visibleLimit by remember(issueId) { mutableIntStateOf(25) }
     var unreadNewIds by remember(issueId) { mutableStateOf(listOf<String>()) }
-    var active by remember(issueId) { mutableStateOf<PendingTask?>(null) }
-    var liveMsgs by remember(issueId) { mutableStateOf(listOf<TaskMsg>()) }
+    var activeTasks by remember(issueId) {
+        mutableStateOf(
+            WorkCache.activeTasksByIssue[issueId].orEmpty()
+                .ifEmpty { listOfNotNull(WorkCache.activeTasks[issueId]) }
+        )
+    }
+    val active = activeTasks.firstOrNull()
+    var liveMsgsByTask by remember(issueId) { mutableStateOf<Map<String, List<TaskMsg>>>(emptyMap()) }
     var loading by remember(issueId) { mutableStateOf(entries.isEmpty()) }
     var error by remember(issueId) { mutableStateOf("") }
     var showDrawer by remember(issueId) { mutableStateOf(false) }
+    var workDeckOpen by remember(issueId) { mutableStateOf(false) }
+    val workDeckProgress = remember(issueId) { Animatable(0f) }
+    var workDeckDragging by remember(issueId) { mutableStateOf(false) }
+    val smartDigest = AppState.smartDigestEnabled.value
     var inputField by remember(issueId) {
         val draft = LocalStore.loadDraft(scopeKey, "issue:$issueId")
         mutableStateOf(TextFieldValue(draft, TextRange(draft.length)))
@@ -1360,10 +1722,23 @@ fun IssueScreen(
         }
     }
 
-    // 加载子任务（供右侧边栏展示）
-    LaunchedEffect(issueId, showDrawer) {
+    // 加载子任务并探测是否有活跃子任务正在执行（供流底轻露出与右侧边栏展示）
+    LaunchedEffect(issueId, showDrawer, activeTasks.size) {
         if (showDrawer || children.isEmpty()) {
-            io { api.childIssues(issueId) }.onSuccess { children = it }
+            io { api.childIssues(issueId) }.onSuccess { list ->
+                children = list
+                val inProgChildren = list.filter { it.status == "in_progress" }.take(6)
+                if (inProgChildren.isNotEmpty()) {
+                    val runningKids = coroutineScope {
+                        inProgChildren.map { c ->
+                            async(Dispatchers.IO) { c to api.activeIssueTask(c.id) }
+                        }.awaitAll().mapNotNull { (c, t) -> t?.let { c to it } }
+                    }
+                    activeChildTasks = runningKids
+                } else {
+                    activeChildTasks = emptyList()
+                }
+            }
         }
     }
 
@@ -1435,12 +1810,12 @@ fun IssueScreen(
                         if (round % 4 == 0 || issue == null) api.issue(issueId) else issue
                     }
                     val tlDef = async(Dispatchers.IO) { api.timeline(issueId) }
-                    val actDef = async(Dispatchers.IO) { api.activeIssueTask(issueId) }
+                    val actDef = async(Dispatchers.IO) { api.activeIssueTasks(issueId) }
                     prepDef.await()
                     Triple(issDef.await(), tlDef.await(), actDef.await())
                 }
             }
-            fetched.onSuccess { (iss, tl, act) ->
+            fetched.onSuccess { (iss, tl, nextActs) ->
                 if (iss != null && iss != issue) {
                     issue = iss
                     WorkCache.setIssue(scopeKey, iss)
@@ -1450,7 +1825,22 @@ fun IssueScreen(
                 }
                 val tail = tl.lastOrNull()?.id.orEmpty()
                 val curAtBottom = isAtBottom
+                // 记录刚结束任务的思考节点，待新评论落地立即挂载可折叠思考过程
+                val nextIds = nextActs.map { it.taskId }.toSet()
+                for (prev in activeTasks) {
+                    if (prev.taskId !in nextIds) {
+                        val msgsForPrev = liveMsgsByTask[prev.taskId].orEmpty()
+                        val nodes = extractThinkingNodes(msgsForPrev)
+                        val elapsed = parseEpochMs(prev.createdAt)?.let { (System.currentTimeMillis() - it).coerceAtLeast(0L) }
+                        if (nodes.isNotEmpty()) {
+                            WorkCache.saveFinishedTaskThinking(issueId, prev.chatSessionId, prev.taskId, nodes, elapsed)
+                        }
+                    }
+                }
                 if (tl != entries) {
+                    val prevIds = entries.map { it.id }.toSet()
+                    tl.filter { it.id !in prevIds && it.kind == "comment" && it.actorType == "agent" }
+                        .forEach { WorkCache.bindFinishedThinkingToComment(issueId, it) }
                     entries = tl
                     WorkCache.setTimeline(scopeKey, issueId, tl)
                 }
@@ -1461,10 +1851,12 @@ fun IssueScreen(
                 ) {
                     pendingLocalComment = null
                 }
-                if (act?.taskId != active?.taskId) liveMsgs = emptyList()
-                active = act
-                WorkCache.setActiveTask(issueId, act)
-                if (act != null) expectActiveUntilMs = 0L
+                if (nextIds != activeTasks.map { it.taskId }.toSet()) {
+                    liveMsgsByTask = liveMsgsByTask.filterKeys { it in nextIds }
+                }
+                activeTasks = nextActs
+                WorkCache.setActiveTasks(issueId, nextActs)
+                if (nextActs.isNotEmpty()) expectActiveUntilMs = 0L
                 if (tail != lastTail) {
                     val unreadIds = WorkCache.items.filter { !it.read && it.issueId == issueId }.map { it.id }
                     WorkCache.markReadLocally(scopeKey, issueId, WorkCache.items.filter { it.issueId == issueId }.map { it.id })
@@ -1492,7 +1884,7 @@ fun IssueScreen(
             loading = false
             round++
             val nextDelay = when {
-                active != null || sending -> 6_000L
+                activeTasks.isNotEmpty() || sending -> 6_000L
                 RealtimeClient.connected.value -> 25_000L
                 else -> 8_000L
             }
@@ -1502,44 +1894,82 @@ fun IssueScreen(
         }
     }
 
-    // 独立运行态快查循环：发送评论或收到 task:* 事件后秒级探明运行态，不被大 timeline 拖慢或打断
+    // 独立运行态快查循环：发送评论或收到 task:* 事件后秒级探明运行态（支持多智能体并行），不被大 timeline 拖慢
     LaunchedEffect(issueId, AppState.resumeTick.intValue) {
         while (true) {
             val now = System.currentTimeMillis()
             val delayMs = when {
-                active == null && now < expectActiveUntilMs -> 1_200L
-                active != null -> if (RealtimeClient.connected.value) 10_000L else 4_000L
+                activeTasks.isEmpty() && now < expectActiveUntilMs -> 1_200L
+                activeTasks.isNotEmpty() -> if (RealtimeClient.connected.value) 10_000L else 4_000L
                 RealtimeClient.connected.value -> 30_000L
                 else -> 12_000L
             }
             val wokeBySignal = awaitSignalOrForegroundPause(activeTrigger, delayMs)
             if (wokeBySignal) delay(120L)
-            val prevActive = active
-            val nextAct = io { api.activeIssueTask(issueId) }.getOrNull()
-            if (nextAct?.taskId != prevActive?.taskId) liveMsgs = emptyList()
-            active = nextAct
-            WorkCache.setActiveTask(issueId, nextAct)
-            if (nextAct != null) {
+            val prevActs = activeTasks
+            val nextActs = io { api.activeIssueTasks(issueId) }.getOrDefault(prevActs)
+            val nextIds = nextActs.map { it.taskId }.toSet()
+            var anyFinished = false
+            for (prev in prevActs) {
+                if (prev.taskId !in nextIds) {
+                    anyFinished = true
+                    val msgsForPrev = liveMsgsByTask[prev.taskId].orEmpty()
+                    val nodes = extractThinkingNodes(msgsForPrev)
+                    val elapsed = parseEpochMs(prev.createdAt)?.let { (System.currentTimeMillis() - it).coerceAtLeast(0L) }
+                    if (nodes.isNotEmpty()) {
+                        WorkCache.saveFinishedTaskThinking(issueId, prev.chatSessionId, prev.taskId, nodes, elapsed)
+                    }
+                }
+            }
+            if (nextIds != prevActs.map { it.taskId }.toSet()) {
+                liveMsgsByTask = liveMsgsByTask.filterKeys { it in nextIds }
+            }
+            activeTasks = nextActs
+            WorkCache.setActiveTasks(issueId, nextActs)
+            if (nextActs.isNotEmpty()) {
                 expectActiveUntilMs = 0L
-            } else if (prevActive != null) {
-                // 刚从运行中结束：立刻拉一次时间线拿最终回复
+            }
+            if (anyFinished) {
+                // 刚有任务从运行中结束：立刻拉一次时间线拿最终回复并绑定思考节点
                 timelineTrigger.tryEmit(Unit)
             }
         }
     }
 
-    // 独立思考进度增量循环：只拉当前运行任务的 taskMessages，高频 task:message 事件在此消化
-    LaunchedEffect(active?.taskId, AppState.resumeTick.intValue) {
-        val taskId = active?.taskId ?: return@LaunchedEffect
+    // 独立思考进度增量循环：并发拉取本任务上所有运行中智能体的 taskMessages，高频 task:message 在此消化
+    val activeTaskIdsKey = remember(activeTasks) { activeTasks.map { it.taskId } }
+    LaunchedEffect(activeTaskIdsKey, AppState.resumeTick.intValue) {
+        if (activeTaskIdsKey.isEmpty()) return@LaunchedEffect
         while (true) {
-            val since = liveMsgs.lastOrNull()?.seq ?: 0
-            val delta = io { api.taskMessages(taskId, since) }.getOrNull().orEmpty()
-            if (delta.isNotEmpty()) {
-                liveMsgs = (liveMsgs + delta).associateBy { it.seq }.values.sortedBy { it.seq }
+            val tasksSnapshot = activeTasks
+            if (tasksSnapshot.isEmpty()) break
+            val updates = coroutineScope {
+                tasksSnapshot.map { task ->
+                    async(Dispatchers.IO) {
+                        val existing = liveMsgsByTask[task.taskId].orEmpty()
+                        val since = existing.lastOrNull()?.seq ?: 0
+                        val delta = runCatching { api.taskMessages(task.taskId, since) }.getOrNull().orEmpty()
+                        task to delta
+                    }
+                }.awaitAll()
             }
-            val delayMs = if (RealtimeClient.connected.value) 4_000L else 2_500L
+            val nextMap = liveMsgsByTask.toMutableMap()
+            var changed = false
+            for ((task, delta) in updates) {
+                val merged = if (delta.isNotEmpty()) {
+                    changed = true
+                    ((nextMap[task.taskId].orEmpty()) + delta).associateBy { it.seq }.values.sortedBy { it.seq }
+                } else {
+                    nextMap[task.taskId].orEmpty()
+                }
+                if (delta.isNotEmpty()) nextMap[task.taskId] = merged
+                val digest = extractThinkingDigest(task, merged)
+                WorkCache.setLiveStep(task.taskId, liveStepHeadline(digest))
+            }
+            if (changed) liveMsgsByTask = nextMap
+            val delayMs = if (RealtimeClient.connected.value) 3_200L else 2_000L
             if (awaitSignalOrForegroundPause(liveMsgTrigger, delayMs)) {
-                delay(450L)
+                delay(380L)
             }
         }
     }
@@ -1694,10 +2124,50 @@ fun IssueScreen(
         dismissedAtInput = null
     }
 
-    // 返回键优先级：右侧抽屉 → @ 面板 → 回复引用条 → 退出任务页
+    /** 工作页专属待决策回填：点选某位智能体评论的选项时，自动回填文案、挂回复引用并自动 @该智能体触发精准唤醒。 */
+    fun fillDecisionReply(comment: TimelineEntry, chosenText: String) {
+        val clean = chosenText.trim()
+        if (clean.isEmpty()) return
+        replyTo = comment
+        val authorName = WorkText.actorName(comment.actorType, comment.actorId, comment.actorName)
+        val authorAvatar = WorkText.actorAvatar(comment.actorType, comment.actorId, comment.actorAvatar)
+        val shouldMention = comment.actorType == "agent" &&
+            comment.actorId.isNotEmpty() &&
+            AppState.canInvokeAgent(comment.actorId) &&
+            !clean.contains("@$authorName")
+        val finalText = if (shouldMention) {
+            val target = MentionTarget("agent", comment.actorId, authorName, authorAvatar)
+            pickedMentions = pickedMentions + (authorName to target)
+            "@$authorName $clean"
+        } else {
+            clean
+        }
+        inputField = TextFieldValue(finalText, TextRange(finalText.length))
+        showMentionPicker = false
+        dismissedAtInput = null
+        AppState.showToast(if (shouldMention) "已填入并 @${foldDisplayName(authorName, 10)}" else "已填入回复")
+    }
+
+    fun openWorkDeck() {
+        dismissKeyboard()
+        workDeckOpen = true
+        scope.launch {
+            workDeckProgress.animateTo(1f, spring(dampingRatio = 0.84f, stiffness = 420f))
+        }
+    }
+
+    fun closeWorkDeck() {
+        scope.launch {
+            workDeckProgress.animateTo(0f, spring(dampingRatio = 0.88f, stiffness = 500f))
+            workDeckOpen = false
+        }
+    }
+
+    // 返回键优先级：活跃工作浮层 → 右侧抽屉 → @ 面板 → 回复引用条 → 退出任务页
     BackHandler(onBack = {
         dismissKeyboard()
         when {
+            workDeckOpen || workDeckProgress.value > 0.05f -> closeWorkDeck()
             showDrawer -> showDrawer = false
             mentionPanelOpen -> {
                 showMentionPicker = false
@@ -1776,10 +2246,27 @@ fun IssueScreen(
         }
     }
 
-    Box(Modifier.fillMaxSize().background(Color.White)) {
+    val deckP = workDeckProgress.value.coerceIn(0f, 1f)
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(if (deckP > 0.004f || workDeckOpen) Color(0xFF141720) else Color.White)
+    ) {
         Column(
             Modifier
                 .fillMaxSize()
+                .zIndex(1f)
+                .graphicsLayer {
+                    if (deckP > 0.003f || workDeckDragging) {
+                        val sc = 1f - deckP * 0.065f
+                        scaleX = sc
+                        scaleY = sc
+                        translationY = -deckP * 14f
+                        val r = (24f * deckP).dp.toPx()
+                        shape = RoundedCornerShape(r)
+                        clip = true
+                    }
+                }
                 .background(Color.White)
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { }
                 .systemBarsPadding()
@@ -1889,9 +2376,7 @@ fun IssueScreen(
                     }
             ) {
                 when {
-                    loading && allWithLocal.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = Brand.Lavender)
-                    }
+                    loading && allWithLocal.isEmpty() -> ChatSyncSkeleton()
                     allWithLocal.isEmpty() && error.isNotEmpty() -> Column(
                         Modifier.fillMaxSize(),
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1902,17 +2387,18 @@ fun IssueScreen(
                         TextButton(onClick = { loading = true; triggerReload() }) { Text("重试", color = Brand.Navy) }
                     }
                     else -> {
+                        val liveHeaderCount = activeTasks.size + (if (activeChildTasks.isNotEmpty()) 1 else 0)
                         val workChapters = remember(allWithLocal, myId) {
                             buildWorkChapters(allWithLocal, myId)
                         }
-                        val currentWorkChapterIdx by remember(workChapters, allWithLocal.size) {
+                        val currentWorkChapterIdx by remember(workChapters, allWithLocal.size, liveHeaderCount) {
                             derivedStateOf {
                                 if (workChapters.isEmpty() || allWithLocal.isEmpty()) 0
                                 else {
                                     val maxVisIdx = listState.layoutInfo.visibleItemsInfo
-                                        .map { it.index }
-                                        .filter { it < visibleEntries.size }
-                                        .maxOrNull() ?: listState.firstVisibleItemIndex
+                                        .map { it.index - liveHeaderCount }
+                                        .filter { it in 0 until visibleEntries.size }
+                                        .maxOrNull() ?: (listState.firstVisibleItemIndex - liveHeaderCount).coerceAtLeast(0)
                                     val topAllIdx = (allWithLocal.lastIndex - maxVisIdx).coerceIn(0, allWithLocal.lastIndex)
                                     val hit = workChapters.indexOfLast { it.targetIndex <= topAllIdx }
                                     if (hit >= 0) hit else 0
@@ -1933,10 +2419,75 @@ fun IssueScreen(
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
+                            // 对话流最底端（reverseLayout 顶部项）：实时运行中思考与工具步骤 + 吐字预览（支持多智能体并行）
+                            if (activeTasks.isNotEmpty()) {
+                                items(activeTasks.asReversed(), key = { "live_task_${it.taskId}" }) { t ->
+                                    val taskMsgs = liveMsgsByTask[t.taskId].orEmpty()
+                                    val digest = remember(t, taskMsgs) { extractThinkingDigest(t, taskMsgs) }
+                                    val taskAgentId = t.chatSessionId.ifEmpty { assigneeAgent?.id ?: assigneeSquad?.leaderId.orEmpty() }
+                                    val taskAgent = remember(taskAgentId, agentsVer) {
+                                        taskAgentId.takeIf { it.isNotEmpty() }?.let { AppState.agent(it) } ?: assigneeAgent
+                                    }
+                                    val taskAgentName = taskAgent?.name ?: assigneeSquad?.name ?: "智能体"
+                                    Box(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                                    ) {
+                                        LiveThinkingBlock(
+                                            pendingTask = t,
+                                            digest = digest,
+                                            leadingAvatar = {
+                                                Avatar(taskAgentName, taskAgent?.avatarUrl, size = 19.dp)
+                                            },
+                                            showStreamingPreview = true
+                                        )
+                                    }
+                                }
+                            }
+                            // 活跃子任务快捷露出：一眼可见哪个子任务正在跑，点击直达子任务
+                            if (activeChildTasks.isNotEmpty()) {
+                                item(key = "live_children_bar") {
+                                    val (firstChild, firstTask) = activeChildTasks.first()
+                                    val childStep = WorkCache.liveStepByTaskId[firstTask.taskId]
+                                    val childTitle = if (activeChildTasks.size > 1) {
+                                        "${activeChildTasks.size} 个子任务进行中 · ${firstChild.title}"
+                                    } else {
+                                        "子任务进行中 · ${firstChild.title}" + (childStep?.let { " · $it" } ?: "")
+                                    }
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(11.dp))
+                                            .background(Color.White)
+                                            .border(0.6.dp, Color(0xFFE4E8F3), RoundedCornerShape(11.dp))
+                                            .clickable {
+                                                dismissKeyboard()
+                                                onOpenChild(firstChild.id, firstChild.title, firstChild.identifier)
+                                            }
+                                            .padding(horizontal = 11.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                                    ) {
+                                        MiniIndigoSpinner(12.dp)
+                                        Text(
+                                            childTitle,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = Brand.Navy,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        AppIcons.ChevronRight(Brand.Subtle, 14.dp)
+                                    }
+                                }
+                            }
                             items(visibleEntries.asReversed(), key = { it.id }) { e ->
                                 if (e.kind == "comment") {
                                     val isLocalPending = e.id.startsWith("local_pending_")
                                     val isFlash = flashEntryId == e.id
+                                    val commentThinking = if (e.actorType == "agent") WorkCache.getCommentThinking(e.id) else null
                                     Box(
                                         Modifier
                                             .fillMaxWidth()
@@ -1956,6 +2507,11 @@ fun IssueScreen(
                                             myId = myId,
                                             parent = quoteParentById[e.id] ?: byId[e.parentId],
                                             sendingHint = isLocalPending,
+                                            smartDigest = smartDigest,
+                                            thinkingSummary = commentThinking,
+                                            onFillDecision = if (!isLocalPending && e.actorType == "agent") {
+                                                { chosen -> fillDecisionReply(e, chosen) }
+                                            } else null,
                                             onToggleReaction = { emoji -> if (!isLocalPending) toggleCommentReaction(e.id, emoji) },
                                             onOpenEmojiPicker = { if (!isLocalPending) emojiPickerTarget = "comment:${e.id}" },
                                             onOpenActions = {
@@ -2213,7 +2769,7 @@ fun IssueScreen(
                                     if (needExpand) {
                                         withFrameNanos { }
                                     }
-                                    listState.animateScrollToItem(targetListIdx)
+                                    listState.animateScrollToItem(targetListIdx + liveHeaderCount)
                                 }
                             }
                         )
@@ -2239,51 +2795,121 @@ fun IssueScreen(
                 )
             }
 
-            // 底部：运行状态 + 按需触发预览条（方案 A）+ 输入框
+            // 底部：极简操控行（进度细节已移入流内 LiveThinkingBlock）+ 按需触发预览条 + 输入框 + 底栏上拉呼出 72% 活跃工作
             HorizontalDivider(color = Brand.Border, thickness = 0.5.dp)
-            Column(Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 10.dp, vertical = 7.dp)) {
+            val pullDensity = LocalDensity.current
+            val pullView = LocalView.current
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .background(Color.White)
+                    .pointerInput(issueId) {
+                        val slop = viewConfiguration.touchSlop
+                        val fullPx = with(pullDensity) { 280.dp.toPx() }
+                        val openThreshold = 0.20f
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            var dxSum = 0f
+                            var dySum = 0f
+                            var pullingUp = false
+                            var aborted = false
+                            while (true) {
+                                val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!ch.pressed) {
+                                    if (pullingUp) {
+                                        ch.consume()
+                                        val reached = workDeckProgress.value >= openThreshold
+                                        workDeckDragging = false
+                                        if (reached) {
+                                            pullView.tickHaptic()
+                                            openWorkDeck()
+                                        } else {
+                                            closeWorkDeck()
+                                        }
+                                    }
+                                    break
+                                }
+                                val d = ch.positionChange()
+                                if (!pullingUp && !aborted) {
+                                    dxSum += d.x
+                                    dySum += d.y
+                                    if (dySum < -slop * 0.85f && kotlin.math.abs(dySum) >= kotlin.math.abs(dxSum) * 0.9f) {
+                                        pullingUp = true
+                                        workDeckDragging = true
+                                        workDeckOpen = true
+                                        dismissKeyboard()
+                                    } else if (dySum > slop * 1.1f || kotlin.math.abs(dxSum) > slop * 1.4f) {
+                                        aborted = true
+                                    }
+                                }
+                                if (pullingUp) {
+                                    ch.consume()
+                                    val next = (workDeckProgress.value - d.y / fullPx).coerceIn(0f, 1f)
+                                    scope.launch { workDeckProgress.snapTo(next) }
+                                }
+                            }
+                        }
+                    }
+                    .padding(start = 10.dp, end = 10.dp, top = 7.dp, bottom = 4.dp)
+            ) {
                 val act = active
                 if (act != null) {
-                    val digest = remember(act, liveMsgs) { extractThinkingDigest(act, liveMsgs) }
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .background(Brand.LavenderSoft, RoundedCornerShape(10.dp))
-                            .padding(horizontal = 9.dp, vertical = 6.dp),
+                            .padding(start = 2.dp, end = 2.dp, bottom = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Avatar(runningAgentName, runningAgent?.avatarUrl, size = 18.dp)
-                        Spacer(Modifier.width(6.dp))
-                        CircularProgressIndicator(Modifier.size(11.dp), strokeWidth = 1.5.dp, color = Brand.Navy)
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            "${if (act.status == "queued") "排队中" else "处理中"} · ${digest.stageLabel}",
-                            fontSize = 11.5.sp, color = Brand.Navy, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
-                        )
-                        Text(
-                            if (stopping) "停止中…" else "停止", fontSize = 11.5.sp, color = Brand.Danger, fontWeight = FontWeight.Medium,
-                            modifier = Modifier.pressOutset(6.dp, 3.dp, RoundedCornerShape(7.dp), enabled = !stopping) {
-                                stopping = true
-                                scope.launch {
-                                    io { api.cancelTask(act.taskId) }
-                                        .onSuccess {
-                                            active = null
-                                            WorkCache.setActiveTask(issueId, null)
-                                            AppState.showToast("已停止")
-                                        }
-                                        .onFailure { AppState.showToast(it.message ?: "停止失败", MicroToastIcon.INFO, danger = true) }
-                                    stopping = false
-                                }
-                            }.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
-                    if (act.canSupplement) {
-                        Row(Modifier.padding(top = 5.dp, start = 2.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            ModeChip("补充给这一轮", steerMode) { steerMode = true }
-                            ModeChip("等它做完再处理", !steerMode) { steerMode = false }
+                        if (act.canSupplement) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                ModeChip("补充给这一轮", steerMode) { steerMode = true }
+                                ModeChip("等它做完再处理", !steerMode) { steerMode = false }
+                            }
+                        } else {
+                            Text(
+                                if (activeTasks.size > 1) "${activeTasks.size} 个智能体执行中"
+                                else if (act.status == "queued") "排队等待执行"
+                                else "智能体执行中",
+                                fontSize = 11.5.sp,
+                                color = Brand.Muted
+                            )
                         }
+                        Spacer(Modifier.weight(1f))
+                        val stopLabel = when {
+                            stopping -> "停止中…"
+                            activeTasks.size > 1 -> "停止(${activeTasks.size})"
+                            else -> "停止"
+                        }
+                        Text(
+                            stopLabel,
+                            fontSize = 11.5.sp,
+                            color = Brand.Danger,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Color(0xFFFFF1F2))
+                                .clickable(enabled = !stopping) {
+                                    stopping = true
+                                    val targets = activeTasks.toList()
+                                    scope.launch {
+                                        val okAny = coroutineScope {
+                                            targets.map { t -> async(Dispatchers.IO) { runCatching { api.cancelTask(t.taskId) }.isSuccess } }
+                                                .awaitAll().any { it }
+                                        }
+                                        if (okAny) {
+                                            activeTasks = emptyList()
+                                            WorkCache.setActiveTasks(issueId, emptyList())
+                                            AppState.showToast("已停止")
+                                        } else {
+                                            AppState.showToast("停止失败", MicroToastIcon.INFO, danger = true)
+                                        }
+                                        stopping = false
+                                    }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 3.5.dp)
+                        )
                     }
-                    Spacer(Modifier.height(6.dp))
                 }
 
                 // 方案 A：按需显形的触发预览条（与服务端 trigger-preview 同步；点 × 单次跳过）
@@ -2550,7 +3176,66 @@ fun IssueScreen(
                         else Icon(Icons.Default.KeyboardArrowUp, "发送", tint = Color.White, modifier = Modifier.size(21.dp))
                     }
                 }
+                // 底部微条（与聊天页完全同源：轻点或上拉唤出 72% 活跃工作快切浮层）
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            pullView.tickHaptic()
+                            openWorkDeck()
+                        }
+                        .padding(top = 6.dp, bottom = 2.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        Modifier
+                            .width(36.dp)
+                            .height(3.5.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFFD5D9E4))
+                    )
+                }
             }
+        }
+
+        // 72% 底部生长「活跃工作」快切浮层（与聊天页活跃会话浮层同源，单手一键切换多个任务）
+        if (workDeckOpen || deckP > 0.004f) {
+            ActiveWorkDeckOverlay(
+                progress = deckP,
+                currentIssueId = issueId,
+                mutedIssues = AppState.mutedIssues.value,
+                onDragFraction = { delta ->
+                    workDeckDragging = true
+                    val next = (workDeckProgress.value + delta).coerceIn(0f, 1f)
+                    scope.launch { workDeckProgress.snapTo(next) }
+                },
+                onDragEnd = { velocityY ->
+                    workDeckDragging = false
+                    if (velocityY > 520f || workDeckProgress.value < 0.66f) closeWorkDeck()
+                    else openWorkDeck()
+                },
+                onDismiss = { closeWorkDeck() },
+                onViewAll = {
+                    closeWorkDeck()
+                    onBack()
+                },
+                onSelectWork = { g ->
+                    val targetId = g.latest.issueId
+                    closeWorkDeck()
+                    if (targetId.isNotEmpty() && targetId != issueId) {
+                        val allIds = WorkCache.items.filter { it.issueId == targetId }.map { it.id }
+                        val unreadIds = WorkCache.items.filter { !it.read && it.issueId == targetId }.map { it.id }
+                        WorkCache.markReadLocally(scopeKey, targetId, allIds)
+                        if (unreadIds.isNotEmpty()) {
+                            scope.launch { io { api.markIssueInboxRead(targetId, unreadIds) } }
+                        }
+                        onSwitchIssue(targetId, g.latest.title, g.latest.issueIdentifier)
+                    }
+                }
+            )
         }
 
         // 右侧边栏抽屉：任务链接、参与者、任务说明、产物与文件、子任务
@@ -3121,6 +3806,9 @@ private fun CommentItem(
     myId: String = "",
     parent: TimelineEntry?,
     sendingHint: Boolean = false,
+    smartDigest: Boolean = true,
+    thinkingSummary: Pair<List<ThinkingNode>, Long?>? = null,
+    onFillDecision: ((String) -> Unit)? = null,
     onToggleReaction: (String) -> Unit = {},
     onOpenEmojiPicker: () -> Unit = {},
     onOpenActions: () -> Unit = {},
@@ -3255,10 +3943,26 @@ private fun CommentItem(
                     Text(timeLabel(e.createdAt), fontSize = 10.5.sp, color = Brand.Subtle)
                 }
                 Spacer(Modifier.height(6.dp))
+                if (thinkingSummary != null && thinkingSummary.first.isNotEmpty()) {
+                    SettledThinkingSummary(nodes = thinkingSummary.first, elapsedMs = thinkingSummary.second)
+                }
                 quote()
+                val digest = remember(e.id, e.content, smartDigest) {
+                    if (smartDigest && e.content.isNotBlank()) buildReplyDigest(e.content) else null
+                }
                 if (e.content.isNotBlank() || e.atts.isEmpty()) {
-                    val reveal = remember(e.id) { AppState.shouldReveal(e.id, e.createdAt) }
-                    Markdown(e.content.trim().ifEmpty { "（空）" }, api = api, atts = e.atts, reveal = reveal)
+                    if (digest != null) {
+                        ReplyDigestView(
+                            digest = digest,
+                            raw = e.content.trim(),
+                            api = api,
+                            atts = e.atts,
+                            onFillInput = onFillDecision
+                        )
+                    } else {
+                        val reveal = remember(e.id) { AppState.shouldReveal(e.id, e.createdAt) }
+                        Markdown(e.content.trim().ifEmpty { "（空）" }, api = api, atts = e.atts, reveal = reveal)
+                    }
                 }
                 restMedia()
                 if (e.reactions.isNotEmpty()) {
@@ -4283,13 +4987,13 @@ private fun EmojiPickerSheet(
 
 /** 未读数徽标：固定最小尺寸的胶囊，单个数字时为正圆，不随系统字号变形。 */
 @Composable
-fun CountBadge(n: Int, modifier: Modifier = Modifier) {
+fun CountBadge(n: Int, modifier: Modifier = Modifier, bg: Color = Brand.Danger) {
     val density = androidx.compose.ui.platform.LocalDensity.current
     val fixed = with(density) { (10f / fontScale).sp }
     Box(
         modifier
             .defaultMinSize(minWidth = 16.dp, minHeight = 16.dp)
-            .background(Brand.Danger, RoundedCornerShape(50))
+            .background(bg, RoundedCornerShape(50))
             .padding(horizontal = 4.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -4344,6 +5048,169 @@ private fun SharedContentCard(api: Api, description: String) {
                     .padding(top = 6.dp)
                     .pressOutset(6.dp, 3.dp) { expanded = !expanded }
             )
+        }
+    }
+}
+
+/** 72% 底部生长「活跃工作」快切浮层：已完成未读 → 进行中（顶边冷靛流光 + 实时步骤）→ 最近活跃，与聊天活跃会话浮层 100% 统一手感。 */
+@Composable
+private fun ActiveWorkDeckOverlay(
+    progress: Float,
+    currentIssueId: String,
+    mutedIssues: Set<String>,
+    onDragFraction: (Float) -> Unit,
+    onDragEnd: (Float) -> Unit,
+    onDismiss: () -> Unit,
+    onViewAll: () -> Unit,
+    onSelectWork: (InboxGroup) -> Unit,
+) {
+    val p = progress.coerceIn(0f, 1f)
+    val density = LocalDensity.current
+    val listState = rememberLazyListState()
+    val groups = remember(WorkCache.items, WorkCache.inProgressRefs, WorkCache.activeTasks, WorkCache.childActiveTasks, currentIssueId) {
+        buildActiveWorkDeckGroups(
+            inboxItems = WorkCache.items,
+            inProgRefs = WorkCache.inProgressRefs,
+            activeTasks = WorkCache.activeTasks,
+            childActiveTasks = WorkCache.childActiveTasks,
+            currentIssueId = currentIssueId,
+        )
+    }
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1000L)
+            nowMs = System.currentTimeMillis()
+        }
+    }
+
+    BoxWithConstraints(
+        Modifier
+            .fillMaxSize()
+            .zIndex(20f)
+    ) {
+        val sheetHeightPx = with(density) { (maxHeight * 0.72f).toPx().coerceAtLeast(1f) }
+        val sheetOffsetY = ((1f - p) * sheetHeightPx).roundToInt()
+
+        // 顶露 28% 退后原任务页的微暗遮罩：轻点即收起
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.34f * p))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss
+                )
+        )
+
+        val bodyPullDown = remember(sheetHeightPx) {
+            object : NestedScrollConnection {
+                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                    if (source == NestedScrollSource.UserInput && available.y > 0f && !listState.canScrollBackward) {
+                        onDragFraction(-available.y / sheetHeightPx)
+                        return Offset(0f, available.y)
+                    }
+                    return Offset.Zero
+                }
+                override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                    if (p < 0.995f) onDragEnd(available.y)
+                    return Velocity.Zero
+                }
+            }
+        }
+
+        val sheetShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        Column(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .fillMaxHeight(0.72f)
+                .offset { IntOffset(0, sheetOffsetY) }
+                .shadow(20.dp, sheetShape, ambientColor = Color(0x28000000), spotColor = Color(0x28000000))
+                .clip(sheetShape)
+                .background(Color(0xFFF4F5F9))
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+                .navigationBarsPadding()
+        ) {
+            // 顶部拖拽把手与标题栏
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .draggable(
+                        orientation = Orientation.Vertical,
+                        state = rememberDraggableState { dy -> onDragFraction(-dy / sheetHeightPx) },
+                        onDragStopped = { vy -> onDragEnd(vy) }
+                    )
+                    .padding(top = 10.dp, bottom = 10.dp, start = 18.dp, end = 14.dp)
+            ) {
+                Box(
+                    Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .width(36.dp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFD0D4E0))
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "活跃工作",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Brand.Ink
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Row(
+                        Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onViewAll)
+                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("全部", fontSize = 13.sp, color = Brand.Muted)
+                        AppIcons.ChevronRight(Brand.Subtle, 14.dp)
+                    }
+                }
+            }
+
+            if (groups.isEmpty()) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("暂无活跃工作", fontSize = 13.5.sp, color = Brand.Subtle)
+                }
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .nestedScroll(bodyPullDown),
+                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 18.dp),
+                    verticalArrangement = Arrangement.spacedBy(9.dp)
+                ) {
+                    itemsIndexed(groups, key = { _, g -> g.latest.issueId.ifEmpty { g.key } }) { idx, g ->
+                        val iid = g.latest.issueId
+                        val act = WorkCache.activeTasks[iid]
+                        val childAct = WorkCache.childActiveTasks[iid]
+                        val effTask = act ?: childAct
+                        val stepLabel = effTask?.let { WorkCache.liveStepByTaskId[it.taskId] }
+                        InboxCard(
+                            g = g,
+                            inProgress = iid in WorkCache.inProgressIssueIds || g.latest.issueStatus == "in_progress",
+                            activeTask = act,
+                            childActiveTask = childAct,
+                            liveStepLabel = stepLabel,
+                            nowMs = nowMs,
+                            phaseOffset = (idx * 0.27f) % 1f,
+                            muted = iid in mutedIssues,
+                            isCurrent = iid == currentIssueId,
+                            onClick = { onSelectWork(g) }
+                        )
+                    }
+                }
+            }
         }
     }
 }

@@ -455,13 +455,24 @@ private fun extractThinkingNodesFromCoalesced(
     return result
 }
 
-private fun parseEpochMs(iso: String?): Long? = runCatching {
+internal fun parseEpochMs(iso: String?): Long? = runCatching {
     if (iso.isNullOrBlank()) null else Instant.parse(iso).toEpochMilli()
 }.getOrNull()
 
-private fun formatDurationSec(secs: Long): String {
+internal fun formatDurationSec(secs: Long): String {
     val s = secs.coerceAtLeast(0)
     return if (s < 60) "${s}s" else "${s / 60}m ${s % 60}s"
+}
+
+/** 提取实时执行步骤单行文案（优先展示最新具体工具/思考节点，供工作列表与活跃工作快切复用）。 */
+internal fun liveStepHeadline(digest: LiveThinkingDigest): String {
+    val lastNode = digest.nodes.lastOrNull()?.title?.trim().orEmpty()
+    return when {
+        digest.streamingAnswer.isNotBlank() -> "正在整理回复…"
+        digest.stageLabel in setOf("排队中", "正在启动", "等待重试", "等待目录空闲") -> digest.stageLabel
+        lastNode.isNotEmpty() -> lastNode
+        else -> digest.stageLabel
+    }
 }
 
 /** 对话区运行中视图（Codex 风格：简洁状态头 + 关键思考节点竖轴，不堆底层细节）。 */
@@ -469,6 +480,8 @@ private fun formatDurationSec(secs: Long): String {
 fun LiveThinkingBlock(
     pendingTask: PendingTask?,
     digest: LiveThinkingDigest,
+    leadingAvatar: (@Composable () -> Unit)? = null,
+    showStreamingPreview: Boolean = false,
 ) {
     val anchorMs = remember(pendingTask?.taskId) {
         parseEpochMs(pendingTask?.createdAt) ?: System.currentTimeMillis()
@@ -543,6 +556,9 @@ fun LiveThinkingBlock(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            if (leadingAvatar != null) {
+                leadingAvatar()
+            }
             // 14dp 极细冷靛微环（无阴影、无卡片，保持对话流纯白克制）
             Canvas(Modifier.size(14.dp)) {
                 val sw = 1.5.dp.toPx()
@@ -645,6 +661,23 @@ fun LiveThinkingBlock(
                     maxVisibleLive = Int.MAX_VALUE
                 )
             }
+        }
+
+        if (showStreamingPreview && digest.streamingAnswer.isNotBlank()) {
+            val previewText = remember(digest.streamingAnswer) {
+                digest.streamingAnswer.trim().takeLast(360)
+            }
+            Text(
+                text = previewText,
+                fontSize = 13.sp,
+                lineHeight = 20.sp,
+                color = Brand.InkSoft,
+                maxLines = 6,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = if (leadingAvatar != null) 26.dp else 22.dp, top = 6.dp, end = 4.dp)
+            )
         }
     }
 }

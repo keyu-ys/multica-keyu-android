@@ -654,73 +654,13 @@ private fun SwipeableFeedSessionCard(
         ) {
             // 运行中专属：上边框从左到右轻度冷靛流光（伴随极柔顶部微光晕，自然融进圆角顶棱）
             if (isRunning) {
-                Canvas(
-                    Modifier
+                TopBorderIndigoGlint(
+                    phase = topGlintPhase,
+                    modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
                         .height(7.dp)
-                ) {
-                    val w = size.width
-                    val beamW = w * 0.44f
-                    // 0.0..0.78 流畅滑过全宽，0.78..1.0 短暂静息喘息，多卡同屏更从容高级
-                    val activeT = (topGlintPhase / 0.78f).coerceIn(0f, 1f)
-                    val eased = FastOutSlowInEasing.transform(activeT)
-                    val edgeFade = when {
-                        topGlintPhase > 0.78f -> 0f
-                        activeT < 0.12f -> activeT / 0.12f
-                        activeT > 0.88f -> (1f - activeT) / 0.12f
-                        else -> 1f
-                    }
-                    if (edgeFade > 0.01f) {
-                        val startX = -beamW + (w + beamW) * eased
-                        val endX = startX + beamW
-
-                        // 分层柔化散射微晕（严格沿用 Brand.Lavender / Brand.Navy，向下逐层淡出至 0）
-                        val glowLayers = arrayOf(
-                            2.4.dp.toPx() to 0.13f,
-                            4.0.dp.toPx() to 0.055f,
-                            5.6.dp.toPx() to 0.02f
-                        )
-                        for ((gy, ga) in glowLayers) {
-                            drawLine(
-                                brush = Brush.horizontalGradient(
-                                    colors = listOf(
-                                        Color.Transparent,
-                                        Brand.Lavender.copy(alpha = ga * edgeFade),
-                                        Brand.Navy.copy(alpha = ga * 1.05f * edgeFade),
-                                        Brand.Lavender.copy(alpha = ga * 0.85f * edgeFade),
-                                        Color.Transparent
-                                    ),
-                                    startX = startX,
-                                    endX = endX
-                                ),
-                                start = Offset(0f, gy),
-                                end = Offset(w, gy),
-                                strokeWidth = 1.8.dp.toPx()
-                            )
-                        }
-
-                        // 上边框 1.8dp 核心流光丝（贴合卡片圆角顶棱自然滑过）
-                        val lineY = 0.9.dp.toPx()
-                        drawLine(
-                            brush = Brush.horizontalGradient(
-                                colors = listOf(
-                                    Color.Transparent,
-                                    Brand.Lavender.copy(alpha = 0.55f * edgeFade),
-                                    Brand.Navy.copy(alpha = 0.78f * edgeFade),
-                                    Color(0xFF8F9FCC).copy(alpha = 0.52f * edgeFade),
-                                    Color.Transparent
-                                ),
-                                startX = startX,
-                                endX = endX
-                            ),
-                            start = Offset(0f, lineY),
-                            end = Offset(w, lineY),
-                            strokeWidth = 1.8.dp.toPx(),
-                            cap = StrokeCap.Round
-                        )
-                    }
-                }
+                )
             }
 
             Row(
@@ -898,4 +838,87 @@ private fun FeedMediaThumbnail(
             }
         }
     }
+}
+
+/** 运行态专属：上边框从左到右轻度品牌冷靛流光（全应用聊天/工作卡片统一复用，彻底替代绿色状态）。 */
+@Composable
+internal fun TopBorderIndigoGlint(
+    phase: Float,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier) {
+        val w = size.width
+        val beamW = w * 0.44f
+        val activeT = (phase / 0.78f).coerceIn(0f, 1f)
+        val eased = FastOutSlowInEasing.transform(activeT)
+        val edgeFade = when {
+            phase > 0.78f -> 0f
+            activeT < 0.12f -> activeT / 0.12f
+            activeT > 0.88f -> (1f - activeT) / 0.12f
+            else -> 1f
+        }
+        if (edgeFade > 0.01f) {
+            val startX = -beamW + (w + beamW) * eased
+            val endX = startX + beamW
+            val glowLayers = arrayOf(
+                2.4.dp.toPx() to 0.13f,
+                4.0.dp.toPx() to 0.055f,
+                5.6.dp.toPx() to 0.02f
+            )
+            for ((gy, ga) in glowLayers) {
+                drawLine(
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            Brand.Lavender.copy(alpha = ga * edgeFade),
+                            Brand.Navy.copy(alpha = ga * 1.05f * edgeFade),
+                            Brand.Lavender.copy(alpha = ga * 0.85f * edgeFade),
+                            Color.Transparent
+                        ),
+                        startX = startX,
+                        endX = endX
+                    ),
+                    start = Offset(0f, gy),
+                    end = Offset(w, gy),
+                    strokeWidth = 1.8.dp.toPx()
+                )
+            }
+            val lineY = 0.9.dp.toPx()
+            drawLine(
+                brush = Brush.horizontalGradient(
+                    colors = listOf(
+                        Color.Transparent,
+                        Brand.Lavender.copy(alpha = 0.55f * edgeFade),
+                        Brand.Navy.copy(alpha = 0.78f * edgeFade),
+                        Color(0xFF8F9FCC).copy(alpha = 0.52f * edgeFade),
+                        Color.Transparent
+                    ),
+                    startX = startX,
+                    endX = endX
+                ),
+                start = Offset(0f, lineY),
+                end = Offset(w, lineY),
+                strokeWidth = 1.8.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+        }
+    }
+}
+
+@Composable
+internal fun AnimatedTopBorderIndigoGlint(
+    phaseOffset: Float = 0f,
+    modifier: Modifier = Modifier,
+) {
+    val tr = rememberInfiniteTransition(label = "cardTopGlint")
+    val raw by tr.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(2600, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "gPhase"
+    )
+    TopBorderIndigoGlint(phase = (raw + phaseOffset) % 1f, modifier = modifier)
 }

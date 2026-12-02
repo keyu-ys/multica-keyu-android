@@ -2731,6 +2731,11 @@ fun ChatHome(
                     issueStack = issueStack + Triple(cid, ctitle, cident)
                 }
             },
+            onSwitchIssue = { sid, stitle, sident ->
+                if (sid.isNotEmpty() && sid != id) {
+                    issueStack = listOf(Triple(sid, stitle, sident))
+                }
+            },
             onAuthExpired = onAuthExpired
         )
     }
@@ -3479,7 +3484,7 @@ private fun parseIsoMs(iso: String?): Long {
  * 纯白底 + 克制水平微流光占位，避免先甩过期旧缓存再硬切跳屏；最新消息贴底后一次性柔和淡出。
  */
 @Composable
-private fun ChatSyncSkeleton() {
+internal fun ChatSyncSkeleton() {
     val transition = rememberInfiniteTransition(label = "chatSyncSkel")
     val shimmerX by transition.animateFloat(
         initialValue = -0.6f,

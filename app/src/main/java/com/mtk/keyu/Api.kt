@@ -912,14 +912,23 @@ class Api(private val prefs: SharedPreferences) {
         }.filter { !it.archived }.sortedByDescending { it.createdAt }
     }
 
-    /** 拉取工作区内所有「进行中」状态的任务（含父任务 ID），供工作列表准确标识进行中与活跃子任务。 */
+    /** 拉取工作区内所有「进行中」状态的任务（含标题、负责人与父任务 ID），供工作列表「进行中」与活跃工作快切完整呈现。 */
     fun inProgressIssues(): List<InProgressRef> = runCatching {
         val raw = call("/api/issues?status=in_progress&limit=100")
         val arr = if (raw.trimStart().startsWith("[")) JSONArray(raw) else JSONObject(raw).optJSONArray("issues") ?: JSONArray()
         (0 until arr.length()).mapNotNull { idx ->
             val o = arr.optJSONObject(idx) ?: return@mapNotNull null
             val id = o.optString("id").trim()
-            if (id.isEmpty()) null else InProgressRef(id, o.str("parent_issue_id").trim())
+            if (id.isEmpty()) null else InProgressRef(
+                id = id,
+                parentId = o.str("parent_issue_id").trim(),
+                identifier = o.str("identifier").trim(),
+                title = o.str("title").trim(),
+                status = o.str("status").ifEmpty { "in_progress" },
+                assigneeType = o.str("assignee_type").trim(),
+                assigneeId = o.str("assignee_id").trim(),
+                updatedAt = o.str("last_activity_at").ifEmpty { o.str("updated_at") }.ifEmpty { o.str("created_at") },
+            )
         }
     }.getOrDefault(emptyList())
 
@@ -1055,8 +1064,8 @@ class Api(private val prefs: SharedPreferences) {
         call("/api/issues/$issueId/reactions", "DELETE", JSONObject().put("emoji", emoji))
     }
 
-    /** 当前任务上正在跑/排队的智能体任务（优先返回 running > dispatched > queued）。 */
-    fun activeIssueTask(issueId: String): PendingTask? = runCatching {
+    /** 当前任务上所有正在跑/排队的智能体任务（按 running > dispatched > queued > waiting_local_directory 排序，支持多智能体并行）。 */
+    fun activeIssueTasks(issueId: String): List<PendingTask> = runCatching {
         val raw = call("/api/issues/$issueId/active-task").trim()
         val list = mutableListOf<JSONObject>()
         if (raw.startsWith("[")) {
@@ -1072,21 +1081,25 @@ class Api(private val prefs: SharedPreferences) {
                 list.add(o)
             }
         }
-        val activeStatuses = setOf("running", "dispatched", "queued", "waiting_local_directory")
-        val picked = list.firstOrNull { it.optString("status") == "running" }
-            ?: list.firstOrNull { it.optString("status") == "dispatched" }
-            ?: list.firstOrNull { it.optString("status") in activeStatuses }
-        picked?.let {
+        val rank = mapOf("running" to 0, "dispatched" to 1, "queued" to 2, "waiting_local_directory" to 3)
+        list.mapNotNull {
+            val st = it.optString("status")
+            val r = rank[st] ?: return@mapNotNull null
             val tid = it.optString("id").ifEmpty { it.optString("task_id") }
-            if (tid.isEmpty()) null else PendingTask(
+            if (tid.isEmpty()) null else r to PendingTask(
                 taskId = tid,
-                status = it.optString("status"),
+                status = st,
                 createdAt = it.str("started_at").ifEmpty { it.str("created_at") },
-                canSupplement = it.optString("status") == "running",
+                canSupplement = st == "running",
                 chatSessionId = it.str("agent_id") // 复用字段：任务页里存 agent_id
             )
-        }
-    }.getOrNull()
+        }.sortedBy { it.first }
+            .map { it.second }
+            .distinctBy { it.taskId }
+    }.getOrDefault(emptyList())
+
+    /** 当前任务上优先级最高的运行中/排队智能体任务。 */
+    fun activeIssueTask(issueId: String): PendingTask? = activeIssueTasks(issueId).firstOrNull()
 
     fun comment(
         issueId: String,
@@ -1331,7 +1344,16 @@ data class ChildIssueBrief(
     val id: String, val identifier: String, val title: String,
     val status: String, val assigneeType: String, val assigneeId: String,
 )
-data class InProgressRef(val id: String, val parentId: String)
+data class InProgressRef(
+    val id: String,
+    val parentId: String,
+    val identifier: String = "",
+    val title: String = "",
+    val status: String = "in_progress",
+    val assigneeType: String = "",
+    val assigneeId: String = "",
+    val updatedAt: String = "",
+)
 data class Member(val userId: String, val name: String, val avatarUrl: String)
 data class Squad(
     val id: String,
