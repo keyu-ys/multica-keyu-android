@@ -213,12 +213,13 @@ internal fun SpatialSessionDeckOverlay(
     onMarkReadOnly: (Session) -> Unit,
     onPrefetchSession: suspend (Session) -> List<Msg>?,
 ) {
-    // 正向排序：进行中置顶，其次最新活跃向下自然延展
+    // 排序优先级：1) 已完成未读（最先处理）→ 2) 运行中 → 3) 已读历史，组内均保持最新在前
     val orderedSessions = remember(sessions, runningTasks.keys.toSet()) {
         val top = sessions.take(24)
+        val completedUnread = top.filter { it.unread && !runningTasks.containsKey(it.id) }
         val running = top.filter { runningTasks.containsKey(it.id) }
-        val rest = top.filterNot { runningTasks.containsKey(it.id) }
-        running + rest
+        val rest = top.filter { !it.unread && !runningTasks.containsKey(it.id) }
+        completedUnread + running + rest
     }
     if (orderedSessions.isEmpty()) return
 
@@ -537,11 +538,12 @@ private fun SwipeableFeedSessionCard(
     val isUnread = session.unread && !isRunning
     val isProminent = isRunning || isUnread
 
-    // 克制纯白三态层次：已读退入柔白无影，未读与进行中纯白高光浮起
+    // 克制纯白三态层次（严格对齐全站 Brand.Navy #1B2550 / Brand.Lavender #B2BEE2 色系）：
+    // 已读退入柔白无影，未读与进行中纯白高光浮起
     val cardBg = if (isProminent) Color.White else Color(0xFFF9FAFC)
     val borderColor = when {
-        isUnread -> Color(0xFFE3E7F2)
-        isRunning -> Color(0xFFE4E8F3)
+        isUnread -> Color(0xFFDFE3F0)
+        isRunning -> Color(0xFFE4E7F1)
         else -> Color(0xFFEAECEF)
     }
     val borderWidth = if (isUnread) 0.85.dp else 0.75.dp
@@ -551,13 +553,14 @@ private fun SwipeableFeedSessionCard(
         else -> 0.dp
     }
     val spotTint = when {
-        isUnread -> Color(0x22182A60)
-        isRunning -> Color(0x1C1B2550)
+        isUnread -> Color(0x221B2550)
+        isRunning -> Color(0x181B2550)
         else -> Color.Transparent
     }
 
-    val cobaltDot = if (isMuted) Color(0xFF9EA6B8) else Color(0xFF2B52D9)
-    val cobaltInk = if (isMuted) Color(0xFF7B818E) else Color(0xFF1F3C9E)
+    val unreadDotColor = if (isMuted) Color(0xFFA8AEBC) else Brand.Navy
+    val unreadHaloColor = if (isMuted) Color(0x26A8AEBC) else Brand.Lavender.copy(alpha = 0.42f)
+    val unreadTimeColor = if (isMuted) Brand.Muted else Brand.Navy
     val agentName = agent?.name.orEmpty().ifEmpty { "Multica" }
 
     Box(
@@ -617,7 +620,7 @@ private fun SwipeableFeedSessionCard(
                 }
             }
     ) {
-        // 底层：未读卡右滑露出的纯净冷靛「标为已读」底板
+        // 底层：未读卡右滑露出的品牌淡紫冷靛「标为已读」底板
         if (dragX.value > 2f) {
             val ready = dragX.value >= thresholdPx
             val bgAlpha = (dragX.value / thresholdPx).coerceIn(0f, 1f)
@@ -625,7 +628,7 @@ private fun SwipeableFeedSessionCard(
                 Modifier
                     .matchParentSize()
                     .clip(shape)
-                    .background(Color(0xFFE9EFFC).copy(alpha = bgAlpha))
+                    .background(Brand.LavenderSoft.copy(alpha = bgAlpha))
                     .padding(start = 18.dp),
                 contentAlignment = Alignment.CenterStart
             ) {
@@ -633,7 +636,7 @@ private fun SwipeableFeedSessionCard(
                     if (ready) "✓ 松手标为已读" else "→ 右滑标已读",
                     fontSize = 12.5.sp,
                     fontWeight = if (ready) FontWeight.SemiBold else FontWeight.Medium,
-                    color = Color(0xFF1F3C9E).copy(alpha = if (ready) 1f else 0.65f)
+                    color = Brand.Navy.copy(alpha = if (ready) 1f else 0.65f)
                 )
             }
         }
@@ -685,20 +688,20 @@ private fun SwipeableFeedSessionCard(
                         val startX = -beamW + (w + beamW) * eased
                         val endX = startX + beamW
 
-                        // 分层柔化散射微晕（向下逐层淡出至 0，无硬底边）
+                        // 分层柔化散射微晕（严格沿用 Brand.Lavender / Brand.Navy，向下逐层淡出至 0）
                         val glowLayers = arrayOf(
-                            2.4.dp.toPx() to 0.14f,
-                            4.0.dp.toPx() to 0.06f,
-                            5.6.dp.toPx() to 0.025f
+                            2.4.dp.toPx() to 0.13f,
+                            4.0.dp.toPx() to 0.055f,
+                            5.6.dp.toPx() to 0.02f
                         )
                         for ((gy, ga) in glowLayers) {
                             drawLine(
                                 brush = Brush.horizontalGradient(
                                     colors = listOf(
                                         Color.Transparent,
-                                        Color(0xFF7E94DC).copy(alpha = ga * edgeFade),
-                                        Color(0xFF3B52A8).copy(alpha = ga * 1.25f * edgeFade),
-                                        Color(0xFF9AB0EC).copy(alpha = ga * 0.85f * edgeFade),
+                                        Brand.Lavender.copy(alpha = ga * edgeFade),
+                                        Brand.Navy.copy(alpha = ga * 1.05f * edgeFade),
+                                        Brand.Lavender.copy(alpha = ga * 0.85f * edgeFade),
                                         Color.Transparent
                                     ),
                                     startX = startX,
@@ -716,9 +719,9 @@ private fun SwipeableFeedSessionCard(
                             brush = Brush.horizontalGradient(
                                 colors = listOf(
                                     Color.Transparent,
-                                    Color(0xFFA5B4E4).copy(alpha = 0.42f * edgeFade),
-                                    Color(0xFF3B52A8).copy(alpha = 0.86f * edgeFade),
-                                    Color(0xFF7E94DC).copy(alpha = 0.56f * edgeFade),
+                                    Brand.Lavender.copy(alpha = 0.55f * edgeFade),
+                                    Brand.Navy.copy(alpha = 0.78f * edgeFade),
+                                    Color(0xFF8F9FCC).copy(alpha = 0.52f * edgeFade),
                                     Color.Transparent
                                 ),
                                 startX = startX,
@@ -773,12 +776,12 @@ private fun SwipeableFeedSessionCard(
                                     Box(
                                         Modifier
                                             .size(13.dp)
-                                            .background(cobaltDot.copy(alpha = 0.15f), CircleShape)
+                                            .background(unreadHaloColor, CircleShape)
                                     )
                                     Box(
                                         Modifier
-                                            .size(8.dp)
-                                            .background(cobaltDot, CircleShape)
+                                            .size(7.5.dp)
+                                            .background(unreadDotColor, CircleShape)
                                     )
                                 }
                                 Spacer(Modifier.width(5.dp))
@@ -786,7 +789,7 @@ private fun SwipeableFeedSessionCard(
                                     timeLabel(session.updatedAt),
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = cobaltInk
+                                    color = unreadTimeColor
                                 )
                             }
                         } else {
