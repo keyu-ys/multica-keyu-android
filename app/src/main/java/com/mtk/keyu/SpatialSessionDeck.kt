@@ -3,7 +3,6 @@ package com.mtk.keyu
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -22,7 +21,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -52,7 +50,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -76,14 +73,12 @@ import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
 /**
- * 柔雾立体全宽卡流的富内容预览摘要：
- * - 核心结论直出 2 行，不断碎；
- * - 有图片/SVG 时自动提取首张缩略图与张数，复用 [MediaCache] 秒出；
- * - 有待决策推荐项时保留轻量行动提示；不堆砌不可预览的文件/产出物标签。
+ * 精雕极简全宽卡流的预览摘要：
+ * - 仅提炼 2 行干爽核心结论与真实图片/SVG 缩略图（复用 [MediaCache] 秒出）；
+ * - 严禁堆砌不可操作的底部文件标签、原型标签或被截断的推荐文案。
  */
 internal data class SpatialCardPreview(
     val snippet: String = "",
-    val decisionTag: String = "",
     val thumbUrl: String? = null,
     val thumbCount: Int = 0,
     val loaded: Boolean = false,
@@ -158,31 +153,17 @@ internal fun extractSpatialPreview(messages: List<Msg>): SpatialCardPreview {
 
     val lastVisible = visible.last()
     val lastAi = visible.lastOrNull { it.role != "user" }
-    val awaitingDecision = lastVisible.role != "user"
 
-    // 从最近两条消息里拾取真实图片/SVG 缩略图（有图出图，告别干枯文字）
     val recentImgs = visible.takeLast(2).asReversed().flatMap { extractImageUrls(it) }.distinct()
     val thumbUrl = recentImgs.firstOrNull()
     val thumbCount = recentImgs.size
 
     var snippet = ""
-    var decisionTag = ""
-
     if (lastAi != null) {
         val digest = runCatching { buildReplyDigest(lastAi.content) }.getOrNull()
         if (digest != null) {
             snippet = feedBlocksToText(digest.leadInlineBlocks, 110)
                 .ifEmpty { feedBlocksToText(digest.previewBlocks, 110) }
-            if (awaitingDecision && digest.decisions.isNotEmpty()) {
-                val firstDec = digest.decisions.first()
-                val rec = firstDec.options.firstOrNull { it.recommended }
-                decisionTag = if (rec != null) {
-                    "✦ 推荐：${rec.label}"
-                } else {
-                    val count = digest.decisions.sumOf { it.options.size }
-                    "待决策 · $count 项"
-                }
-            }
         }
         if (snippet.isEmpty()) {
             snippet = cleanFeedText(lastAi.content, 110)
@@ -196,7 +177,6 @@ internal fun extractSpatialPreview(messages: List<Msg>): SpatialCardPreview {
 
     return SpatialCardPreview(
         snippet = snippet,
-        decisionTag = decisionTag,
         thumbUrl = thumbUrl,
         thumbCount = thumbCount,
         loaded = true
@@ -204,12 +184,13 @@ internal fun extractSpatialPreview(messages: List<Msg>): SpatialCardPreview {
 }
 
 /**
- * 视觉版 A · 柔雾立体全宽信息流（底部上拉进入，保留原侧边栏不变）：
- * - 极浅冷雾底托起独立纯白大圆角卡片，一屏稳看 4.5～5 条，中文简介舒展不断行；
- * - 顶部零冗余统计文字与分组废话，仅保留极简标题与「全部历史」入口；
- * - 进行中会话自动置顶（柔绿玉石顶晕 + 38dp 大头像呼吸光环 + 流光进度条）；
- * - 三态视觉分层（进行中 / 未读浮起 / 已读静谧退让）+ 右侧真实缩略图与微标签；
- * - 未读卡支持向右轻滑快捷标为已读；列表滚到顶继续下拉丝滑回到当前聊天。
+ * 精雕 · 克制纯白全宽会话信息流（底部上拉进入，保留原侧边栏不变）：
+ * - 纯正冷中性纸雾底（#F3F4F7），零泛蓝脏感、零冗余统计文字与分组标题；
+ * - 进行中自动置顶，每态仅留 1 个精准视觉信号（绝不堆叠彩色粗边框或重复圆点）：
+ *   · 进行中：纯白高光浮起 + 右上角翠绿微脉动点与「生成中」；
+ *   · 未读：纯白高光浮起 + 浓墨黑字 + 右上角唯一冷靛亮蓝点（#2B52D9）与冷靛时间；
+ *   · 已读：静谧柔白（#F9FAFC）无影退让 + 中灰标题与淡灰摘要，自然衬出未读与进行中；
+ * - 未读卡向右轻滑快捷标为已读；列表到顶继续下拉丝滑回到当前聊天。
  */
 @Composable
 internal fun SpatialSessionDeckOverlay(
@@ -238,21 +219,19 @@ internal fun SpatialSessionDeckOverlay(
     if (orderedSessions.isEmpty()) return
 
     val view = LocalView.current
-    val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val listState = rememberLazyListState()
 
     val previews = remember { mutableStateMapOf<String, SpatialCardPreview>() }
     val prefetchedStamps = remember { mutableStateMapOf<String, String>() }
 
-    // 每次进入信息流重置到顶部，确保置顶的进行中与最新会话首屏直出
     LaunchedEffect(isInteractive) {
         if (isInteractive) {
             listState.scrollToItem(0)
         }
     }
 
-    // 毫秒级先读本地 SQLite 缓存填充全页卡片简介与缩略图
+    // 毫秒级先读本地 SQLite 缓存填充全页卡片摘要与缩略图
     LaunchedEffect(orderedSessions, spaceProgress > 0.05f) {
         if (spaceProgress <= 0.05f) return@LaunchedEffect
         val batch = orderedSessions.take(16)
@@ -267,7 +246,7 @@ internal fun SpatialSessionDeckOverlay(
         }
     }
 
-    // 打开时并发静默预热前 6 条未读、进行中或本地尚无缓存的会话（只读缓存、绝不标已读）
+    // 并发静默预热前 6 条未读、进行中或本地尚无缓存的会话（只读缓存、绝不标已读）
     LaunchedEffect(isInteractive, orderedSessions) {
         if (!isInteractive) return@LaunchedEffect
         val needFresh = orderedSessions.filter { s ->
@@ -339,14 +318,7 @@ internal fun SpatialSessionDeckOverlay(
     Box(
         Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        Color(0xFFF6F8FC),
-                        Color(0xFFEFF2F8)
-                    )
-                )
-            )
+            .background(Color(0xFFF3F4F7))
             .graphicsLayer {
                 alpha = stageAlpha
                 scaleX = stageScale
@@ -360,64 +332,55 @@ internal fun SpatialSessionDeckOverlay(
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
-            // 极简顶栏：去掉所有冗余统计副标题与教学提示，只留标题与原侧栏入口
+            // 极简顶栏：纯字无框入口，零冗余统计文案
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(start = 20.dp, end = 14.dp, top = 12.dp, bottom = 10.dp),
+                    .padding(start = 20.dp, end = 14.dp, top = 14.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     "活跃会话",
-                    fontSize = 18.sp,
+                    fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
                     color = Brand.Ink,
-                    letterSpacing = (-0.3).sp,
+                    letterSpacing = (-0.4).sp,
                     modifier = Modifier.weight(1f)
                 )
 
-                Box(
-                    Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(Color.White)
-                        .border(0.8.dp, Color(0xFFE0E5F0), RoundedCornerShape(999.dp))
+                Text(
+                    "全部 ›",
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Color(0xFF5C6370),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable {
                             view.tickHaptic()
                             onOpenClassicDrawer()
                         }
-                        .padding(horizontal = 13.dp, vertical = 6.dp)
-                ) {
-                    Text(
-                        "全部历史",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Brand.InkSoft
-                    )
-                }
+                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                )
             }
 
-            // 全宽精排柔雾卡片信息流（一屏稳看 4.5～5 条，滑动即选、点击放大进入）
+            // 克制纯白全宽精排信息流
             LazyColumn(
                 state = listState,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .nestedScroll(pullToDismissConnection),
-                contentPadding = PaddingValues(start = 13.dp, end = 13.dp, top = 2.dp, bottom = 26.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 26.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp)
             ) {
                 items(orderedSessions, key = { it.id }) { s ->
                     val agent = agents.firstOrNull { it.id == s.agentId }
-                    val taskId = runningTasks[s.id]
-                    val isRunning = taskId != null
-                    val liveStep = remember(taskId) {
-                        taskId?.let { tid -> LocalStore.loadThinking(tid)?.lastOrNull()?.title?.take(18) }.orEmpty()
-                    }
+                    val isRunning = runningTasks.containsKey(s.id)
                     val isMuted = s.id in mutedSessions
                     val isCurrent = s.id == currentSessionId
                     val preview = previews[s.id] ?: SpatialCardPreview()
 
-                    // 滚入视口但本地缓存为空的会话按需只读补拉，消灭「暂无对话内容」空卡片
+                    // 滚入视口但本地缓存为空的会话按需只读补拉，消灭空卡片
                     LaunchedEffect(isInteractive, s.id, preview.loaded, preview.snippet) {
                         val stamp = s.updatedAt.ifEmpty { "v1" }
                         if (isInteractive && preview.loaded && preview.snippet.isEmpty() && prefetchedStamps[s.id] != stamp) {
@@ -435,7 +398,6 @@ internal fun SpatialSessionDeckOverlay(
                         agent = agent,
                         preview = preview,
                         isRunning = isRunning,
-                        liveStep = liveStep,
                         isMuted = isMuted,
                         isCurrent = isCurrent,
                         onOpen = {
@@ -460,7 +422,6 @@ private fun SwipeableFeedSessionCard(
     agent: Agent?,
     preview: SpatialCardPreview,
     isRunning: Boolean,
-    liveStep: String,
     isMuted: Boolean,
     isCurrent: Boolean,
     onOpen: () -> Unit,
@@ -469,64 +430,52 @@ private fun SwipeableFeedSessionCard(
     val view = LocalView.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
-    val shape = RoundedCornerShape(20.dp)
+    val shape = RoundedCornerShape(18.dp)
     val dragX = remember(session.id) { Animatable(0f) }
-    val thresholdPx = with(density) { 70.dp.toPx() }
-    val maxDragPx = with(density) { 124.dp.toPx() }
+    val thresholdPx = with(density) { 68.dp.toPx() }
+    val maxDragPx = with(density) { 116.dp.toPx() }
     val latestUnread by rememberUpdatedState(session.unread)
     val latestOnMarkRead by rememberUpdatedState(onMarkRead)
 
-    // 运行中卡片的柔和呼吸动效（仅在 isRunning 时激活）
-    val breathPhase = if (isRunning) {
-        val tr = rememberInfiniteTransition(label = "feedRunBreath")
+    // 仅在「进行中」状态为右上角单一翠绿脉动点提供轻柔呼吸动效
+    val pulsePhase = if (isRunning) {
+        val tr = rememberInfiniteTransition(label = "liveDotPulse")
         tr.animateFloat(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
-                animation = tween(1400, easing = FastOutSlowInEasing),
+                animation = tween(1150, easing = FastOutSlowInEasing),
                 repeatMode = RepeatMode.Reverse
             ),
-            label = "bPhase"
-        ).value
-    } else 0f
-
-    val shimmerPhase = if (isRunning) {
-        val tr = rememberInfiniteTransition(label = "feedRunShimmer")
-        tr.animateFloat(
-            initialValue = -0.5f,
-            targetValue = 1.5f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(1450, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "sPhase"
+            label = "pPhase"
         ).value
     } else 0f
 
     val isUnread = session.unread && !isRunning
-    val unreadAccent = if (isMuted) Color(0xFF9EA6B8) else Color(0xFF2846A8)
+    val isProminent = isRunning || isUnread
+
+    // 克制纯白三态层次：已读退入柔白无影，未读与进行中纯白高光浮起
+    val cardBg = if (isProminent) Color.White else Color(0xFFF9FAFC)
     val borderColor = when {
-        isRunning -> Brand.Success.copy(alpha = 0.24f + breathPhase * 0.24f)
-        isUnread -> if (isMuted) Color(0xFFD5DAE5) else Color(0xFFB7C7F0)
-        isCurrent -> Color(0xFFDCE2F0)
-        else -> Color(0xFFECEFF6)
+        isUnread -> Color(0xFFE3E7F2)
+        isRunning -> Color(0xFFE6E9F0)
+        else -> Color(0xFFEAECEF)
     }
-    val borderWidth = when {
-        isRunning -> 1.15.dp
-        isUnread -> 1.25.dp
-        else -> 0.8.dp
-    }
+    val borderWidth = if (isUnread) 0.85.dp else 0.75.dp
     val shadowElev = when {
-        isRunning -> (7f + breathPhase * 4f).dp
-        isUnread -> 9.dp
-        else -> 1.5.dp
+        isUnread -> 7.dp
+        isRunning -> 6.dp
+        else -> 0.dp
     }
     val spotTint = when {
-        isRunning -> Color(0x361E8E5A)
-        isUnread -> Color(0x302846A8)
-        else -> Color(0x100C0D10)
+        isUnread -> Color(0x22182A60)
+        isRunning -> Color(0x180F172A)
+        else -> Color.Transparent
     }
 
+    val cobaltDot = if (isMuted) Color(0xFF9EA6B8) else Color(0xFF2B52D9)
+    val cobaltInk = if (isMuted) Color(0xFF7B818E) else Color(0xFF1F3C9E)
+    val liveGreen = Color(0xFF198754)
     val agentName = agent?.name.orEmpty().ifEmpty { "Multica" }
 
     Box(
@@ -586,7 +535,7 @@ private fun SwipeableFeedSessionCard(
                 }
             }
     ) {
-        // 底层：右滑未读卡时露出的冷靛柔雾「标为已读」底板
+        // 底层：未读卡右滑露出的纯净冷靛「标为已读」底板
         if (dragX.value > 2f) {
             val ready = dragX.value >= thresholdPx
             val bgAlpha = (dragX.value / thresholdPx).coerceIn(0f, 1f)
@@ -594,197 +543,162 @@ private fun SwipeableFeedSessionCard(
                 Modifier
                     .matchParentSize()
                     .clip(shape)
-                    .background(
-                        Brush.horizontalGradient(
-                            listOf(
-                                Color(0xFFE4EBFA).copy(alpha = bgAlpha),
-                                Color(0xFFF1F4FC).copy(alpha = bgAlpha)
-                            )
-                        )
-                    )
+                    .background(Color(0xFFE9EFFC).copy(alpha = bgAlpha))
                     .padding(start = 18.dp),
                 contentAlignment = Alignment.CenterStart
             ) {
                 Text(
                     if (ready) "✓ 松手标为已读" else "→ 右滑标已读",
                     fontSize = 12.5.sp,
-                    fontWeight = if (ready) FontWeight.Bold else FontWeight.Medium,
-                    color = Brand.Navy.copy(alpha = if (ready) 1f else 0.65f)
+                    fontWeight = if (ready) FontWeight.SemiBold else FontWeight.Medium,
+                    color = Color(0xFF1F3C9E).copy(alpha = if (ready) 1f else 0.65f)
                 )
             }
         }
 
-        // 前景：柔雾立体纯白全宽卡
+        // 前景：克制纯白全宽卡（严格 3 层结构，零彩色粗框、零多余底标）
         Box(
             Modifier
                 .fillMaxWidth()
                 .graphicsLayer { translationX = dragX.value }
-                .shadow(
-                    elevation = shadowElev,
-                    shape = shape,
-                    ambientColor = spotTint,
-                    spotColor = spotTint
+                .then(
+                    if (shadowElev > 0.dp) {
+                        Modifier.shadow(
+                            elevation = shadowElev,
+                            shape = shape,
+                            ambientColor = spotTint,
+                            spotColor = spotTint
+                        )
+                    } else Modifier
                 )
                 .clip(shape)
-                .then(
-                    if (isRunning) {
-                        Modifier.background(
-                            Brush.verticalGradient(
-                                listOf(Color(0xFFF2FBF6), Color(0xFFFFFFFF))
-                            )
-                        )
-                    } else if (isUnread) {
-                        Modifier.background(
-                            Brush.verticalGradient(
-                                listOf(Color(0xFFF2F6FF), Color(0xFFFFFFFF))
-                            )
-                        )
-                    } else {
-                        Modifier.background(Color.White.copy(alpha = 0.80f))
-                    }
-                )
+                .background(cardBg)
                 .border(borderWidth, borderColor, shape)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = onOpen
                 )
-                .padding(start = 14.dp, end = 14.dp, top = 13.dp, bottom = 12.dp)
+                .padding(horizontal = 14.dp, vertical = 13.dp)
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-                // 36dp 大头像 + 状态微标（进行中带翠绿呼吸光环，未读带清晰冷靛光点）
+                // 40dp 干净圆形大头像（不加杂乱套环与重复角点）
                 Box(
                     Modifier
                         .padding(top = 1.dp)
-                        .size(40.dp),
-                    contentAlignment = Alignment.Center
+                        .graphicsLayer { alpha = if (isProminent) 1f else 0.88f }
                 ) {
-                    if (isRunning) {
-                        Box(
-                            Modifier
-                                .matchParentSize()
-                                .graphicsLayer {
-                                    val s = 1f + breathPhase * 0.08f
-                                    scaleX = s
-                                    scaleY = s
-                                    alpha = 0.80f - breathPhase * 0.50f
-                                }
-                                .border(1.6.dp, Brand.Success.copy(alpha = 0.62f), CircleShape)
-                        )
-                    } else if (isUnread && !isMuted) {
-                        Box(
-                            Modifier
-                                .matchParentSize()
-                                .border(1.2.dp, Color(0x522846A8), CircleShape)
-                        )
-                    }
-                    Avatar(name = agentName, avatarUrl = agent?.avatarUrl, size = 36.dp)
-                    if (isRunning) {
-                        Box(
-                            Modifier
-                                .align(Alignment.BottomEnd)
-                                .size(10.dp)
-                                .clip(CircleShape)
-                                .background(Color.White)
-                                .padding(1.8.dp)
-                                .background(Brand.Success, CircleShape)
-                        )
-                    } else if (session.unread) {
-                        Box(
-                            Modifier
-                                .align(Alignment.TopEnd)
-                                .size(11.dp)
-                                .clip(CircleShape)
-                                .background(Color.White)
-                                .padding(2.dp)
-                                .background(unreadAccent, CircleShape)
-                        )
-                    }
+                    Avatar(name = agentName, avatarUrl = agent?.avatarUrl, size = 40.dp)
                 }
 
-                Spacer(Modifier.width(11.dp))
+                Spacer(Modifier.width(12.dp))
 
                 Column(Modifier.weight(1f)) {
-                    // 第一行：会话标题 + 右对齐未读圆点与时间
+                    // 第一行：会话标题 + 右上角唯一状态信号（进行中 / 未读蓝点+冷靛时间 / 淡灰时间）
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             session.title.ifEmpty { "新对话" },
                             fontSize = 15.sp,
-                            fontWeight = if (isRunning || isUnread) FontWeight.Bold else FontWeight.SemiBold,
-                            color = if (isRunning || isUnread) Brand.Ink else Brand.InkSoft,
+                            fontWeight = if (isProminent) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isProminent) Brand.Ink else Color(0xFF4C525F),
+                            letterSpacing = (-0.15).sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
-                        if (isUnread) {
-                            Spacer(Modifier.width(8.dp))
-                            Box(
-                                Modifier
-                                    .size(7.dp)
-                                    .background(unreadAccent, CircleShape)
-                            )
-                            Spacer(Modifier.width(5.dp))
-                        } else {
-                            Spacer(Modifier.width(8.dp))
+                        Spacer(Modifier.width(8.dp))
+                        when {
+                            isRunning -> {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(
+                                        Modifier.size(13.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Box(
+                                            Modifier
+                                                .size(12.dp)
+                                                .graphicsLayer {
+                                                    val s = 0.72f + pulsePhase * 0.55f
+                                                    scaleX = s
+                                                    scaleY = s
+                                                    alpha = 0.34f * (1f - pulsePhase)
+                                                }
+                                                .background(liveGreen, CircleShape)
+                                        )
+                                        Box(
+                                            Modifier
+                                                .size(7.dp)
+                                                .background(liveGreen, CircleShape)
+                                        )
+                                    }
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        "生成中",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = liveGreen
+                                    )
+                                }
+                            }
+                            isUnread -> {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(
+                                        Modifier.size(13.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Box(
+                                            Modifier
+                                                .size(13.dp)
+                                                .background(cobaltDot.copy(alpha = 0.15f), CircleShape)
+                                        )
+                                        Box(
+                                            Modifier
+                                                .size(8.dp)
+                                                .background(cobaltDot, CircleShape)
+                                        )
+                                    }
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(
+                                        timeLabel(session.updatedAt),
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = cobaltInk
+                                    )
+                                }
+                            }
+                            else -> {
+                                Text(
+                                    timeLabel(session.updatedAt),
+                                    fontSize = 11.5.sp,
+                                    color = Color(0xFFA2A8B5)
+                                )
+                            }
                         }
-                        Text(
-                            timeLabel(session.updatedAt),
-                            fontSize = 11.5.sp,
-                            fontWeight = if (isUnread) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (isUnread) unreadAccent else Brand.Subtle
-                        )
                     }
 
                     Spacer(Modifier.height(2.dp))
 
-                    // 第二行：智能体名 + 当前标 / 进行中实时步进
+                    // 第二行：智能体名（当前会话仅轻缀「· 当前」，不套胶囊框）
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             agentName,
                             fontSize = 12.sp,
-                            color = Brand.Muted,
+                            color = Color(0xFF848A97),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         if (isCurrent) {
-                            Spacer(Modifier.width(6.dp))
-                            Box(
-                                Modifier
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(Brand.LavenderSoft)
-                                    .padding(horizontal = 6.dp, vertical = 1.dp)
-                            ) {
-                                Text(
-                                    "当前",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Brand.Navy
-                                )
-                            }
-                        }
-                        if (isRunning) {
-                            Spacer(Modifier.width(7.dp))
-                            Box(
-                                Modifier
-                                    .size(6.dp)
-                                    .graphicsLayer {
-                                        alpha = 0.45f + breathPhase * 0.55f
-                                    }
-                                    .background(Brand.Success, CircleShape)
-                            )
-                            Spacer(Modifier.width(4.dp))
+                            Spacer(Modifier.width(5.dp))
                             Text(
-                                liveStep.ifEmpty { "正在生成…" },
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Brand.Success,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                "· 当前",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Color(0xFF596582)
                             )
                         }
                     }
 
-                    // 第三行：2 行核心结论 + 可选右侧 52dp 真实圆角缩略图
+                    // 第三行：2 行核心结论 + 仅真有图片时的右侧 48dp 圆角实景缩略图
                     val displaySnippet = when {
                         preview.snippet.isNotEmpty() -> preview.snippet
                         isRunning -> "智能体正在整理回复…"
@@ -800,7 +714,7 @@ private fun SwipeableFeedSessionCard(
                             displaySnippet,
                             fontSize = 13.5.sp,
                             lineHeight = 20.5.sp,
-                            color = if (isRunning || isUnread) Brand.InkSoft else Brand.Muted,
+                            color = if (isProminent) Color(0xFF232833) else Color(0xFF8A909D),
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
@@ -814,63 +728,13 @@ private fun SwipeableFeedSessionCard(
                             )
                         }
                     }
-
-                    // 第四行（仅待决策时出现）：轻量行动提示，不放不可预览的文件/产出物标签
-                    if (preview.decisionTag.isNotEmpty()) {
-                        Spacer(Modifier.height(8.dp))
-                        Box(
-                            Modifier
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(Brand.LavenderSoft)
-                                .padding(horizontal = 9.dp, vertical = 4.dp)
-                        ) {
-                            Text(
-                                preview.decisionTag,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Brand.Navy,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-
-                    // 进行中底部柔和流光细条
-                    if (isRunning) {
-                        Spacer(Modifier.height(9.dp))
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .height(3.dp)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(Color(0xFFE2F2EA))
-                        ) {
-                            Box(
-                                Modifier
-                                    .fillMaxWidth(0.42f)
-                                    .fillMaxHeight()
-                                    .graphicsLayer {
-                                        translationX = shimmerPhase * size.width * 2.2f
-                                    }
-                                    .background(
-                                        Brush.horizontalGradient(
-                                            listOf(
-                                                Color.Transparent,
-                                                Brand.Success.copy(alpha = 0.78f),
-                                                Color.Transparent
-                                            )
-                                        )
-                                    )
-                            )
-                        }
-                    }
                 }
             }
         }
     }
 }
 
-/** 卡片右侧 52dp 圆角实景缩略图（复用 MediaCache 内存+磁盘缓存，支持普通图片与 SVG）。 */
+/** 卡片右侧 48dp 圆角实景缩略图（复用 MediaCache 内存+磁盘缓存，支持普通图片与 SVG）。 */
 @Composable
 private fun FeedMediaThumbnail(
     api: Api,
@@ -889,13 +753,13 @@ private fun FeedMediaThumbnail(
         }
     }
 
-    val shape = RoundedCornerShape(11.dp)
+    val shape = RoundedCornerShape(10.dp)
     Box(
         Modifier
-            .size(52.dp)
+            .size(48.dp)
             .clip(shape)
-            .background(Color(0xFFF2F4F8))
-            .border(0.7.dp, Color(0x160C0D10), shape),
+            .background(Color(0xFFF0F2F6))
+            .border(0.6.dp, Color(0x140C0D10), shape),
         contentAlignment = Alignment.Center
     ) {
         val img = bmp
@@ -912,8 +776,8 @@ private fun FeedMediaThumbnail(
                 Modifier
                     .align(Alignment.BottomEnd)
                     .padding(3.dp)
-                    .clip(RoundedCornerShape(5.dp))
-                    .background(Color(0xA60C0D10))
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(Color(0x960C0D10))
                     .padding(horizontal = 4.dp, vertical = 1.dp)
             ) {
                 Text(

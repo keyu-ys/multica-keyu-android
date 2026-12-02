@@ -1458,7 +1458,7 @@ fun ChatHome(
     ) {
         val mainDensity = LocalDensity.current
         val sp = spaceProgress.value.coerceIn(0f, 1f)
-        Box(Modifier.fillMaxSize().background(Color(0xFFF2F4F9))) {
+        Box(Modifier.fillMaxSize().background(Color(0xFFF3F4F7))) {
             if (spaceOpen || sp > 0.005f) {
                 Box(Modifier.fillMaxSize().zIndex(if (spaceOpen) 2f else 1f)) {
                     SpatialSessionDeckOverlay(
