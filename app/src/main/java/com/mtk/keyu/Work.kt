@@ -2591,13 +2591,11 @@ fun IssueScreen(
                             }
                         }
 
-                        // 右侧目录细条：轻点弹出底部目录抽屉，按住上下拖进鱼眼雷达；置于最顶层避免被有新动态按钮遮挡
+                        // 右侧目录细条：主动发起 >= 2 轮且超出一屏可滚动时显现，轻点弹目录、按住上下拖进鱼眼雷达
                         val workCanScroll by remember(allWithLocal.size, visibleLimit) {
                             derivedStateOf {
-                                val info = listState.layoutInfo
                                 allWithLocal.size > visibleLimit ||
-                                    ((listState.canScrollForward || listState.canScrollBackward) &&
-                                        info.totalItemsCount > info.visibleItemsInfo.size + 1)
+                                    listState.canScrollForward || listState.canScrollBackward
                             }
                         }
                         TimelineRadarOverlay(

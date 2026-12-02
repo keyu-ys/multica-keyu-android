@@ -84,7 +84,7 @@ fun cleanRadarPreview(raw: String, attCount: Int = 0, hasImage: Boolean = false)
     }
 }
 
-/** 按「发问人（我）」将聊天记录切分为章节；轮次足够多（>= 6 轮）或长消息（>= 10 条）时提供导航。 */
+/** 按「发问人（我）」将聊天记录切分为章节；主动发起 >= 2 轮（或无人类发起时 >= 4 条）即提供导航。 */
 fun buildChatChapters(
     msgs: List<Msg>,
     agentName: String,
@@ -140,9 +140,9 @@ fun buildChatChapters(
             i++
         }
     }
-    if (rounds.size >= 6) return rounds
+    if (rounds.size >= 2) return rounds
     val nonWakeupCount = msgs.count { !it.isWakeupRow }
-    if (nonWakeupCount < 10) return emptyList()
+    if (nonWakeupCount < 4) return emptyList()
     return msgs.mapIndexedNotNull { idx, m ->
         if (m.isWakeupRow) return@mapIndexedNotNull null
         val isUser = m.role == "user"
@@ -170,7 +170,7 @@ fun buildChatChapters(
     }
 }
 
-/** 按「发问人（人类成员）」将任务时间线切分为章节；轮次足够多（>= 6 轮）或评论足够长（>= 10 条）时提供导航。 */
+/** 按「发问人（人类成员）」将任务时间线切分为章节；主动发起 >= 2 轮（或无人类发起时 >= 4 条）即提供导航。 */
 fun buildWorkChapters(allEntries: List<TimelineEntry>, myId: String): List<RadarChapter> {
     val commentIndices = allEntries.mapIndexedNotNull { idx, e -> if (e.kind == "comment") idx else null }
     if (commentIndices.isEmpty()) return emptyList()
@@ -225,8 +225,8 @@ fun buildWorkChapters(allEntries: List<TimelineEntry>, myId: String): List<Radar
             cPos++
         }
     }
-    if (rounds.size >= 6) return rounds
-    if (commentIndices.size < 10) return emptyList()
+    if (rounds.size >= 2) return rounds
+    if (commentIndices.size < 4) return emptyList()
     return commentIndices.map { entryIdx ->
         val e = allEntries[entryIdx]
         val isMember = e.actorType == "member"
