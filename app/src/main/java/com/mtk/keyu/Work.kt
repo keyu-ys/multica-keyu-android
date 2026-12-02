@@ -2065,18 +2065,18 @@ fun IssueScreen(
         list
     }
 
-    val allKnownTargets = remember(invocableAgents, invocableSquads, allWorkspaceMembers, participants) {
+    // 协议解析全量目标表（包含所有智能体/小队/同事），确保手打或选中任意 @对象 都能转为 mention:// 协议，
+    // 防止因解析漏掉而被服务端退化为触发任务负责人（@面板仍只展示可调用对象）
+    val allAgentsSnapshot = remember(agentsVer) { AppState.allAgents() }
+    val allSquadsSnapshot = remember(squadsVer) { AppState.allSquads() }
+    val allKnownTargets = remember(allAgentsSnapshot, allSquadsSnapshot, allWorkspaceMembers, participants) {
         val map = LinkedHashMap<String, MentionTarget>()
-        participants.filter {
-            it.type == "member" ||
-                (it.type == "agent" && AppState.canInvokeAgent(it.id)) ||
-                (it.type == "squad" && AppState.squad(it.id)?.let { s -> s.leaderId.isEmpty() || AppState.canInvokeAgent(s.leaderId) } == true)
-        }.forEach { map["${it.type}:${it.id}"] = it }
-        invocableAgents.forEach {
+        participants.forEach { map["${it.type}:${it.id}"] = it }
+        allAgentsSnapshot.forEach {
             val isOff = !it.runtimeBound || it.status.equals("offline", ignoreCase = true)
             map.putIfAbsent("agent:${it.id}", MentionTarget("agent", it.id, it.name, it.avatarUrl, offline = isOff))
         }
-        invocableSquads.forEach {
+        allSquadsSnapshot.forEach {
             map.putIfAbsent("squad:${it.id}", MentionTarget("squad", it.id, it.name, it.avatarUrl))
         }
         allWorkspaceMembers.forEach { map.putIfAbsent("member:${it.userId}", MentionTarget("member", it.userId, it.name, it.avatarUrl)) }
@@ -2871,6 +2871,25 @@ fun IssueScreen(
                     .padding(start = 10.dp, end = 10.dp, top = 7.dp, bottom = 4.dp)
             ) {
                 val act = active
+                val explicitMentions = remember(previewResolvedContent) {
+                    MENTION_LINK_RE.findAll(previewResolvedContent).map { it.groupValues[2] to it.groupValues[3] }.toList()
+                }
+                val runningTaskAgentId = act?.chatSessionId.orEmpty()
+                // 仅当本次发送确实会触发当前运行中的智能体时，才展示「补充给这一轮」并传 steer=true；
+                // 明确 @ 其他智能体或同事时不再误带 steer，也不让界面误导用户以为在补充负责人。
+                val runningAgentTargeted = remember(
+                    act?.taskId, act?.canSupplement, runningTaskAgentId,
+                    triggerPreview.agents, suppressedAgentIds, explicitMentions
+                ) {
+                    when {
+                        act == null || !act.canSupplement -> false
+                        triggerPreview.agents.isNotEmpty() ->
+                            triggerPreview.agents.any { it.id == runningTaskAgentId && it.id !in suppressedAgentIds }
+                        explicitMentions.isNotEmpty() ->
+                            explicitMentions.any { (type, id) -> type == "agent" && id == runningTaskAgentId }
+                        else -> true
+                    }
+                }
                 if (act != null) {
                     Row(
                         Modifier
@@ -2878,12 +2897,12 @@ fun IssueScreen(
                             .padding(start = 2.dp, end = 2.dp, bottom = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (act.canSupplement) {
+                        if (runningAgentTargeted) {
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 ModeChip("补充给这一轮", steerMode) { steerMode = true }
                                 ModeChip("等它做完再处理", !steerMode) { steerMode = false }
                             }
-                        } else {
+                        } else if (!act.canSupplement) {
                             Text(
                                 if (activeTasks.size > 1) "${activeTasks.size} 个任务排队中" else "排队等待执行",
                                 fontSize = 11.5.sp,
@@ -3101,7 +3120,6 @@ fun IssueScreen(
                                 val imgs = images
                                 // 透传精确的被回复评论 ID，不折叠到线程首条，保留服务端 thread_parent 触发信号
                                 val parent = replyTo?.id
-                                val steer = active?.canSupplement == true && steerMode
                                 val resolvedContent = resolveMentionsForProtocol(
                                     rawText = rawText,
                                     picked = pickedMentions,
@@ -3112,6 +3130,16 @@ fun IssueScreen(
                                 val suppressIds = suppressedAgentIds.filter { sid ->
                                     triggerPreview.agents.any { it.id == sid }
                                 }
+                                val sendMentions = MENTION_LINK_RE.findAll(sendContent).map { it.groupValues[2] to it.groupValues[3] }.toList()
+                                val steerTargetMatch = when {
+                                    active?.canSupplement != true -> false
+                                    triggerPreview.agents.isNotEmpty() ->
+                                        triggerPreview.agents.any { it.id == active.chatSessionId && it.id !in suppressIds }
+                                    sendMentions.isNotEmpty() ->
+                                        sendMentions.any { (type, id) -> type == "agent" && id == active.chatSessionId }
+                                    else -> true
+                                }
+                                val steer = steerTargetMatch && steerMode
                                 val hasOnlyHumanMention = MENTION_LINK_RE.findAll(sendContent).toList().let { list ->
                                     list.any { it.groupValues[2] == "member" || it.groupValues[2] == "all" } &&
                                         list.none { it.groupValues[2] == "agent" || it.groupValues[2] == "squad" }
