@@ -160,6 +160,35 @@ object MediaCache {
     private fun decodeSampled(bytes: ByteArray, maxSide: Int): ImageBitmap =
         decodeBitmapOrSvg(bytes, maxSide)?.asImageBitmap() ?: error("无法解析图片")
 
+    /** 阻塞 IO 获取原始图片字节（优先复用原图磁盘缓存，缺失时下载并写盘，用于无损保存相册与分享）。 */
+    fun loadRawBytes(
+        ctx: Context,
+        keyId: String,
+        full: Boolean = true,
+        fetcher: () -> ByteArray,
+    ): ByteArray {
+        val k = memKey(keyId, full)
+        val file = diskFile(ctx, k)
+        if (file.exists() && file.length() > 32) {
+            runCatching {
+                file.setLastModified(System.currentTimeMillis())
+                return file.readBytes()
+            }
+        }
+        val bytes = fetcher()
+        runCatching {
+            val tmp = File(file.parentFile, file.name + ".tmp")
+            tmp.writeBytes(bytes)
+            if (file.exists()) file.delete()
+            if (!tmp.renameTo(file)) {
+                tmp.copyTo(file, overwrite = true)
+                tmp.delete()
+            }
+            trimDiskIfNeeded(ctx)
+        }
+        return bytes
+    }
+
     /** 阻塞 IO 加载：内存 -> 磁盘 -> 网络下载并写盘。 */
     fun loadBlocking(
         ctx: Context,

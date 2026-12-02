@@ -458,8 +458,10 @@ fun ChatHome(
     var pendingLocalMsg by remember(sessionId) { mutableStateOf<Msg?>(null) }
     var pendingLocalQueued by remember(sessionId) { mutableStateOf<String?>(null) }
     var loadingSession by remember { mutableStateOf(sessionId.isNotEmpty() && msgs.isEmpty()) }
-    // 方案 2 过渡幕布：切进带未读蓝点且尚未预热的会话时，不先展示过期旧缓存，而是用极简骨架过渡，待最新消息贴底定位完成后一次性淡出
+    // 方案 2 过渡幕布：切进未读/运行中/缓存落后会话时用极简骨架过渡，待最新消息与运行态贴底定位完成后一次性淡出
     var sessionCurtain by remember { mutableStateOf(false) }
+    // 已完成两帧测量并锁死最底端像素的会话 ID；切换会话瞬间先置空隐藏正文（0ms），彻底消灭首帧旧滚动位闪现与顶→底跳动
+    var listSettledForSession by remember { mutableStateOf("") }
     val prefetchedUpdatedAt = remember(scopeKey) { mutableMapOf<String, String>() }
     var reloadTrigger by remember { mutableIntStateOf(0) }
     var lastLocalSendAtMs by remember(sessionId) { mutableLongStateOf(0L) }
@@ -547,13 +549,27 @@ fun ChatHome(
         else listState.scrollToItem(lastIdx, scrollOffset = 100_000)
     }
 
-    // 冷启动或切换会话时，只要本地已有缓存消息，首帧即贴底，绝不停在消息首部
-    LaunchedEffect(sessionId) {
-        if (sessionId.isNotEmpty() && msgs.isNotEmpty()) {
-            withFrameNanos { }
-            scrollToBottom(animate = false)
-            delay(80)
-            scrollToBottom(animate = false)
+    /** 连续两帧无动画贴底：首帧把尾项带入视口触发真实测量，次帧按最终高度锁死最底端像素。 */
+    suspend fun settleToBottomTwice() {
+        withFrameNanos { }
+        scrollToBottom(animate = false)
+        withFrameNanos { }
+        scrollToBottom(animate = false)
+    }
+
+    // 冷启动或命中新鲜本地缓存切会话时：先在 0 透明态完成两帧贴底测量，再平滑显现，彻底杜绝闪跳
+    LaunchedEffect(sessionId, sessionCurtain, msgs.isNotEmpty(), waiting, loadingSession) {
+        if (sessionId.isEmpty()) {
+            listSettledForSession = ""
+            return@LaunchedEffect
+        }
+        if (!sessionCurtain && listSettledForSession != sessionId) {
+            if (msgs.isNotEmpty() || waiting) {
+                settleToBottomTwice()
+                listSettledForSession = sessionId
+            } else if (!loadingSession) {
+                listSettledForSession = sessionId
+            }
         }
     }
     // 打开会话后 3 秒内，图片加载、过程状态出现等让内容变高时继续贴底，
@@ -723,14 +739,16 @@ fun ChatHome(
             val targetSession = sessions.firstOrNull { it.id == sid }
             val cached = if (sid.isNotEmpty()) LocalStore.loadChatMessages(scopeKey, sid, 80) else emptyList()
             val targetIsUnread = targetSession?.unread == true
+            val targetIsRunning = AppState.runningTasks.containsKey(sid)
             val alreadyPrefetched = targetSession != null && targetSession.updatedAt.isNotEmpty() &&
                 prefetchedUpdatedAt[sid] == targetSession.updatedAt
             val cachedTailMs = parseIsoMs(cached.lastOrNull()?.createdAt)
             val sessionUpdMs = parseIsoMs(targetSession?.updatedAt)
-            // 除未读会话外，在电脑端/其他手机刚产生新消息导致本地缓存落后的会话同样启用骨架幕布，彻底消灭先闪旧画面再跳走
+            // 未读、跨端缓存落后或正在运行（需拉取实时思考节点）的会话均启用骨架幕布，其余在纯白遮罩下两帧贴底后淡入
             val cacheLooksStale = cached.isEmpty() ||
                 (sessionUpdMs > 0L && (cachedTailMs == 0L || sessionUpdMs > cachedTailMs + 3_000L))
-            val needCurtain = sid.isNotEmpty() && !alreadyPrefetched && (targetIsUnread || cacheLooksStale)
+            val needCurtain = sid.isNotEmpty() && ((!alreadyPrefetched && (targetIsUnread || cacheLooksStale)) || targetIsRunning)
+            listSettledForSession = ""
             msgs = cached
             input = LocalStore.loadDraft(scopeKey, "chat:$sid")
             hasMoreOlder = false
@@ -749,9 +767,6 @@ fun ChatHome(
             liveTaskId = ""
             waiting = pendingTaskId != null
             hasNewBelow = false
-            if (!needCurtain && cached.isNotEmpty()) {
-                scope.launch { listState.scrollToItem((cached.size - 1).coerceAtLeast(0)) }
-            }
         }
         status = ""
         reloadTrigger++
@@ -779,6 +794,7 @@ fun ChatHome(
         pendingLocalQueued = null
         loadingSession = false
         sessionCurtain = false
+        listSettledForSession = ""
         sending = false
         stopping = false
         pendingTaskId = null
@@ -963,7 +979,11 @@ fun ChatHome(
     LaunchedEffect(sessionCurtain, sessionId) {
         if (sessionCurtain) {
             delay(4_500L)
-            if (msgs.isNotEmpty()) sessionCurtain = false
+            if (msgs.isNotEmpty()) {
+                settleToBottomTwice()
+                listSettledForSession = sessionId
+                sessionCurtain = false
+            }
         }
     }
 
@@ -1076,19 +1096,26 @@ fun ChatHome(
                     AppState.markSessionReadLocally(activeSid)
                     io { api.markRead(activeSid) }
                 }
-                if (firstLoad || ((newVisibleArrived || promotedFromQueue || liveGrew) && wasBottom)) {
-                    delay(45)
-                    // 滚动动画依赖帧时钟，页面不可见时可能长时间挂起；限时，绝不让它卡住后续同步
-                    withTimeoutOrNull(1_200) { scrollToBottom(animate = !firstLoad && !sessionCurtain) }
-                    hasNewBelow = false
-                } else if (newVisibleArrived && !wasBottom) {
-                    hasNewBelow = true
-                }
                 if (firstLoad) {
+                    // 等新消息与实时思考块在隐藏态完成两帧测量并锁死最底端像素后，再一次性撤幕淡入，彻底消灭跳动
+                    if (merged.isNotEmpty() || waiting) {
+                        withTimeoutOrNull(1_200) { settleToBottomTwice() }
+                    }
+                    hasNewBelow = false
+                    val hadCurtain = sessionCurtain
+                    listSettledForSession = activeSid
+                    if (hadCurtain) withTimeoutOrNull(120) { withFrameNanos { } }
                     sessionCurtain = false
                     sessions.firstOrNull { it.id == activeSid }?.updatedAt?.takeIf { it.isNotEmpty() }?.let {
                         prefetchedUpdatedAt[activeSid] = it
                     }
+                } else if ((newVisibleArrived || promotedFromQueue || liveGrew) && wasBottom) {
+                    delay(45)
+                    // 滚动动画依赖帧时钟，页面不可见时可能长时间挂起；限时，绝不让它卡住后续同步
+                    withTimeoutOrNull(1_200) { scrollToBottom(animate = true) }
+                    hasNewBelow = false
+                } else if (newVisibleArrived && !wasBottom) {
+                    hasNewBelow = true
                 }
                 lastVisibleTailId = nextTailId
                 firstLoad = false
@@ -1096,7 +1123,10 @@ fun ChatHome(
                 status = ""
             }.onFailure { e ->
                 loadingSession = false
-                sessionCurtain = false
+                if (activeSid == sessionId) {
+                    listSettledForSession = activeSid
+                    sessionCurtain = false
+                }
                 fail(e)
             }
             val nextDelay = when {
@@ -1730,15 +1760,17 @@ fun ChatHome(
                     }
             ) {
                 if (loadingSession && msgs.isEmpty() && pendingLocalMsg == null) {
-                    ChatSyncSkeleton()
+                    if (!sessionCurtain) ChatSyncSkeleton()
                 } else if (msgs.isEmpty() && pendingLocalMsg == null && !waiting) {
-                    Column(
-                        Modifier.align(Alignment.Center).padding(horizontal = 32.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        BuddyMascot3D(size = 94.dp)
-                        Spacer(Modifier.height(6.dp))
-                        Text("有什么可以帮你？", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = Brand.Ink)
+                    if (sessionId.isEmpty() || (listSettledForSession == sessionId && !sessionCurtain)) {
+                        Column(
+                            Modifier.align(Alignment.Center).padding(horizontal = 32.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            BuddyMascot3D(size = 94.dp)
+                            Spacer(Modifier.height(6.dp))
+                            Text("有什么可以帮你？", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = Brand.Ink)
+                        }
                     }
                 } else {
                     val queuedMsgIds = remember(pendingTask) {
@@ -1776,9 +1808,17 @@ fun ChatHome(
                             flashMsgId = null
                         }
                     }
+                    val chatListSettled = sessionId.isEmpty() || listSettledForSession == sessionId
+                    val chatListReady = chatListSettled && !sessionCurtain
+                    val chatListAlpha by animateFloatAsState(
+                        targetValue = if (chatListSettled) 1f else 0f,
+                        animationSpec = tween(durationMillis = if (chatListSettled && !sessionCurtain) 140 else 0),
+                        label = "chatListAlpha"
+                    )
                     LazyColumn(
                         Modifier
                             .fillMaxSize()
+                            .graphicsLayer { alpha = if (!chatListSettled) 0f else chatListAlpha }
                             .nestedScroll(dismissOnScroll)
                             .padding(horizontal = 16.dp),
                         state = listState,
@@ -1857,13 +1897,14 @@ fun ChatHome(
                     }
 
                     val botView = LocalView.current
+                    val showBackToBottom = chatListReady && !isAtBottom && (msgs.isNotEmpty() || waiting)
                     // 未在底部时，正文在输入框上方渐隐，居中的「回到底部」按钮落在淡出区里，不再压字
                     val fadeAlpha by animateFloatAsState(
-                        targetValue = if (!isAtBottom && (msgs.isNotEmpty() || waiting)) 1f else 0f,
-                        animationSpec = tween(200),
+                        targetValue = if (showBackToBottom) 1f else 0f,
+                        animationSpec = tween(if (showBackToBottom) 200 else 0),
                         label = "bottomFade"
                     )
-                    if (fadeAlpha > 0f) {
+                    if (chatListReady && fadeAlpha > 0f) {
                         Box(
                             Modifier
                                 .align(Alignment.BottomCenter)
@@ -1874,7 +1915,7 @@ fun ChatHome(
                         )
                     }
                     androidx.compose.animation.AnimatedVisibility(
-                        visible = !isAtBottom && (msgs.isNotEmpty() || waiting),
+                        visible = showBackToBottom,
                         enter = fadeIn(tween(180)) + slideInVertically(spring(dampingRatio = 0.8f, stiffness = 480f)) { it / 2 },
                         exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { it / 2 },
                         modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp)
@@ -1919,7 +1960,7 @@ fun ChatHome(
                     TimelineRadarOverlay(
                         chapters = chatChapters,
                         currentChapterIndex = currentChatChapterIdx,
-                        canScroll = chatCanScroll,
+                        canScroll = chatListReady && chatCanScroll,
                         isScrolling = listState.isScrollInProgress,
                         onJump = { chap ->
                             dismissKeyboard()

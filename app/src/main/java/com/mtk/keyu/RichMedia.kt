@@ -1,10 +1,21 @@
 package com.mtk.keyu
 
+import android.content.ClipData
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.widget.MediaController
 import android.widget.VideoView
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -39,6 +50,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -47,6 +60,11 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.io.ByteArrayOutputStream
+import java.io.File
 
 /** 富内容里的一张图 / 一段视频：url 可以是站内附件地址（/api/attachments/<id>/download）或外链。 */
 data class MediaRef(val url: String, val name: String)
@@ -144,16 +162,111 @@ private fun GalleryCell(api: Api, ref: MediaRef, modifier: Modifier, shape: Roun
     }
 }
 
-/** 全屏图片浏览：左右滑动切换、双指缩放（放大后单指拖动）、双击放大/还原、单击退出。 */
+private data class ExportedImage(
+    val bytes: ByteArray,
+    val mime: String,
+    val fileName: String,
+)
+
+/** 提取可保存/分享的标准图片字节（SVG 自动高分辨率光栅化为 PNG，保证相册与微信等第三方 App 正常识别）。 */
+private fun prepareExportImage(ctx: Context, api: Api, ref: MediaRef): ExportedImage {
+    val raw = MediaCache.loadRawBytes(ctx, ref.url, full = true) {
+        api.mediaBytes(ref.url, preferFull = true)
+    }
+    val baseName = ref.name.substringAfterLast('/').substringBefore('?')
+        .replace(Regex("[^a-zA-Z0-9._\\-\\u4e00-\\u9fa5]"), "_")
+        .ifBlank { "multica_${System.currentTimeMillis()}" }
+
+    if (MediaCache.looksLikeSvg(raw) || baseName.endsWith(".svg", ignoreCase = true)) {
+        val bmp = MediaCache.decodeBitmapOrSvg(raw, 1440) ?: error("无法渲染 SVG 图片")
+        val baos = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.PNG, 100, baos)
+        val stem = baseName.replace(Regex("\\.svg$", RegexOption.IGNORE_CASE), "")
+        return ExportedImage(baos.toByteArray(), "image/png", "$stem.png")
+    }
+
+    val (mime, ext) = when {
+        raw.size >= 8 && raw[0] == 0x89.toByte() && raw[1] == 0x50.toByte() -> "image/png" to "png"
+        raw.size >= 6 && raw[0] == 0x47.toByte() && raw[1] == 0x49.toByte() -> "image/gif" to "gif"
+        raw.size >= 12 && raw[0] == 0x52.toByte() && raw[8] == 0x57.toByte() -> "image/webp" to "webp"
+        else -> "image/jpeg" to "jpg"
+    }
+    val finalName = if (baseName.contains('.')) baseName else "$baseName.$ext"
+    return ExportedImage(raw, mime, finalName)
+}
+
+/** 保存图片到系统相册 Pictures/Multica（minSdk 29+ 走 MediaStore 无需额外存储权限）。 */
+private fun saveImageToGallery(ctx: Context, api: Api, ref: MediaRef) {
+    val exp = prepareExportImage(ctx, api, ref)
+    val resolver = ctx.contentResolver
+    val values = ContentValues().apply {
+        put(MediaStore.Images.Media.DISPLAY_NAME, exp.fileName)
+        put(MediaStore.Images.Media.MIME_TYPE, exp.mime)
+        put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Multica")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            put(MediaStore.Images.Media.IS_PENDING, 1)
+        }
+    }
+    val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+        ?: error("无法写入系统相册")
+    try {
+        resolver.openOutputStream(uri)?.use { it.write(exp.bytes) } ?: error("相册写入流打开失败")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            values.clear()
+            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+        }
+    } catch (e: Throwable) {
+        runCatching { resolver.delete(uri, null, null) }
+        throw e
+    }
+}
+
+/** 导出原图到 FileProvider 并唤起系统分享面板，支持微信/飞书/邮件等任意软件接收图片。 */
+private fun shareImageToOtherApps(ctx: Context, api: Api, ref: MediaRef): Intent {
+    val exp = prepareExportImage(ctx, api, ref)
+    val dir = File(ctx.cacheDir, "files/share").apply { mkdirs() }
+    val outFile = File(dir, exp.fileName)
+    outFile.writeBytes(exp.bytes)
+    val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", outFile)
+    val send = Intent(Intent.ACTION_SEND).apply {
+        type = exp.mime
+        putExtra(Intent.EXTRA_STREAM, uri)
+        clipData = ClipData.newRawUri(exp.fileName, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    return Intent.createChooser(send, "分享图片").apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+}
+
+/** 全屏图片浏览：左右滑动切换、双指缩放、双击放大/还原、单击退出，底栏支持保存相册与分享到其他软件。 */
 @Composable
 fun GalleryViewer(api: Api, items: List<MediaRef>, start: Int, onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
     val pager = rememberPagerState(initialPage = start.coerceIn(0, items.lastIndex)) { items.size }
     var zoomed by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var sharing by remember { mutableStateOf(false) }
+    var savedDone by remember(pager.currentPage) { mutableStateOf(false) }
+    var viewerToast by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(viewerToast) {
+        if (viewerToast != null) {
+            delay(1800L)
+            viewerToast = null
+        }
+    }
+
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Box(Modifier.fillMaxSize().background(Color(0xF508090C))) {
+        Box(Modifier.fillMaxSize().background(Color(0xFF08090C))) {
             HorizontalPager(state = pager, userScrollEnabled = !zoomed, modifier = Modifier.fillMaxSize()) { page ->
                 ZoomPage(api, items[page], onZoomChange = { if (page == pager.currentPage) zoomed = it }, onTap = onDismiss)
             }
+
+            // 顶栏：页码、文件名与关闭按钮
             Row(
                 Modifier.fillMaxWidth()
                     .background(Brush.verticalGradient(listOf(Color(0xCC000000), Color(0x00000000))))
@@ -164,11 +277,141 @@ fun GalleryViewer(api: Api, items: List<MediaRef>, start: Int, onDismiss: () -> 
                     if (items.size > 1) Text("${pager.currentPage + 1} / ${items.size}", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                     Text(items[pager.currentPage].name, color = Color(0xFFBFC5D2), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp).clip(CircleShape).background(Color(0x66000000))) {
+                IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp).clip(CircleShape).background(Color(0xD91A1D24))) {
                     Icon(Icons.Default.Close, "关闭", tint = Color.White, modifier = Modifier.size(20.dp))
                 }
             }
+
+            // 全屏浏览内置微胶囊提示（Dialog 窗口独立于主页面，避免主页面 Toast 被遮挡）
+            AnimatedVisibility(
+                visible = viewerToast != null,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 86.dp)
+            ) {
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color(0xEB1C2028))
+                        .border(0.7.dp, Color(0x2EFFFFFF), RoundedCornerShape(999.dp))
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        viewerToast.orEmpty(),
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+
+            // 底栏操作：居中高对比实色双钮（图标 + 2 字短标签，单手大拇指直达）
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(Brush.verticalGradient(listOf(Color(0x00000000), Color(0xC4000000))))
+                    .navigationBarsPadding()
+                    .padding(top = 24.dp, bottom = 18.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                val curRef = items[pager.currentPage]
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    GalleryActionPill(
+                        label = if (savedDone) "已存" else "保存",
+                        busy = saving,
+                        onClick = {
+                            if (saving) return@GalleryActionPill
+                            view.tickHaptic()
+                            saving = true
+                            scope.launch {
+                                io { saveImageToGallery(ctx, api, curRef) }
+                                    .onSuccess {
+                                        savedDone = true
+                                        viewerToast = "已保存到相册"
+                                    }
+                                    .onFailure { e ->
+                                        viewerToast = "保存失败：${e.message?.take(24) ?: "请重试"}"
+                                    }
+                                saving = false
+                            }
+                        }
+                    ) {
+                        if (savedDone) {
+                            AppIcons.Check(Brand.Lavender, 16.dp)
+                        } else {
+                            AppIcons.Download(Color.White, 17.dp)
+                        }
+                    }
+
+                    GalleryActionPill(
+                        label = "分享",
+                        busy = sharing,
+                        onClick = {
+                            if (sharing) return@GalleryActionPill
+                            view.tickHaptic()
+                            sharing = true
+                            scope.launch {
+                                io { shareImageToOtherApps(ctx, api, curRef) }
+                                    .onSuccess { chooser ->
+                                        runCatching { ctx.startActivity(chooser) }
+                                            .onFailure { viewerToast = "无法打开系统分享" }
+                                    }
+                                    .onFailure { e ->
+                                        viewerToast = "分享失败：${e.message?.take(24) ?: "请重试"}"
+                                    }
+                                sharing = false
+                            }
+                        }
+                    ) {
+                        AppIcons.ShareOut(Color.White, 17.dp)
+                    }
+                }
+            }
         }
+    }
+}
+
+@Composable
+private fun GalleryActionPill(
+    label: String,
+    busy: Boolean,
+    onClick: () -> Unit,
+    icon: @Composable () -> Unit,
+) {
+    Row(
+        Modifier
+            .height(42.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .background(Color(0xEB1D212A))
+            .border(0.75.dp, Color(0x30FFFFFF), RoundedCornerShape(999.dp))
+            .clickable(enabled = !busy, onClick = onClick)
+            .padding(horizontal = 20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp)
+    ) {
+        if (busy) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(15.dp),
+                strokeWidth = 1.8.dp,
+                color = Color.White
+            )
+        } else {
+            icon()
+        }
+        Text(
+            label,
+            color = Color.White,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1
+        )
     }
 }
 
