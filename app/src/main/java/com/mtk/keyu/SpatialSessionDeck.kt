@@ -79,19 +79,17 @@ import kotlin.math.abs
  * 柔雾立体全宽卡流的富内容预览摘要：
  * - 核心结论直出 2 行，不断碎；
  * - 有图片/SVG 时自动提取首张缩略图与张数，复用 [MediaCache] 秒出；
- * - 有待决策推荐项或文件/交互原型时提炼轻量微标，避免满屏干枯文字。
+ * - 有待决策推荐项时保留轻量行动提示；不堆砌不可预览的文件/产出物标签。
  */
 internal data class SpatialCardPreview(
     val snippet: String = "",
     val decisionTag: String = "",
-    val artifactTag: String = "",
     val thumbUrl: String? = null,
     val thumbCount: Int = 0,
     val loaded: Boolean = false,
 )
 
 private val FEED_FENCE_RE = Regex("```[\\s\\S]*?```")
-private val FEED_HTML_FENCE_RE = Regex("```(?:html|mermaid)\\b", RegexOption.IGNORE_CASE)
 private val FEED_MD_IMG_RE = Regex("!\\[[^\\]]*]\\(\\s*<?([^)\\s>]+)>?(?:\\s+\"[^\"]*\")?\\s*\\)")
 private val FEED_HTML_IMG_RE = Regex("<img\\b[^>]*\\bsrc=[\"']([^\"']+)[\"'][^>]*>", RegexOption.IGNORE_CASE)
 private val FEED_LINK_RE = Regex("\\[([^\\]]+)]\\([^)]*\\)")
@@ -169,7 +167,6 @@ internal fun extractSpatialPreview(messages: List<Msg>): SpatialCardPreview {
 
     var snippet = ""
     var decisionTag = ""
-    var artifactTag = ""
 
     if (lastAi != null) {
         val digest = runCatching { buildReplyDigest(lastAi.content) }.getOrNull()
@@ -190,12 +187,6 @@ internal fun extractSpatialPreview(messages: List<Msg>): SpatialCardPreview {
         if (snippet.isEmpty()) {
             snippet = cleanFeedText(lastAi.content, 110)
         }
-        val fileAtt = lastAi.atts.firstOrNull { !it.isImage() }
-        artifactTag = when {
-            fileAtt != null -> fileAtt.name
-            FEED_HTML_FENCE_RE.containsMatchIn(lastAi.content) -> "交互原型"
-            else -> ""
-        }
     }
 
     if (snippet.isEmpty()) {
@@ -206,7 +197,6 @@ internal fun extractSpatialPreview(messages: List<Msg>): SpatialCardPreview {
     return SpatialCardPreview(
         snippet = snippet,
         decisionTag = decisionTag,
-        artifactTag = artifactTag,
         thumbUrl = thumbUrl,
         thumbCount = thumbCount,
         loaded = true
@@ -514,22 +504,27 @@ private fun SwipeableFeedSessionCard(
     } else 0f
 
     val isUnread = session.unread && !isRunning
+    val unreadAccent = if (isMuted) Color(0xFF9EA6B8) else Color(0xFF2846A8)
     val borderColor = when {
         isRunning -> Brand.Success.copy(alpha = 0.24f + breathPhase * 0.24f)
-        isUnread -> Color(0xFFD6DFF3)
+        isUnread -> if (isMuted) Color(0xFFD5DAE5) else Color(0xFFB7C7F0)
         isCurrent -> Color(0xFFDCE2F0)
-        else -> Color(0xFFEAEEF5)
+        else -> Color(0xFFECEFF6)
     }
-    val borderWidth = if (isRunning) 1.15.dp else if (isUnread) 1.dp else 0.8.dp
+    val borderWidth = when {
+        isRunning -> 1.15.dp
+        isUnread -> 1.25.dp
+        else -> 0.8.dp
+    }
     val shadowElev = when {
         isRunning -> (7f + breathPhase * 4f).dp
-        isUnread -> 7.dp
-        else -> 2.dp
+        isUnread -> 9.dp
+        else -> 1.5.dp
     }
     val spotTint = when {
         isRunning -> Color(0x361E8E5A)
-        isUnread -> Color(0x241B2550)
-        else -> Color(0x140C0D10)
+        isUnread -> Color(0x302846A8)
+        else -> Color(0x100C0D10)
     }
 
     val agentName = agent?.name.orEmpty().ifEmpty { "Multica" }
@@ -639,9 +634,13 @@ private fun SwipeableFeedSessionCard(
                             )
                         )
                     } else if (isUnread) {
-                        Modifier.background(Color.White)
+                        Modifier.background(
+                            Brush.verticalGradient(
+                                listOf(Color(0xFFF2F6FF), Color(0xFFFFFFFF))
+                            )
+                        )
                     } else {
-                        Modifier.background(Color.White.copy(alpha = 0.88f))
+                        Modifier.background(Color.White.copy(alpha = 0.80f))
                     }
                 )
                 .border(borderWidth, borderColor, shape)
@@ -653,7 +652,7 @@ private fun SwipeableFeedSessionCard(
                 .padding(start = 14.dp, end = 14.dp, top = 13.dp, bottom = 12.dp)
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-                // 38dp 大头像 + 状态微标（进行中带翠绿呼吸光环）
+                // 36dp 大头像 + 状态微标（进行中带翠绿呼吸光环，未读带清晰冷靛光点）
                 Box(
                     Modifier
                         .padding(top = 1.dp)
@@ -672,6 +671,12 @@ private fun SwipeableFeedSessionCard(
                                 }
                                 .border(1.6.dp, Brand.Success.copy(alpha = 0.62f), CircleShape)
                         )
+                    } else if (isUnread && !isMuted) {
+                        Box(
+                            Modifier
+                                .matchParentSize()
+                                .border(1.2.dp, Color(0x522846A8), CircleShape)
+                        )
                     }
                     Avatar(name = agentName, avatarUrl = agent?.avatarUrl, size = 36.dp)
                     if (isRunning) {
@@ -688,14 +693,11 @@ private fun SwipeableFeedSessionCard(
                         Box(
                             Modifier
                                 .align(Alignment.TopEnd)
-                                .size(10.dp)
+                                .size(11.dp)
                                 .clip(CircleShape)
                                 .background(Color.White)
-                                .padding(1.8.dp)
-                                .background(
-                                    if (isMuted) Color(0xFFC2C7D2) else Brand.Navy,
-                                    CircleShape
-                                )
+                                .padding(2.dp)
+                                .background(unreadAccent, CircleShape)
                         )
                     }
                 }
@@ -703,7 +705,7 @@ private fun SwipeableFeedSessionCard(
                 Spacer(Modifier.width(11.dp))
 
                 Column(Modifier.weight(1f)) {
-                    // 第一行：会话标题 + 右对齐时间
+                    // 第一行：会话标题 + 右对齐未读圆点与时间
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             session.title.ifEmpty { "新对话" },
@@ -714,11 +716,22 @@ private fun SwipeableFeedSessionCard(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
-                        Spacer(Modifier.width(8.dp))
+                        if (isUnread) {
+                            Spacer(Modifier.width(8.dp))
+                            Box(
+                                Modifier
+                                    .size(7.dp)
+                                    .background(unreadAccent, CircleShape)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                        } else {
+                            Spacer(Modifier.width(8.dp))
+                        }
                         Text(
                             timeLabel(session.updatedAt),
                             fontSize = 11.5.sp,
-                            color = Brand.Subtle
+                            fontWeight = if (isUnread) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (isUnread) unreadAccent else Brand.Subtle
                         )
                     }
 
@@ -802,51 +815,23 @@ private fun SwipeableFeedSessionCard(
                         }
                     }
 
-                    // 第四行（按需出现）：待决策推荐预览 / 附件与交互原型微标
-                    if (preview.decisionTag.isNotEmpty() || preview.artifactTag.isNotEmpty()) {
+                    // 第四行（仅待决策时出现）：轻量行动提示，不放不可预览的文件/产出物标签
+                    if (preview.decisionTag.isNotEmpty()) {
                         Spacer(Modifier.height(8.dp))
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(Brand.LavenderSoft)
+                                .padding(horizontal = 9.dp, vertical = 4.dp)
                         ) {
-                            if (preview.decisionTag.isNotEmpty()) {
-                                Box(
-                                    Modifier
-                                        .weight(1f, fill = false)
-                                        .clip(RoundedCornerShape(9.dp))
-                                        .background(Brand.LavenderSoft)
-                                        .padding(horizontal = 9.dp, vertical = 4.dp)
-                                ) {
-                                    Text(
-                                        preview.decisionTag,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = Brand.Navy,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                            if (preview.artifactTag.isNotEmpty()) {
-                                Box(
-                                    Modifier
-                                        .weight(1f, fill = false)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(Color(0xFFF4F5F8))
-                                        .border(0.7.dp, Color(0xFFE4E8F0), RoundedCornerShape(8.dp))
-                                        .padding(horizontal = 8.dp, vertical = 3.5.dp)
-                                ) {
-                                    Text(
-                                        preview.artifactTag,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = Brand.InkSoft,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
+                            Text(
+                                preview.decisionTag,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Brand.Navy,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
 
