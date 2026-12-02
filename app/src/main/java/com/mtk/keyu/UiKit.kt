@@ -24,7 +24,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -187,50 +189,55 @@ fun CollapsibleContentBox(
     collapseLabel: String = "收起",
     content: @Composable () -> Unit,
 ) {
-    Column(Modifier.fillMaxWidth().animateContentSize()) {
+    if (!collapsible) {
+        content()
+        return
+    }
+    Column(Modifier.animateContentSize()) {
         Box(
-            Modifier
-                .fillMaxWidth()
-                .then(if (collapsible && !expanded) Modifier.heightIn(max = collapsedMaxHeight).clipToBounds() else Modifier)
-        ) {
-            content()
-            if (collapsible && !expanded) {
-                Box(
-                    Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .background(
-                            Brush.verticalGradient(
+            Modifier.then(
+                if (!expanded) Modifier
+                    .heightIn(max = collapsedMaxHeight)
+                    .clipToBounds()
+                    .drawWithContent {
+                        drawContent()
+                        val fadeH = 52.dp.toPx().coerceAtMost(size.height)
+                        drawRect(
+                            brush = Brush.verticalGradient(
                                 0f to fadeColor.copy(alpha = 0f),
                                 0.68f to fadeColor.copy(alpha = 0.92f),
-                                1f to fadeColor
-                            )
+                                1f to fadeColor,
+                                startY = size.height - fadeH,
+                                endY = size.height
+                            ),
+                            topLeft = Offset(0f, size.height - fadeH),
+                            size = Size(size.width, fadeH)
                         )
-                )
-            }
+                    }
+                else Modifier
+            )
+        ) {
+            content()
         }
-        if (collapsible) {
-            Row(
-                Modifier
-                    .padding(top = 6.dp)
-                    .pressOutset(6.dp, 3.dp, RoundedCornerShape(8.dp), onClick = onToggle),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    if (expanded) collapseLabel else expandLabel,
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = Brand.Navy
-                )
-                Icon(
-                    if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                    contentDescription = null,
-                    tint = Brand.Navy,
-                    modifier = Modifier.size(16.dp)
-                )
-            }
+        Row(
+            Modifier
+                .padding(top = 6.dp)
+                .pressOutset(6.dp, 3.dp, RoundedCornerShape(8.dp), onClick = onToggle),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                if (expanded) collapseLabel else expandLabel,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = Brand.Navy
+            )
+            Icon(
+                if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                contentDescription = null,
+                tint = Brand.Navy,
+                modifier = Modifier.size(16.dp)
+            )
         }
     }
 }
