@@ -1289,7 +1289,7 @@ internal fun InboxCard(
             }
         )
     ) {
-        if (agentWorking) {
+        if (agentWorking && cardStyle) {
             AnimatedTopBorderIndigoGlint(
                 phaseOffset = phaseOffset,
                 modifier = Modifier

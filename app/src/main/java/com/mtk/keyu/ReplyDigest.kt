@@ -234,11 +234,8 @@ private fun cleanDecisionOption(raw: String, key: String, question: String): Dig
         if (tail.startsWith("//") || head.endsWith("http") || head.endsWith("https")) full to ""
         else head to tail
     } else full to ""
-    val reply = if (question.isNotEmpty()) {
-        val cleanQ = question.replace(NUMBERED_PREFIX_RE, "").trim().trimEnd('？', '?', '：', ':')
-        if (cleanQ.length <= 16) "$cleanQ：$full" else full
-    } else full
-    return DigestOption(key = key, label = label, detail = detail, recommended = rec, replyText = reply)
+    // 回填时只填干净的选项内容，不再把问题标题（如「下一步怎么处理：」）拼到正文前面
+    return DigestOption(key = key, label = label, detail = detail, recommended = rec, replyText = full)
 }
 
 /** 解析显式 ```decision 代码块（支持 JSON 数组或 `Q: / - A` 轻量文本格式）。 */
