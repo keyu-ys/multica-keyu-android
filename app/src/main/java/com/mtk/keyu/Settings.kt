@@ -298,8 +298,9 @@ fun SettingsScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 AppIcons.ServerLink(Brand.Subtle, 14.dp)
+                val hostDisplay = server.removePrefix("https://").removePrefix("http://").ifEmpty { "未配置服务器" }
                 Text(
-                    "${server.removePrefix("https://").removePrefix("http://")} · $slug",
+                    if (slug.isNotEmpty()) "$hostDisplay · $slug" else hostDisplay,
                     fontSize = 12.5.sp,
                     color = Brand.Muted,
                     maxLines = 1,

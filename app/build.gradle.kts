@@ -32,7 +32,7 @@ android {
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
-        buildConfigField("String", "DEFAULT_SERVER", prop("multica.defaultServer", "").asBuildConfigString())
+        buildConfigField("String", "DEFAULT_SERVER", prop("multica.defaultServer", "https://api.multica.ai").asBuildConfigString())
         buildConfigField("String", "DEFAULT_SLUG", prop("multica.defaultSlug", "").asBuildConfigString())
         buildConfigField("String", "OTA_SITE_URL", prop("multica.otaSiteUrl", "").asBuildConfigString())
     }

@@ -216,6 +216,21 @@ class Api(private val prefs: SharedPreferences) {
         val t = JSONObject(call("/auth/verify-code", "POST", JSONObject().put("email", email).put("code", code), auth = false)).optString("token")
         require(t.isNotEmpty()) { "服务器没有返回登录凭证" }
         prefs.edit().putString("token", t).putString("email", email).apply()
+        if (slug.isEmpty()) ensureDefaultWorkspaceSlug()
+    }
+
+    /** 未预设工作区时，登录后自动拉取账号下第一个工作区并写入本地，做到官方云端开箱即登。 */
+    fun ensureDefaultWorkspaceSlug() {
+        runCatching {
+            val wsRaw = call("/api/workspaces")
+            val wsArr = if (wsRaw.trimStart().startsWith("[")) JSONArray(wsRaw) else JSONObject(wsRaw).optJSONArray("workspaces") ?: JSONArray()
+            val firstSlug = (0 until wsArr.length())
+                .mapNotNull { wsArr.optJSONObject(it)?.optString("slug")?.trim() }
+                .firstOrNull { it.isNotEmpty() }
+            if (!firstSlug.isNullOrEmpty()) {
+                prefs.edit().putString("slug", firstSlug).apply()
+            }
+        }
     }
 
     fun refresh() = runCatching {
@@ -963,10 +978,13 @@ class Api(private val prefs: SharedPreferences) {
     fun markAllInboxRead() { call("/api/inbox/mark-all-read", "POST") }
     fun archiveInbox(id: String) { call("/api/inbox/$id/archive", "POST") }
 
-    fun issueWebUrl(identifierOrId: String): String = "$server/$slug/issues/$identifierOrId"
+    private fun webBaseUrl(): String =
+        if (server.equals("https://api.multica.ai", ignoreCase = true)) "https://multica.ai" else server
+
+    fun issueWebUrl(identifierOrId: String): String = "${webBaseUrl()}/$slug/issues/$identifierOrId"
 
     fun commentWebUrl(identifierOrId: String, commentId: String): String =
-        "$server/$slug/issues/$identifierOrId#comment-$commentId"
+        "${webBaseUrl()}/$slug/issues/$identifierOrId#comment-$commentId"
 
     fun createIssue(
         title: String,

@@ -1,7 +1,8 @@
 # Copy to local.properties (ignored by git) and adjust for your environment.
 sdk.dir=/path/to/Android/sdk
 
-# Optional: pre-fill default Multica server & workspace on first launch
+# Optional: override default Multica server & workspace on first launch.
+# Defaults to Multica Cloud (https://api.multica.ai) and auto-picks your first workspace on login.
 # multica.defaultServer=https://your-multica-server.example.com
 # multica.defaultSlug=your-workspace
 
