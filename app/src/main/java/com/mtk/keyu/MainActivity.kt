@@ -1462,6 +1462,7 @@ fun ChatHome(
             if (spaceOpen || sp > 0.005f) {
                 Box(Modifier.fillMaxSize().zIndex(if (spaceOpen) 2f else 1f)) {
                     SpatialSessionDeckOverlay(
+                        api = api,
                         sessions = sessions,
                         agents = agents,
                         currentSessionId = sessionId,
