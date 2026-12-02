@@ -53,6 +53,9 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -63,6 +66,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
@@ -182,9 +186,9 @@ internal fun extractSpatialPreview(messages: List<Msg>): SpatialCardPreview {
 }
 
 /**
- * 方案 1 · 底部生长浮层（75% 屏高）+ 最新与进行中沉底（`reverseLayout = true`）：
- * - 上方 25% 露出微微缩小退后的原聊天页，点任意处或下拉顶部把手瞬间收起，空间感与左侧栏彻底区分；
- * - 最底端紧贴大拇指正下方就是「进行中」与最新未读会话，零伸手直达；往下拉即可把上方旧会话拉进舒适区；
+ * 底部生长浮层（72% 可控高度）+ 正向精排列表：
+ * - 上方 28% 露出微微缩小退后的原聊天页，点任意处、下拉把手或列表到顶继续下拉均可顺滑收起；
+ * - 高度可控在 72%，首屏最上方的「进行中」与最新未读天然落在单手舒适区，无需反直觉倒序；
  * - 严格沿用「精雕 · 克制纯白」三态配色（纯中性纸雾底 `#F3F4F7`、未读/进行中纯白浮起配唯一信号、已读柔白无影退让）；
  * - 未读卡向右轻滑快捷标为已读；原侧边栏保持不变（顶部「全部 ›」直达）。
  */
@@ -205,7 +209,7 @@ internal fun SpatialSessionDeckOverlay(
     onMarkReadOnly: (Session) -> Unit,
     onPrefetchSession: suspend (Session) -> List<Msg>?,
 ) {
-    // reverseLayout = true：index 0 锚定在最底端（大拇指正下方）——进行中放最底，其次最新活跃向上延伸
+    // 正向排序：进行中置顶，其次最新活跃向下自然延展
     val orderedSessions = remember(sessions, runningTasks.keys.toSet()) {
         val top = sessions.take(24)
         val running = top.filter { runningTasks.containsKey(it.id) }
@@ -222,11 +226,48 @@ internal fun SpatialSessionDeckOverlay(
     val previews = remember { mutableStateMapOf<String, SpatialCardPreview>() }
     val prefetchedStamps = remember { mutableStateMapOf<String, String>() }
 
-    // 浮层顶部把手拖拽收起位移
+    // 浮层向下拖拽收起位移（支持顶部把手 + 列表到顶无缝下拉）
     var sheetHeightPx by remember { mutableFloatStateOf(1600f) }
     val handleDragY = remember { Animatable(0f) }
-    val handleDismissPx = with(density) { 84.dp.toPx() }
+    val handleDismissPx = with(density) { 82.dp.toPx() }
     val latestOnDismiss by rememberUpdatedState(onDismiss)
+
+    val listPullToDismiss = remember(handleDismissPx) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (handleDragY.value > 0f && available.y < 0f) {
+                    val consumed = maxOf(available.y, -handleDragY.value)
+                    scope.launch { handleDragY.snapTo((handleDragY.value + consumed).coerceAtLeast(0f)) }
+                    return Offset(0f, consumed)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y > 0f) {
+                    val atTop = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+                    if (atTop) {
+                        scope.launch { handleDragY.snapTo((handleDragY.value + available.y).coerceAtLeast(0f)) }
+                        return Offset(0f, available.y)
+                    }
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (handleDragY.value > 0f) {
+                    if (handleDragY.value >= handleDismissPx || available.y > 900f) {
+                        view.tickHaptic()
+                        latestOnDismiss()
+                    } else {
+                        handleDragY.animateTo(0f, spring(dampingRatio = 0.80f, stiffness = 460f))
+                    }
+                    return available
+                }
+                return Velocity.Zero
+            }
+        }
+    }
 
     LaunchedEffect(isInteractive) {
         if (isInteractive) {
@@ -292,12 +333,12 @@ internal fun SpatialSessionDeckOverlay(
                 )
         )
 
-        // 底部生长 75% 纸雾浮层（跟手从底端平滑升起）
+        // 底部生长 72% 纸雾浮层（高度可控，顶部第一条卡即落在单手舒适区）
         Box(
             Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .fillMaxHeight(0.75f)
+                .fillMaxHeight(0.72f)
                 .onSizeChanged { if (it.height > 0) sheetHeightPx = it.height.toFloat() }
                 .graphicsLayer {
                     translationY = (1f - p) * sheetHeightPx + handleDragY.value
@@ -397,15 +438,15 @@ internal fun SpatialSessionDeckOverlay(
                     }
                 }
 
-                // 反向信息流（reverseLayout = true）：最新与进行中永远锚定在最底端紧贴拇指，向下拉翻更早会话
+                // 正向信息流：进行中置顶、最新向下自然延展，滚到顶继续下拉可直接丝滑收起
                 LazyColumn(
                     state = listState,
-                    reverseLayout = true,
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth(),
-                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(9.dp, Alignment.Bottom)
+                        .fillMaxWidth()
+                        .nestedScroll(listPullToDismiss),
+                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(9.dp)
                 ) {
                     items(orderedSessions, key = { it.id }) { s ->
                         val agent = agents.firstOrNull { it.id == s.agentId }

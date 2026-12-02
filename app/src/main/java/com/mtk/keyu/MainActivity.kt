@@ -2022,7 +2022,9 @@ fun ChatHome(
                     )
                 }
 
-                // 底部输入胶囊（不绑上拉手势，彻底杜绝滚聊天或点输入时误触）
+                // 底部输入胶囊 + 专属微条统一热区：
+                // 1) claimHorizontalGestures 彻底禁止外层分页（聊天/工作）与左侧抽屉抢占底栏区域的斜向上拇指弧线；
+                // 2) 仅在软键盘收起且非多行长草稿编辑态时，明确向上滑 ≥14dp 即跟手升起 72% 浮层（不影响轻点打字与按钮）。
                 val canChatCurrentAgent = currentAgent?.canInvoke == true
                 val hasDraft = input.isNotBlank() || images.isNotEmpty()
                 val showStopBtn = waiting && !hasDraft && !sending
@@ -2031,9 +2033,97 @@ fun ChatHome(
                 val pullView = LocalView.current
                 val latestImeVisible by rememberUpdatedState(imeVisible)
                 val latestSessionsForPull by rememberUpdatedState(sessions)
+                val latestInputForPull by rememberUpdatedState(input)
                 val latestSpaceOpen by rememberUpdatedState(spaceOpen)
 
-                Column(Modifier.fillMaxWidth()) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .claimHorizontalGestures(
+                            enabled = !imeVisible && tab == "chat" && openIssue == null && !drawer.isOpen && !spaceOpen
+                        )
+                        .pointerInput(tab, openIssue) {
+                            val lockY = 14.dp.toPx()
+                            val pullRangePx = 180.dp.toPx()
+                            val triggerPx = 44.dp.toPx()
+                            val handleOnlyZonePx = 30.dp.toPx()
+
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                if (latestImeVisible || tab != "chat" || openIssue != null || drawer.isOpen || latestSpaceOpen || latestSessionsForPull.isEmpty()) {
+                                    return@awaitEachGesture
+                                }
+                                // 聊天列表刚滚动停下的 200ms 内不响应，避免惯性扫底误触
+                                if (listState.isScrollInProgress || SystemClock.uptimeMillis() - lastChatScrollEndMs < 200L) {
+                                    return@awaitEachGesture
+                                }
+                                val curText = latestInputForPull
+                                val multiLineDraft = curText.length >= 48 || curText.count { it == '\n' } >= 2
+                                if (multiLineDraft && down.position.y < size.height - handleOnlyZonePx) {
+                                    return@awaitEachGesture
+                                }
+
+                                val tracker = VelocityTracker()
+                                tracker.addPosition(down.uptimeMillis, down.position)
+                                var totalDx = 0f
+                                var totalDy = 0f
+                                var locked = false
+                                var thresholdTicked = false
+
+                                try {
+                                    while (true) {
+                                        val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                        if (!ch.pressed) {
+                                            if (locked) {
+                                                ch.consume()
+                                                val vy = tracker.calculateVelocity().y
+                                                spaceDragging = false
+                                                if (totalDy <= -triggerPx || vy < -600f) {
+                                                    pullView.tickHaptic(strong = true)
+                                                    openSpaceDeck()
+                                                } else {
+                                                    closeSpaceDeck()
+                                                }
+                                            }
+                                            break
+                                        }
+                                        val delta = ch.positionChange()
+                                        if (delta != Offset.Zero) {
+                                            tracker.addPosition(ch.uptimeMillis, ch.position)
+                                            totalDx += delta.x
+                                            totalDy += delta.y
+                                            if (!locked) {
+                                                // 容忍自然单手拇指 45° 内斜向上弧线；水平已由 claimHorizontalGestures 锁死，绝不误切 Tab/侧栏
+                                                if (totalDy <= -lockY && abs(totalDy) >= abs(totalDx) * 0.90f) {
+                                                    locked = true
+                                                    spaceDragging = true
+                                                } else if (totalDy > lockY || abs(totalDx) > 48.dp.toPx()) {
+                                                    break
+                                                }
+                                            }
+                                            if (locked) {
+                                                ch.consume()
+                                                val prog = ((-totalDy - lockY).coerceAtLeast(0f) / pullRangePx).coerceIn(0f, 0.90f)
+                                                scope.launch { spaceProgress.snapTo(prog) }
+                                                if (totalDy <= -triggerPx && !thresholdTicked) {
+                                                    thresholdTicked = true
+                                                    pullView.tickHaptic()
+                                                } else if (totalDy > -triggerPx + 10.dp.toPx()) {
+                                                    thresholdTicked = false
+                                                }
+                                            }
+                                        }
+                                    }
+                                } finally {
+                                    if (locked && spaceDragging) {
+                                        spaceDragging = false
+                                        if (!spaceOpen) closeSpaceDeck()
+                                    }
+                                }
+                            }
+                        }
+                ) {
                 Column(
                     Modifier
                         .fillMaxWidth()
@@ -2242,7 +2332,7 @@ fun ChatHome(
                     }
                 }
                 if (!imeVisible && sessions.isNotEmpty()) {
-                    // 专属底端微条（防误触：仅此条支持明确竖直上拉或轻点唤起，并带聊天滚动 260ms 冷却）
+                    // 底部极简微条（视觉提示 + 轻点直开）
                     val handleW by animateDpAsState(
                         targetValue = if (spaceDragging) 54.dp else 40.dp,
                         animationSpec = spring(dampingRatio = 0.78f, stiffness = 520f),
@@ -2251,87 +2341,14 @@ fun ChatHome(
                     Box(
                         Modifier
                             .fillMaxWidth()
-                            .pointerInput(tab, openIssue) {
-                                val slop = viewConfiguration.touchSlop
-                                val pullRangePx = 180.dp.toPx()
-                                val triggerPx = 46.dp.toPx()
-                                awaitEachGesture {
-                                    val down = awaitFirstDown(requireUnconsumed = false)
-                                    if (latestImeVisible || tab != "chat" || openIssue != null || drawer.isOpen || latestSpaceOpen || latestSessionsForPull.isEmpty()) {
-                                        return@awaitEachGesture
-                                    }
-                                    // 聊天列表刚滚动停下的 260ms 内不响应，避免惯性扫底误触
-                                    if (listState.isScrollInProgress || SystemClock.uptimeMillis() - lastChatScrollEndMs < 260L) {
-                                        return@awaitEachGesture
-                                    }
-                                    val tracker = VelocityTracker()
-                                    tracker.addPosition(down.uptimeMillis, down.position)
-                                    var totalDx = 0f
-                                    var totalDy = 0f
-                                    var locked = false
-                                    var guardHeld = false
-                                    var thresholdTicked = false
-
-                                    try {
-                                        while (true) {
-                                            val ev = awaitPointerEvent()
-                                            val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                            if (!ch.pressed) {
-                                                if (locked) {
-                                                    ch.consume()
-                                                    val vy = tracker.calculateVelocity().y
-                                                    spaceDragging = false
-                                                    if (totalDy <= -triggerPx || vy < -950f) {
-                                                        pullView.tickHaptic(strong = true)
-                                                        openSpaceDeck()
-                                                    } else {
-                                                        closeSpaceDeck()
-                                                    }
-                                                } else if (abs(totalDx) < slop && abs(totalDy) < slop) {
-                                                    // 明确轻点微条也可一键唤起
-                                                    pullView.tickHaptic()
-                                                    openSpaceDeck()
-                                                }
-                                                break
-                                            }
-                                            val delta = ch.positionChange()
-                                            if (delta != Offset.Zero) {
-                                                tracker.addPosition(ch.uptimeMillis, ch.position)
-                                                totalDx += delta.x
-                                                totalDy += delta.y
-                                                if (!locked) {
-                                                    if (totalDy < -slop * 1.3f && abs(totalDy) > abs(totalDx) * 1.6f) {
-                                                        locked = true
-                                                        spaceDragging = true
-                                                        horizontalGuard.acquire()
-                                                        guardHeld = true
-                                                    } else if (abs(totalDx) > slop * 1.3f || totalDy > slop) {
-                                                        break
-                                                    }
-                                                }
-                                                if (locked) {
-                                                    ch.consume()
-                                                    val prog = ((-totalDy) / pullRangePx).coerceIn(0f, 0.85f)
-                                                    scope.launch { spaceProgress.snapTo(prog) }
-                                                    if (totalDy <= -triggerPx && !thresholdTicked) {
-                                                        thresholdTicked = true
-                                                        pullView.tickHaptic()
-                                                    } else if (totalDy > -triggerPx + 10.dp.toPx()) {
-                                                        thresholdTicked = false
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    } finally {
-                                        if (guardHeld) horizontalGuard.release()
-                                        if (locked && spaceDragging) {
-                                            spaceDragging = false
-                                            if (!spaceOpen) closeSpaceDeck()
-                                        }
-                                    }
-                                }
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) {
+                                pullView.tickHaptic()
+                                openSpaceDeck()
                             }
-                            .padding(top = 8.dp, bottom = 10.dp),
+                            .padding(top = 6.dp, bottom = 8.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Box(
