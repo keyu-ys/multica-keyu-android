@@ -285,76 +285,14 @@ fun workUnreadOf(items: List<InboxItem>, muted: Set<String> = AppState.mutedIssu
 // 收件箱列表
 // ============================================================
 
-/** 为未出现在收件箱通知里的「进行中」任务构造轻量工作卡片条目，确保工作列表与活跃工作快切绝不漏掉正在干活的任务。 */
-private const val INPROG_ITEM_PREFIX = "inprog:"
-private fun InboxItem.isSynthInProgress() = id.startsWith(INPROG_ITEM_PREFIX)
-
-private fun buildRunningWorkGroups(
-    inboxItems: List<InboxItem>,
-    inProgRefs: List<InProgressRef>,
-    activeTasks: Map<String, PendingTask>,
-    childActiveTasks: Map<String, PendingTask>,
-): List<InboxGroup> {
-    val allByIssue = groupInbox(inboxItems, relevantOnly = false).associateBy { it.latest.issueId.ifEmpty { it.key } }
-    val picked = LinkedHashMap<String, InboxGroup>()
-    // 1. 已有收件箱分组且处于运行中 / 子任务运行中 / in_progress
-    for ((iid, g) in allByIssue) {
-        val isRun = iid in activeTasks || iid in childActiveTasks || g.latest.issueStatus == "in_progress" ||
-            inProgRefs.any { it.id == iid }
-        if (isRun) picked[iid] = g
-    }
-    // 2. 补齐未在收件箱出现（或旧通知已归档）的全区顶层进行中任务
-    for (ref in inProgRefs) {
-        if (ref.id.isEmpty() || ref.id in picked) continue
-        // 若是子任务且父任务已在列表中，则优先在父任务卡片体现「子任务运行中」，避免重复刷屏；若父任务不在列表则直接露出
-        if (ref.parentId.isNotEmpty() && ref.parentId in picked) continue
-        val synth = InboxItem(
-            id = INPROG_ITEM_PREFIX + ref.id,
-            type = "issue_in_progress",
-            issueId = ref.id,
-            issueIdentifier = ref.identifier,
-            title = ref.title.ifEmpty { ref.identifier.ifEmpty { "进行中任务" } },
-            body = "",
-            read = true,
-            archived = false,
-            createdAt = ref.updatedAt,
-            issueStatus = ref.status.ifEmpty { "in_progress" },
-            actorType = ref.assigneeType.ifEmpty { "agent" },
-            actorId = ref.assigneeId,
-            details = "",
-        )
-        picked[ref.id] = InboxGroup(key = ref.id, latest = synth, items = listOf(synth))
-    }
-    return picked.values.sortedWith(
-        compareByDescending<InboxGroup> { g ->
-            val iid = g.latest.issueId
-            when {
-                iid in activeTasks -> 3
-                iid in childActiveTasks -> 2
-                g.unread > 0 -> 1
-                else -> 0
-            }
-        }.thenByDescending { it.latest.createdAt }
-    )
-}
-
-/** 构造 72% 活跃工作快切浮层的有序工作列表：已完成未读 → 进行中（含实时运行态）→ 最近活跃。 */
+/** 构造 72% 活跃工作快切浮层的有序工作列表：与「全部」同源，按已完成未读 → 进行中（实时运行态）→ 当前 → 最近活跃排序。 */
 internal fun buildActiveWorkDeckGroups(
     inboxItems: List<InboxItem>,
-    inProgRefs: List<InProgressRef>,
     activeTasks: Map<String, PendingTask>,
     childActiveTasks: Map<String, PendingTask>,
     currentIssueId: String,
-): List<InboxGroup> {
-    val allGroups = groupInbox(inboxItems, relevantOnly = false)
-    val runningGroups = buildRunningWorkGroups(inboxItems, inProgRefs, activeTasks, childActiveTasks)
-    val merged = LinkedHashMap<String, InboxGroup>()
-    for (g in runningGroups) merged[g.latest.issueId.ifEmpty { g.key }] = g
-    for (g in allGroups) {
-        val iid = g.latest.issueId.ifEmpty { g.key }
-        if (iid.isNotEmpty() && iid !in merged) merged[iid] = g
-    }
-    return merged.values
+): List<InboxGroup> =
+    groupInbox(inboxItems, relevantOnly = false)
         .filter { it.latest.issueId.isNotEmpty() }
         .sortedWith(
             compareBy<InboxGroup> { g ->
@@ -369,7 +307,6 @@ internal fun buildActiveWorkDeckGroups(
             }.thenByDescending { it.latest.createdAt }
         )
         .take(18)
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -385,24 +322,15 @@ fun WorkInbox(
     val prefs = remember { ctx.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE) }
     val scopeKey = remember(api.server, api.slug) { LocalStore.scopeOf(api, prefs) }
     val scope = rememberCoroutineScope()
-    var filterMode by remember(scopeKey) {
-        val saved = prefs.getString("work_filter_mode", null)
-        mutableStateOf(
-            when (saved) {
-                "relevant", "running", "all" -> saved
-                else -> if (relevantOnly) "relevant" else "all"
-            }
-        )
-    }
     var items by remember(scopeKey) {
         val initial = WorkCache.getInbox(scopeKey)
         mutableStateOf(initial)
     }
     var inProgressIds by remember(scopeKey) { mutableStateOf(WorkCache.inProgressIssueIds) }
-    var inProgressRefs by remember(scopeKey) { mutableStateOf(WorkCache.inProgressRefs) }
     var activeTasks by remember(scopeKey) { mutableStateOf(WorkCache.activeTasks) }
     var childActiveTasks by remember(scopeKey) { mutableStateOf(WorkCache.childActiveTasks) }
-    var liveSteps by remember(scopeKey) { mutableStateOf(WorkCache.liveStepByTaskId) }
+    var watchedIssueIds by remember(scopeKey) { mutableStateOf(emptySet<String>()) }
+    var probeGen by remember(scopeKey) { mutableIntStateOf(0) }
     var menuGroup by remember { mutableStateOf<InboxGroup?>(null) }
     var shareGroup by remember { mutableStateOf<InboxGroup?>(null) }
     val myUserId = remember { prefs.getString("user_id", "").orEmpty() }
@@ -414,7 +342,7 @@ fun WorkInbox(
         if (synthIssueIds.isNotEmpty()) {
             prefs.edit().putStringSet("hidden_my_shares", hiddenShares() + synthIssueIds).apply()
         }
-        val real = ids.filterNot { it.startsWith(SHARE_ITEM_PREFIX) || it.startsWith(INPROG_ITEM_PREFIX) }
+        val real = ids.filterNot { it.startsWith(SHARE_ITEM_PREFIX) }
         if (real.isNotEmpty()) scope.launch { io { real.forEach { api.archiveInbox(it) } } }
     }
     val mutedIssues = AppState.mutedIssues.value
@@ -462,22 +390,23 @@ fun WorkInbox(
             if (list != items) items = list
             WorkCache.setInbox(scopeKey, list)
             inProgressIds = inProg
-            inProgressRefs = inProgRefsList
             WorkCache.inProgressIssueIds = inProg
-            WorkCache.inProgressRefs = inProgRefsList
             AppState.workUnread.intValue = workUnreadOf(list)
             error = ""
-            // 并发查询靠前任务、全区进行中任务及其活跃子任务的实时运行态 + 最新执行步骤摘要
-            val curGroups = groupInbox(list, filterMode == "relevant")
-            val visibleIssueIds = curGroups.take(16).mapNotNull { it.latest.issueId.takeIf { id -> id.isNotEmpty() } }
-            val childProbePairs = (visibleIssueIds + inProgRefsList.filter { it.parentId.isEmpty() }.map { it.id })
-                .distinct()
-                .flatMap { pid -> childrenByParent[pid].orEmpty().map { cid -> pid to cid } }
+            // 仅探测当前收件箱真实任务及其活跃子任务的实时运行态，避免全工作区无关任务污染状态或触发高频刷新
+            val allGroups = groupInbox(list, relevantOnly = false)
+            val inboxIssueIds = allGroups.mapNotNull { it.latest.issueId.takeIf { id -> id.isNotEmpty() } }
+            val visibleIssueIds = inboxIssueIds.take(20)
+            val childProbePairs = visibleIssueIds.flatMap { pid ->
+                childrenByParent[pid].orEmpty().map { cid -> pid to cid }
+            }
             val probeIds = buildList {
                 addAll(visibleIssueIds)
-                inProgRefsList.filter { it.parentId.isEmpty() }.forEach { add(it.id) }
+                inboxIssueIds.forEach { id -> if (id in inProg) add(id) }
                 childProbePairs.forEach { add(it.second) }
             }.distinct().take(28)
+            watchedIssueIds = (inboxIssueIds + childProbePairs.map { it.second }).toSet()
+            val gen = ++probeGen
             if (probeIds.isNotEmpty()) {
                 scope.launch {
                     val foundLists = coroutineScope {
@@ -485,57 +414,39 @@ fun WorkInbox(
                             async(Dispatchers.IO) { id to api.activeIssueTasks(id) }
                         }.awaitAll().toMap()
                     }
-                    val mergedLists = WorkCache.activeTasksByIssue.toMutableMap()
-                    val mergedPrimary = WorkCache.activeTasks.toMutableMap()
+                    if (gen != probeGen) return@launch
+                    // 以本轮真实探测结果重建缓存，彻底清理已结束或离开列表的过期运行态
+                    val nextLists = mutableMapOf<String, List<PendingTask>>()
+                    val nextPrimary = mutableMapOf<String, PendingTask>()
                     probeIds.forEach { id ->
                         val tl = foundLists[id].orEmpty()
                         if (tl.isNotEmpty()) {
-                            mergedLists[id] = tl
-                            mergedPrimary[id] = tl.first()
-                        } else {
-                            mergedLists.remove(id)
-                            mergedPrimary.remove(id)
+                            nextLists[id] = tl
+                            nextPrimary[id] = tl.first()
                         }
                     }
-                    WorkCache.activeTasksByIssue = mergedLists
-                    WorkCache.activeTasks = mergedPrimary
-                    activeTasks = mergedPrimary
+                    WorkCache.activeTasksByIssue = nextLists
+                    WorkCache.activeTasks = nextPrimary
+                    activeTasks = nextPrimary
 
                     val childActive = mutableMapOf<String, PendingTask>()
                     for ((pid, cid) in childProbePairs) {
-                        val t = mergedPrimary[cid] ?: continue
+                        val t = nextPrimary[cid] ?: continue
                         if (pid !in childActive || t.status == "running") childActive[pid] = t
                     }
                     WorkCache.childActiveTasks = childActive
                     childActiveTasks = childActive
-
-                    // 为当前真正处于运行中的前 6 个任务补拉实时步骤摘要，卡片第二行直出正在做的具体步骤
-                    val runningList = (mergedPrimary.values + childActive.values)
-                        .distinctBy { it.taskId }
-                        .filter { it.status == "running" || it.status == "dispatched" }
-                        .take(6)
-                    if (runningList.isNotEmpty()) {
-                        val stepUpdates = coroutineScope {
-                            runningList.map { task ->
-                                async(Dispatchers.IO) {
-                                    val msgs = runCatching { api.taskMessages(task.taskId) }.getOrNull().orEmpty()
-                                    val digest = extractThinkingDigest(task, msgs)
-                                    task.taskId to liveStepHeadline(digest)
-                                }
-                            }.awaitAll().toMap()
-                        }
-                        if (stepUpdates.isNotEmpty()) {
-                            val nextSteps = WorkCache.liveStepByTaskId.toMutableMap()
-                            nextSteps.putAll(stepUpdates)
-                            WorkCache.liveStepByTaskId = nextSteps
-                            liveSteps = nextSteps
-                        }
-                    }
                 }
+            } else {
+                WorkCache.activeTasksByIssue = emptyMap()
+                WorkCache.activeTasks = emptyMap()
+                WorkCache.childActiveTasks = emptyMap()
+                activeTasks = emptyMap()
+                childActiveTasks = emptyMap()
             }
             // 后台静默预取顶部未读/最新任务，点进去 0ms 秒开
             val topIds = groupInbox(list, relevantOnly = true).take(4)
-                .ifEmpty { groupInbox(list, relevantOnly = false).take(3) }
+                .ifEmpty { allGroups.take(3) }
                 .mapNotNull { it.latest.issueId.takeIf { id -> id.isNotEmpty() } }
             scope.launch { WorkCache.prefetchIssues(api, scopeKey, topIds) }
         }.onFailure { e ->
@@ -544,60 +455,46 @@ fun WorkInbox(
         loading = false
     }
 
-    // 收到 WebSocket 实时事件时唤醒刷新（忽略高频流式事件，且不取消在途请求）
+    // 收到 WebSocket 实时事件时按需唤醒刷新（忽略高频流式事件与无关任务事件，且不取消在途请求）
     LaunchedEffect(scopeKey) {
         RealtimeClient.events.collect { ev ->
             if (ev.type == "task:message" || ev.type == "task:progress" || ev.type == "task:usage") return@collect
-            if (ev.type.startsWith("inbox:") || ev.type.startsWith("comment:") ||
-                ev.type.startsWith("issue:") || ev.type.startsWith("task:") ||
-                ev.type.startsWith("reaction:") || ev.type.startsWith("issue_reaction:")
-            ) {
-                inboxRefreshSignal.tryEmit(Unit)
+            val shouldRefresh = when {
+                ev.type.startsWith("inbox:") -> true
+                ev.type.startsWith("comment:") || ev.type.startsWith("issue:") ||
+                    ev.type.startsWith("task:") || ev.type.startsWith("reaction:") ||
+                    ev.type.startsWith("issue_reaction:") -> {
+                    ev.issueId.isEmpty() || ev.issueId in watchedIssueIds
+                }
+                else -> false
             }
+            if (shouldRefresh) inboxRefreshSignal.tryEmit(Unit)
         }
     }
 
-    LaunchedEffect(refreshKey, filterMode, AppState.resumeTick.intValue) {
+    LaunchedEffect(refreshKey, relevantOnly, AppState.resumeTick.intValue) {
         while (true) {
             load()
             val delayMs = when {
-                activeTasks.isNotEmpty() || childActiveTasks.isNotEmpty() -> if (RealtimeClient.connected.value) 8_000L else 4_500L
-                RealtimeClient.connected.value -> 25_000L
-                else -> 10_000L
+                activeTasks.isNotEmpty() || childActiveTasks.isNotEmpty() -> if (RealtimeClient.connected.value) 15_000L else 8_000L
+                RealtimeClient.connected.value -> 30_000L
+                else -> 12_000L
             }
             if (awaitSignalOrForegroundPause(inboxRefreshSignal, delayMs)) {
-                delay(220L)
+                delay(450L)
             }
         }
     }
 
-    // 列表运行时长每秒轻跳，让进行中卡片上的耗时活起来
-    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(activeTasks.isNotEmpty() || childActiveTasks.isNotEmpty()) {
-        if (activeTasks.isEmpty() && childActiveTasks.isEmpty()) return@LaunchedEffect
-        while (true) {
-            delay(1000L)
-            nowMs = System.currentTimeMillis()
-        }
-    }
-
-    val runningGroups = remember(items, inProgressRefs, activeTasks, childActiveTasks) {
-        buildRunningWorkGroups(items, inProgressRefs, activeTasks, childActiveTasks)
-    }
-    val activeRunningCount = remember(activeTasks, childActiveTasks, runningGroups) {
-        val liveIds = (activeTasks.keys + childActiveTasks.keys).distinct()
-        if (liveIds.isNotEmpty()) liveIds.size else runningGroups.size
-    }
-    val groups = remember(items, filterMode, runningGroups) {
-        when (filterMode) {
-            "running" -> runningGroups
-            "all" -> groupInbox(items, relevantOnly = false)
-            else -> groupInbox(items, relevantOnly = true)
-        }
-    }
+    val groups = remember(items, relevantOnly) { groupInbox(items, relevantOnly) }
 
     Column(Modifier.fillMaxSize().background(Color.White)) {
-        val filterView = androidx.compose.ui.platform.LocalView.current
+        val filterView = LocalView.current
+        val filterProgress by animateFloatAsState(
+            targetValue = if (relevantOnly) 0f else 1f,
+            animationSpec = spring(dampingRatio = 0.80f, stiffness = 480f),
+            label = "workFilter"
+        )
         Row(
             Modifier
                 .fillMaxWidth()
@@ -605,17 +502,51 @@ fun WorkInbox(
                 .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            WorkThreeModeFilterBar(
-                selected = filterMode,
-                runningCount = activeRunningCount,
-                onSelect = { next ->
-                    if (next != filterMode) {
-                        filterView.tickHaptic()
-                        filterMode = next
-                        prefs.edit().putString("work_filter_mode", next).apply()
-                        if (next == "relevant") onRelevantChange(true)
-                        else if (next == "all") onRelevantChange(false)
-                    }
+            SpringDualPill(
+                progress = filterProgress,
+                cornerRadius = 17.dp,
+                pad = 2.5.dp,
+                left = {
+                    Text(
+                        "与我相关",
+                        fontSize = 12.5.sp,
+                        fontWeight = if (relevantOnly) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (relevantOnly) Brand.Ink else Brand.Muted,
+                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) {
+                                if (!relevantOnly) {
+                                    filterView.tickHaptic()
+                                    onRelevantChange(true)
+                                }
+                            }
+                            .padding(horizontal = 13.dp, vertical = 5.5.dp)
+                    )
+                },
+                right = {
+                    Text(
+                        "全部",
+                        fontSize = 12.5.sp,
+                        fontWeight = if (!relevantOnly) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (!relevantOnly) Brand.Ink else Brand.Muted,
+                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) {
+                                if (relevantOnly) {
+                                    filterView.tickHaptic()
+                                    onRelevantChange(false)
+                                }
+                            }
+                            .padding(horizontal = 13.dp, vertical = 5.5.dp)
+                    )
                 }
             )
             Spacer(Modifier.weight(1f))
@@ -638,18 +569,14 @@ fun WorkInbox(
                 groups.isEmpty() -> Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(top = 150.dp, start = 28.dp, end = 28.dp)) {
                         Text(
-                            if (filterMode == "running") "当前没有进行中的工作" else "暂无动态",
+                            "暂无动态",
                             fontSize = 15.sp,
                             color = Brand.InkSoft,
                             fontWeight = FontWeight.Medium
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            when (filterMode) {
-                                "running" -> "有智能体正在执行或状态为进行中的任务会实时汇总在这里"
-                                "relevant" -> "有人 @你、派任务给你或智能体回复时会出现在这里"
-                                else -> "收件箱是空的"
-                            },
+                            if (relevantOnly) "有人 @你、派任务给你或智能体回复时会出现在这里" else "收件箱是空的",
                             fontSize = 12.sp,
                             color = Brand.Subtle,
                             textAlign = TextAlign.Center
@@ -663,17 +590,16 @@ fun WorkInbox(
                     itemsIndexed(groups, key = { _, g -> g.key }) { idx, g ->
                         val issId = g.latest.issueId
                         val muteKey = issId.ifEmpty { g.key }
-                        val canArchive = !g.latest.isSynthInProgress()
                         val openCard = {
                             val targetIssueId = g.latest.issueId
-                            if (targetIssueId.isNotEmpty() && !g.latest.isSynthInProgress()) {
+                            if (targetIssueId.isNotEmpty()) {
                                 val allGroupIds = items.filter { it.issueId == targetIssueId }.map { it.id }.toSet()
                                 val unreadIds = items.filter { !it.read && it.issueId == targetIssueId }.map { it.id }
                                 items = WorkCache.markReadLocally(scopeKey, targetIssueId, allGroupIds, items)
                                 if (unreadIds.isNotEmpty()) {
                                     scope.launch { io { api.markIssueInboxRead(targetIssueId, unreadIds) } }
                                 }
-                            } else if (!g.latest.isSynthInProgress()) {
+                            } else {
                                 val allGroupIds = g.items.map { it.id }.toSet()
                                 val unreadIds = g.items.filter { !it.read }.map { it.id }
                                 items = WorkCache.markReadLocally(scopeKey, "", allGroupIds, items)
@@ -683,35 +609,24 @@ fun WorkInbox(
                             }
                             onOpen(g)
                         }
-                        val effTask = issId.takeIf { it.isNotEmpty() }?.let { activeTasks[it] ?: childActiveTasks[it] }
-                        val liveStep = effTask?.let { liveSteps[it.taskId] }
-                        val cardContent: @Composable () -> Unit = {
+                        SwipeArchiveRow(onArchive = {
+                            val ids = g.items.map { it.id }.toSet()
+                            items = items.filterNot { it.id in ids }
+                            WorkCache.setInbox(scopeKey, items)
+                            AppState.workUnread.intValue = workUnreadOf(items)
+                            archiveIds(ids)
+                        }) {
                             InboxCard(
                                 g = g,
                                 inProgress = issId.isNotEmpty() && (issId in inProgressIds || g.latest.issueStatus == "in_progress"),
                                 activeTask = issId.takeIf { it.isNotEmpty() }?.let { activeTasks[it] },
                                 childActiveTask = issId.takeIf { it.isNotEmpty() }?.let { childActiveTasks[it] },
-                                liveStepLabel = liveStep,
-                                nowMs = nowMs,
                                 phaseOffset = (idx * 0.27f) % 1f,
                                 muted = muteKey in mutedIssues,
                                 mine = issId.isNotEmpty() && issId in myShareIds,
-                                onLongPress = { if (!g.latest.isSynthInProgress()) menuGroup = g },
+                                onLongPress = { menuGroup = g },
                                 onClick = openCard
                             )
-                        }
-                        if (canArchive) {
-                            SwipeArchiveRow(onArchive = {
-                                val ids = g.items.map { it.id }.toSet()
-                                items = items.filterNot { it.id in ids }
-                                WorkCache.setInbox(scopeKey, items)
-                                AppState.workUnread.intValue = workUnreadOf(items)
-                                archiveIds(ids)
-                            }) {
-                                cardContent()
-                            }
-                        } else {
-                            cardContent()
                         }
                     }
                 }
@@ -832,7 +747,6 @@ object WorkCache {
     /** 我从聊天发起的分享（工作 id 集合用于「我发起」标签；列表用于拉取失败时沿用）。 */
     @Volatile var myShares: List<ChatShare> = emptyList()
     @Volatile var inProgressIssueIds: Set<String> = emptySet()
-    @Volatile var inProgressRefs: List<InProgressRef> = emptyList()
     @Volatile var activeTasks: Map<String, PendingTask> = emptyMap()
     @Volatile var activeTasksByIssue: Map<String, List<PendingTask>> = emptyMap()
     @Volatile var childActiveTasks: Map<String, PendingTask> = emptyMap()
@@ -994,7 +908,6 @@ object WorkCache {
     fun clear() {
         items = emptyList()
         inProgressIssueIds = emptySet()
-        inProgressRefs = emptyList()
         activeTasks = emptyMap()
         activeTasksByIssue = emptyMap()
         childActiveTasks = emptyMap()
@@ -1004,73 +917,6 @@ object WorkCache {
         lastSyncedMs.clear()
         commentThinking.clear()
         finishedTaskCache.clear()
-    }
-}
-
-/** 工作列表三态极简筛选胶囊：与我相关 / 进行中(N) / 全部。 */
-@Composable
-private fun WorkThreeModeFilterBar(
-    selected: String,
-    runningCount: Int,
-    onSelect: (String) -> Unit,
-) {
-    Row(
-        Modifier
-            .clip(RoundedCornerShape(18.dp))
-            .background(Color(0xFFF3F4F8))
-            .padding(2.5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(2.dp)
-    ) {
-        val tabs = listOf("relevant" to "与我相关", "running" to "进行中", "all" to "全部")
-        tabs.forEach { (key, label) ->
-            val active = selected == key
-            Row(
-                Modifier
-                    .clip(CircleShape)
-                    .then(
-                        if (active) Modifier
-                            .shadow(1.5.dp, CircleShape, ambientColor = Color(0x141B2550), spotColor = Color(0x141B2550))
-                            .background(Color.White)
-                        else Modifier
-                    )
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) { onSelect(key) }
-                    .padding(horizontal = 12.dp, vertical = 5.5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Text(
-                    label,
-                    fontSize = 12.5.sp,
-                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (active) Brand.Ink else Brand.Muted,
-                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
-                )
-                if (key == "running" && runningCount > 0) {
-                    Box(
-                        Modifier
-                            .clip(CircleShape)
-                            .background(if (active) Brand.LavenderSoft else Color(0xFFE7EBF6))
-                            .padding(horizontal = 5.dp, vertical = 1.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            "$runningCount",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Brand.Navy,
-                            style = TextStyle(
-                                fontFeatureSettings = "tnum",
-                                platformStyle = PlatformTextStyle(includeFontPadding = false)
-                            )
-                        )
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -1229,8 +1075,6 @@ internal fun InboxCard(
     inProgress: Boolean,
     activeTask: PendingTask?,
     childActiveTask: PendingTask?,
-    liveStepLabel: String? = null,
-    nowMs: Long = System.currentTimeMillis(),
     phaseOffset: Float = 0f,
     muted: Boolean = false,
     mine: Boolean = false,
@@ -1256,10 +1100,6 @@ internal fun InboxCard(
     }
     val workingAgentName = workingAgentObj?.name
         ?: if (i.actorType == "agent") actor else "智能体"
-    val elapsedSec = remember(effectiveTask?.createdAt, nowMs) {
-        val start = parseEpochMs(effectiveTask?.createdAt) ?: return@remember 0L
-        ((nowMs - start) / 1000L).coerceAtLeast(0L)
-    }
     val noFontPad = PlatformTextStyle(includeFontPadding = false)
     val cardShape = RoundedCornerShape(15.dp)
     val isProminent = agentWorking || unread
@@ -1370,45 +1210,27 @@ internal fun InboxCard(
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     if (agentWorking) {
                         val prefix = if (isChildOnly) "子任务 · " else ""
-                        val stepText = when {
-                            !liveStepLabel.isNullOrBlank() -> "${prefix}$liveStepLabel"
-                            isQueued -> "${prefix}${foldDisplayName(workingAgentName, 10)} · 排队待处理"
-                            else -> "${prefix}${foldDisplayName(workingAgentName, 10)} · 正在处理"
+                        val statusText = if (isQueued) {
+                            "${prefix}${foldDisplayName(workingAgentName, 12)} · 排队待处理"
+                        } else {
+                            "${prefix}${foldDisplayName(workingAgentName, 12)} · 正在处理"
                         }
-                        val durSuffix = if (elapsedSec > 0L) " · ${formatDurationSec(elapsedSec)}" else ""
                         MiniIndigoSpinner(11.5.dp)
                         Spacer(Modifier.width(6.dp))
-                        Row(
-                            Modifier.weight(1f),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                stepText,
-                                fontSize = 12.5.sp,
-                                lineHeight = 17.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = Brand.Navy,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                                style = TextStyle(platformStyle = noFontPad),
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            if (durSuffix.isNotEmpty()) {
-                                Text(
-                                    durSuffix,
-                                    fontSize = 11.5.sp,
-                                    lineHeight = 17.5.sp,
-                                    color = Brand.Subtle,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    style = TextStyle(fontFeatureSettings = "tnum", platformStyle = noFontPad)
-                                )
-                            }
-                        }
+                        Text(
+                            statusText,
+                            fontSize = 12.5.sp,
+                            lineHeight = 17.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Brand.Navy,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            style = TextStyle(platformStyle = noFontPad),
+                            modifier = Modifier.weight(1f)
+                        )
                     } else {
                         val summaryLine = when {
-                            i.isSynthInProgress() -> "${foldDisplayName(actor, 12)} · 进行中"
                             preview != null && i.type in setOf("new_comment", "mentioned") -> "$actor：$preview"
                             else -> "$actor ${WorkText.inboxVerb(i)}" + (preview?.let { "：$it" } ?: "")
                         }
@@ -5165,7 +4987,7 @@ private fun SharedContentCard(api: Api, description: String) {
     }
 }
 
-/** 72% 底部生长「活跃工作」快切浮层：已完成未读 → 进行中（顶边冷靛流光 + 实时步骤）→ 最近活跃，与聊天活跃会话浮层 100% 统一手感。 */
+/** 72% 底部生长「活跃工作」快切浮层：与「全部」同源，按已完成未读 → 进行中（顶边冷靛流光）→ 当前 → 最近活跃排序。 */
 @Composable
 private fun ActiveWorkDeckOverlay(
     progress: Float,
@@ -5180,21 +5002,13 @@ private fun ActiveWorkDeckOverlay(
     val p = progress.coerceIn(0f, 1f)
     val density = LocalDensity.current
     val listState = rememberLazyListState()
-    val groups = remember(WorkCache.items, WorkCache.inProgressRefs, WorkCache.activeTasks, WorkCache.childActiveTasks, currentIssueId) {
+    val groups = remember(WorkCache.items, WorkCache.activeTasks, WorkCache.childActiveTasks, currentIssueId) {
         buildActiveWorkDeckGroups(
             inboxItems = WorkCache.items,
-            inProgRefs = WorkCache.inProgressRefs,
             activeTasks = WorkCache.activeTasks,
             childActiveTasks = WorkCache.childActiveTasks,
             currentIssueId = currentIssueId,
         )
-    }
-    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(1000L)
-            nowMs = System.currentTimeMillis()
-        }
     }
 
     BoxWithConstraints(
@@ -5307,15 +5121,11 @@ private fun ActiveWorkDeckOverlay(
                         val iid = g.latest.issueId
                         val act = WorkCache.activeTasks[iid]
                         val childAct = WorkCache.childActiveTasks[iid]
-                        val effTask = act ?: childAct
-                        val stepLabel = effTask?.let { WorkCache.liveStepByTaskId[it.taskId] }
                         InboxCard(
                             g = g,
                             inProgress = iid in WorkCache.inProgressIssueIds || g.latest.issueStatus == "in_progress",
                             activeTask = act,
                             childActiveTask = childAct,
-                            liveStepLabel = stepLabel,
-                            nowMs = nowMs,
                             phaseOffset = (idx * 0.27f) % 1f,
                             muted = iid in mutedIssues,
                             isCurrent = iid == currentIssueId,

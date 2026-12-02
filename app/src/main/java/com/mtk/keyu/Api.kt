@@ -927,7 +927,7 @@ class Api(private val prefs: SharedPreferences) {
         }.filter { !it.archived }.sortedByDescending { it.createdAt }
     }
 
-    /** 拉取工作区内所有「进行中」状态的任务（含标题、负责人与父任务 ID），供工作列表「进行中」与活跃工作快切完整呈现。 */
+    /** 拉取工作区内「进行中」状态的任务 ID 及父子关系，供工作列表标识状态并探测活跃子任务。 */
     fun inProgressIssues(): List<InProgressRef> = runCatching {
         val raw = call("/api/issues?status=in_progress&limit=100")
         val arr = if (raw.trimStart().startsWith("[")) JSONArray(raw) else JSONObject(raw).optJSONArray("issues") ?: JSONArray()
