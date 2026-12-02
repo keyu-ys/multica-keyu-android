@@ -2,12 +2,14 @@ package com.mtk.keyu
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -31,7 +33,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -51,7 +53,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -448,7 +452,7 @@ internal fun SpatialSessionDeckOverlay(
                     contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(9.dp)
                 ) {
-                    items(orderedSessions, key = { it.id }) { s ->
+                    itemsIndexed(orderedSessions, key = { _, it -> it.id }) { idx, s ->
                         val agent = agents.firstOrNull { it.id == s.agentId }
                         val isRunning = runningTasks.containsKey(s.id)
                         val isMuted = s.id in mutedSessions
@@ -473,6 +477,7 @@ internal fun SpatialSessionDeckOverlay(
                             agent = agent,
                             preview = preview,
                             isRunning = isRunning,
+                            phaseOffset = (idx % 4) * 0.24f,
                             isMuted = isMuted,
                             isCurrent = isCurrent,
                             onOpen = {
@@ -498,6 +503,7 @@ private fun SwipeableFeedSessionCard(
     agent: Agent?,
     preview: SpatialCardPreview,
     isRunning: Boolean,
+    phaseOffset: Float,
     isMuted: Boolean,
     isCurrent: Boolean,
     onOpen: () -> Unit,
@@ -513,18 +519,19 @@ private fun SwipeableFeedSessionCard(
     val latestUnread by rememberUpdatedState(session.unread)
     val latestOnMarkRead by rememberUpdatedState(onMarkRead)
 
-    // 仅在「进行中」状态为右上角单一翠绿脉动点提供轻柔呼吸动效
-    val pulsePhase = if (isRunning) {
-        val tr = rememberInfiniteTransition(label = "liveDotPulse")
-        tr.animateFloat(
+    // 运行态：上边框从左到右轻度冷靛流光（多卡自动错峰，安静克制，彻底去除绿色「生成中」）
+    val topGlintPhase = if (isRunning) {
+        val tr = rememberInfiniteTransition(label = "topBorderGlint")
+        val raw by tr.animateFloat(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
-                animation = tween(1150, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
+                animation = tween(2600, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
             ),
-            label = "pPhase"
-        ).value
+            label = "gPhase"
+        )
+        (raw + phaseOffset) % 1f
     } else 0f
 
     val isUnread = session.unread && !isRunning
@@ -534,7 +541,7 @@ private fun SwipeableFeedSessionCard(
     val cardBg = if (isProminent) Color.White else Color(0xFFF9FAFC)
     val borderColor = when {
         isUnread -> Color(0xFFE3E7F2)
-        isRunning -> Color(0xFFE6E9F0)
+        isRunning -> Color(0xFFE4E8F3)
         else -> Color(0xFFEAECEF)
     }
     val borderWidth = if (isUnread) 0.85.dp else 0.75.dp
@@ -545,13 +552,12 @@ private fun SwipeableFeedSessionCard(
     }
     val spotTint = when {
         isUnread -> Color(0x22182A60)
-        isRunning -> Color(0x180F172A)
+        isRunning -> Color(0x1C1B2550)
         else -> Color.Transparent
     }
 
     val cobaltDot = if (isMuted) Color(0xFF9EA6B8) else Color(0xFF2B52D9)
     val cobaltInk = if (isMuted) Color(0xFF7B818E) else Color(0xFF1F3C9E)
-    val liveGreen = Color(0xFF198754)
     val agentName = agent?.name.orEmpty().ifEmpty { "Multica" }
 
     Box(
@@ -632,7 +638,7 @@ private fun SwipeableFeedSessionCard(
             }
         }
 
-        // 前景：克制纯白全宽卡（严格 3 层结构，零彩色粗框、零多余底标）
+        // 前景：克制纯白全宽卡（运行中仅以上边框从左到右轻度冷靛流光表达，零多余状态词）
         Box(
             Modifier
                 .fillMaxWidth()
@@ -655,9 +661,84 @@ private fun SwipeableFeedSessionCard(
                     indication = null,
                     onClick = onOpen
                 )
-                .padding(horizontal = 14.dp, vertical = 13.dp)
         ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+            // 运行中专属：上边框从左到右轻度冷靛流光（伴随极柔顶部微光晕，自然融进圆角顶棱）
+            if (isRunning) {
+                Canvas(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(7.dp)
+                ) {
+                    val w = size.width
+                    val beamW = w * 0.44f
+                    // 0.0..0.78 流畅滑过全宽，0.78..1.0 短暂静息喘息，多卡同屏更从容高级
+                    val activeT = (topGlintPhase / 0.78f).coerceIn(0f, 1f)
+                    val eased = FastOutSlowInEasing.transform(activeT)
+                    val edgeFade = when {
+                        topGlintPhase > 0.78f -> 0f
+                        activeT < 0.12f -> activeT / 0.12f
+                        activeT > 0.88f -> (1f - activeT) / 0.12f
+                        else -> 1f
+                    }
+                    if (edgeFade > 0.01f) {
+                        val startX = -beamW + (w + beamW) * eased
+                        val endX = startX + beamW
+
+                        // 分层柔化散射微晕（向下逐层淡出至 0，无硬底边）
+                        val glowLayers = arrayOf(
+                            2.4.dp.toPx() to 0.14f,
+                            4.0.dp.toPx() to 0.06f,
+                            5.6.dp.toPx() to 0.025f
+                        )
+                        for ((gy, ga) in glowLayers) {
+                            drawLine(
+                                brush = Brush.horizontalGradient(
+                                    colors = listOf(
+                                        Color.Transparent,
+                                        Color(0xFF7E94DC).copy(alpha = ga * edgeFade),
+                                        Color(0xFF3B52A8).copy(alpha = ga * 1.25f * edgeFade),
+                                        Color(0xFF9AB0EC).copy(alpha = ga * 0.85f * edgeFade),
+                                        Color.Transparent
+                                    ),
+                                    startX = startX,
+                                    endX = endX
+                                ),
+                                start = Offset(0f, gy),
+                                end = Offset(w, gy),
+                                strokeWidth = 1.8.dp.toPx()
+                            )
+                        }
+
+                        // 上边框 1.8dp 核心流光丝（贴合卡片圆角顶棱自然滑过）
+                        val lineY = 0.9.dp.toPx()
+                        drawLine(
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    Color(0xFFA5B4E4).copy(alpha = 0.42f * edgeFade),
+                                    Color(0xFF3B52A8).copy(alpha = 0.86f * edgeFade),
+                                    Color(0xFF7E94DC).copy(alpha = 0.56f * edgeFade),
+                                    Color.Transparent
+                                ),
+                                startX = startX,
+                                endX = endX
+                            ),
+                            start = Offset(0f, lineY),
+                            end = Offset(w, lineY),
+                            strokeWidth = 1.8.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+                    }
+                }
+            }
+
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.Top
+            ) {
                 // 40dp 干净圆形大头像
                 Box(
                     Modifier
@@ -670,7 +751,7 @@ private fun SwipeableFeedSessionCard(
                 Spacer(Modifier.width(12.dp))
 
                 Column(Modifier.weight(1f)) {
-                    // 第一行：会话标题 + 右上角唯一状态信号
+                    // 第一行：会话标题 + 右上角时间（未读配唯一冷靛亮蓝点；运行中靠上边框流光表达，不挂绿色状态字）
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             session.title.ifEmpty { "新对话" },
@@ -683,72 +764,37 @@ private fun SwipeableFeedSessionCard(
                             modifier = Modifier.weight(1f)
                         )
                         Spacer(Modifier.width(8.dp))
-                        when {
-                            isRunning -> {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (isUnread) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    Modifier.size(13.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
                                     Box(
-                                        Modifier.size(13.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Box(
-                                            Modifier
-                                                .size(12.dp)
-                                                .graphicsLayer {
-                                                    val s = 0.72f + pulsePhase * 0.55f
-                                                    scaleX = s
-                                                    scaleY = s
-                                                    alpha = 0.34f * (1f - pulsePhase)
-                                                }
-                                                .background(liveGreen, CircleShape)
-                                        )
-                                        Box(
-                                            Modifier
-                                                .size(7.dp)
-                                                .background(liveGreen, CircleShape)
-                                        )
-                                    }
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(
-                                        "生成中",
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = liveGreen
+                                        Modifier
+                                            .size(13.dp)
+                                            .background(cobaltDot.copy(alpha = 0.15f), CircleShape)
+                                    )
+                                    Box(
+                                        Modifier
+                                            .size(8.dp)
+                                            .background(cobaltDot, CircleShape)
                                     )
                                 }
-                            }
-                            isUnread -> {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Box(
-                                        Modifier.size(13.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Box(
-                                            Modifier
-                                                .size(13.dp)
-                                                .background(cobaltDot.copy(alpha = 0.15f), CircleShape)
-                                        )
-                                        Box(
-                                            Modifier
-                                                .size(8.dp)
-                                                .background(cobaltDot, CircleShape)
-                                        )
-                                    }
-                                    Spacer(Modifier.width(5.dp))
-                                    Text(
-                                        timeLabel(session.updatedAt),
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = cobaltInk
-                                    )
-                                }
-                            }
-                            else -> {
+                                Spacer(Modifier.width(5.dp))
                                 Text(
                                     timeLabel(session.updatedAt),
                                     fontSize = 11.5.sp,
-                                    color = Color(0xFFA2A8B5)
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = cobaltInk
                                 )
                             }
+                        } else {
+                            Text(
+                                timeLabel(session.updatedAt),
+                                fontSize = 11.5.sp,
+                                color = if (isRunning) Color(0xFF7B8396) else Color(0xFFA2A8B5)
+                            )
                         }
                     }
 
