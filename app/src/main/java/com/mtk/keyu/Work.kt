@@ -2871,16 +2871,60 @@ fun IssueScreen(
                     .padding(start = 10.dp, end = 10.dp, top = 7.dp, bottom = 4.dp)
             ) {
                 val act = active
-                if (act != null && act.canSupplement) {
+                if (act != null) {
                     Row(
                         Modifier
                             .fillMaxWidth()
                             .padding(start = 2.dp, end = 2.dp, bottom = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        ModeChip("补充给这一轮", steerMode) { steerMode = true }
-                        ModeChip("等它做完再处理", !steerMode) { steerMode = false }
+                        if (act.canSupplement) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                ModeChip("补充给这一轮", steerMode) { steerMode = true }
+                                ModeChip("等它做完再处理", !steerMode) { steerMode = false }
+                            }
+                        } else {
+                            Text(
+                                if (activeTasks.size > 1) "${activeTasks.size} 个任务排队中" else "排队等待执行",
+                                fontSize = 11.5.sp,
+                                color = Brand.Subtle
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
+                        // 极简图标停止钮：不抢右下角持续发送按钮，无粉底文字胶囊，保持全站冷灰+深墨克制调性
+                        Box(
+                            Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFF3F4F8))
+                                .border(0.7.dp, Color(0xFFE1E4EE), CircleShape)
+                                .clickable(enabled = !stopping) {
+                                    pullView.tickHaptic()
+                                    stopping = true
+                                    val targets = activeTasks.toList()
+                                    scope.launch {
+                                        val okAny = coroutineScope {
+                                            targets.map { t -> async(Dispatchers.IO) { runCatching { api.cancelTask(t.taskId) }.isSuccess } }
+                                                .awaitAll().any { it }
+                                        }
+                                        if (okAny) {
+                                            activeTasks = emptyList()
+                                            WorkCache.setActiveTasks(issueId, emptyList())
+                                            AppState.showToast("已停止")
+                                        } else {
+                                            AppState.showToast("停止失败", MicroToastIcon.INFO, danger = true)
+                                        }
+                                        stopping = false
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (stopping) {
+                                CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.6.dp, color = Brand.InkSoft)
+                            } else {
+                                Box(Modifier.size(8.5.dp).clip(RoundedCornerShape(2.dp)).background(Brand.InkSoft))
+                            }
+                        }
                     }
                 }
 
@@ -3050,41 +3094,6 @@ fun IssueScreen(
                     }
                     Spacer(Modifier.width(6.dp))
                     val canSend = (input.isNotBlank() || images.isNotEmpty()) && !sending && iss != null
-                    val showStopBtn = activeTasks.isNotEmpty() && input.isBlank() && images.isEmpty() && !sending
-                    if (showStopBtn) {
-                        Box(
-                            Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .background(Brand.Ink)
-                                .clickable(enabled = !stopping) {
-                                    pullView.tickHaptic()
-                                    stopping = true
-                                    val targets = activeTasks.toList()
-                                    scope.launch {
-                                        val okAny = coroutineScope {
-                                            targets.map { t -> async(Dispatchers.IO) { runCatching { api.cancelTask(t.taskId) }.isSuccess } }
-                                                .awaitAll().any { it }
-                                        }
-                                        if (okAny) {
-                                            activeTasks = emptyList()
-                                            WorkCache.setActiveTasks(issueId, emptyList())
-                                            AppState.showToast("已停止")
-                                        } else {
-                                            AppState.showToast("停止失败", MicroToastIcon.INFO, danger = true)
-                                        }
-                                        stopping = false
-                                    }
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (stopping) {
-                                CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = Color.White)
-                            } else {
-                                Box(Modifier.size(11.dp).clip(RoundedCornerShape(2.5.dp)).background(Color.White))
-                            }
-                        }
-                    } else {
                     Box(
                         Modifier.size(36.dp).clip(CircleShape).background(if (canSend) Brand.Ink else Color(0xFFD6DAE2))
                             .clickable(enabled = canSend) {
@@ -3181,7 +3190,6 @@ fun IssueScreen(
                     ) {
                         if (sending) CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = Color.White)
                         else Icon(Icons.Default.KeyboardArrowUp, "发送", tint = Color.White, modifier = Modifier.size(21.dp))
-                    }
                     }
                 }
                 // 底部微条（键盘收起时显现，轻点或上拉唤出 72% 活跃工作快切浮层）
