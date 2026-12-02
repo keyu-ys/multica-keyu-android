@@ -1036,7 +1036,11 @@ class Api(private val prefs: SharedPreferences) {
             assigneeId = o.str("assignee_id"),
             reactions = parseReactions(o.optJSONArray("reactions")),
             isChatShare = o.optJSONObject("metadata")?.optString("share_kind") == "chat" ||
-                (o.str("description").startsWith("由 **") && o.str("description").contains("的对话分享"))
+                (o.str("description").startsWith("由 **") && o.str("description").contains("的对话分享")),
+            parentIssueId = o.str("parent_issue_id").trim(),
+            creatorType = o.str("creator_type").trim(),
+            creatorId = o.str("creator_id").trim(),
+            stage = if (o.isNull("stage")) null else o.optInt("stage"),
         )
     }
 
@@ -1218,7 +1222,8 @@ class Api(private val prefs: SharedPreferences) {
                 title = o.str("title"),
                 status = o.str("status"),
                 assigneeType = o.str("assignee_type"),
-                assigneeId = o.str("assignee_id")
+                assigneeId = o.str("assignee_id"),
+                stage = if (o.isNull("stage")) null else o.optInt("stage"),
             )
         }
     }.getOrDefault(emptyList())
@@ -1350,6 +1355,11 @@ data class IssueBrief(
     val reactions: List<Reaction> = emptyList(),
     /** 由聊天分享建出（metadata.share_kind=chat，或旧版分享的固定开头）。 */
     val isChatShare: Boolean = false,
+    /** 父任务 ID（用于追溯主任务源头与完整任务线）。 */
+    val parentIssueId: String = "",
+    val creatorType: String = "",
+    val creatorId: String = "",
+    val stage: Int? = null,
 )
 data class TimelineEntry(
     val id: String, val kind: String, val actorType: String, val actorId: String,
@@ -1361,6 +1371,7 @@ data class TimelineEntry(
 data class ChildIssueBrief(
     val id: String, val identifier: String, val title: String,
     val status: String, val assigneeType: String, val assigneeId: String,
+    val stage: Int? = null,
 )
 data class InProgressRef(
     val id: String,

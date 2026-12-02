@@ -51,11 +51,11 @@ else
   pass "源码无旧版绿色运行态色值"
 fi
 
-if grep -rn 'Brand\.Success' "$SRC_DIR/SpatialSessionDeck.kt" "$SRC_DIR/ThinkingProgress.kt" >/dev/null 2>&1; then
-  grep -rn 'Brand\.Success' "$SRC_DIR/SpatialSessionDeck.kt" "$SRC_DIR/ThinkingProgress.kt" >&2
-  fail "运行态浮层/思考组件中误用 Brand.Success，请改用 Brand.Navy / Brand.Lavender"
+if grep -rn 'Brand\.Success' "$SRC_DIR/SpatialSessionDeck.kt" "$SRC_DIR/ThinkingProgress.kt" "$SRC_DIR/WorkRoundtable.kt" >/dev/null 2>&1; then
+  grep -rn 'Brand\.Success' "$SRC_DIR/SpatialSessionDeck.kt" "$SRC_DIR/ThinkingProgress.kt" "$SRC_DIR/WorkRoundtable.kt" >&2
+  fail "运行态浮层/思考/圆桌组件中误用 Brand.Success，请改用 Brand.Navy / Brand.Lavender"
 else
-  pass "活跃会话浮层与思考组件无绿色运行态"
+  pass "活跃会话浮层、思考与圆桌组件无绿色运行态"
 fi
 
 # 1c. 工作列表禁止回退引入跨源「进行中」Tab

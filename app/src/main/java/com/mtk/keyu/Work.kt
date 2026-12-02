@@ -1484,6 +1484,16 @@ fun IssueScreen(
     var loading by remember(issueId) { mutableStateOf(entries.isEmpty()) }
     var error by remember(issueId) { mutableStateOf("") }
     var showDrawer by remember(issueId) { mutableStateOf(false) }
+    var showRoundtable by remember(issueId) { mutableStateOf(false) }
+    var originChain by remember(issueId) { mutableStateOf<List<IssueBrief>>(emptyList()) }
+    var rootChildren by remember(issueId) { mutableStateOf<List<ChildIssueBrief>>(emptyList()) }
+    var flashEntryId by remember(issueId) { mutableStateOf<String?>(null) }
+    LaunchedEffect(flashEntryId) {
+        if (flashEntryId != null) {
+            delay(1200L)
+            flashEntryId = null
+        }
+    }
     var workDeckOpen by remember(issueId) { mutableStateOf(false) }
     val workDeckProgress = remember(issueId) { Animatable(0f) }
     var workDeckDragging by remember(issueId) { mutableStateOf(false) }
@@ -1570,9 +1580,40 @@ fun IssueScreen(
         }
     }
 
-    // 加载子任务并探测是否有活跃子任务正在执行（供流底轻露出与右侧边栏展示）
-    LaunchedEffect(issueId, showDrawer, activeTasks.size) {
-        if (showDrawer || children.isEmpty()) {
+    // 打开圆桌指挥室时，按需追溯主任务源头链、完整任务线与 Runtime（供识别每个 AI 模型大脑图标）
+    LaunchedEffect(issueId, showRoundtable, issue?.parentIssueId) {
+        if (!showRoundtable) return@LaunchedEffect
+        io {
+            if (AppState.allRuntimes().isEmpty()) {
+                runCatching { api.runtimes() }
+            }
+            val pid = issue?.parentIssueId.orEmpty()
+            if (pid.isNotEmpty()) {
+                val chain = mutableListOf<IssueBrief>()
+                var curParent = pid
+                var depth = 0
+                while (curParent.isNotEmpty() && depth++ < 3) {
+                    val anc = runCatching { api.issue(curParent) }.getOrNull() ?: break
+                    chain.add(anc)
+                    curParent = anc.parentIssueId
+                }
+                val ordered = chain.asReversed()
+                val rootKids = ordered.firstOrNull()?.let { root ->
+                    runCatching { api.childIssues(root.id) }.getOrDefault(emptyList())
+                }.orEmpty()
+                ordered to rootKids
+            } else {
+                emptyList<IssueBrief>() to emptyList<ChildIssueBrief>()
+            }
+        }.onSuccess { (chain, kids) ->
+            originChain = chain
+            rootChildren = kids
+        }
+    }
+
+    // 加载子任务并探测是否有活跃子任务正在执行（供流底轻露出、右侧边栏与圆桌指挥室展示）
+    LaunchedEffect(issueId, showDrawer, showRoundtable, activeTasks.size) {
+        if (showDrawer || showRoundtable || children.isEmpty()) {
             io { api.childIssues(issueId) }.onSuccess { list ->
                 children = list
                 val inProgChildren = list.filter { it.status == "in_progress" }.take(6)
@@ -2012,10 +2053,11 @@ fun IssueScreen(
         }
     }
 
-    // 返回键优先级：活跃工作浮层 → 右侧抽屉 → @ 面板 → 回复引用条 → 退出任务页
+    // 返回键优先级：全屏圆桌指挥室 → 活跃工作浮层 → 右侧抽屉 → @ 面板 → 回复引用条 → 退出任务页
     BackHandler(onBack = {
         dismissKeyboard()
         when {
+            showRoundtable -> showRoundtable = false
             workDeckOpen || workDeckProgress.value > 0.05f -> closeWorkDeck()
             showDrawer -> showDrawer = false
             mentionPanelOpen -> {
@@ -2131,49 +2173,72 @@ fun IssueScreen(
                 IconButton(onClick = { dismissKeyboard(); onBack() }) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Brand.Ink)
                 }
-                Text(
-                    iss?.title ?: titleHint,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Brand.Ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                if (issueId in AppState.mutedIssues.value) {
-                    Spacer(Modifier.width(5.dp))
-                    AppIcons.BellOff(Brand.Subtle, 14.dp)
-                }
-                Spacer(Modifier.weight(1f))
-                Spacer(Modifier.width(8.dp))
                 Row(
-                    Modifier
-                        .clip(CircleShape)
-                        .clickable { dismissKeyboard(); showDrawer = true }
-                        .padding(horizontal = 6.dp, vertical = 5.dp),
+                    Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val stack = participants.take(3)
-                    if (stack.isNotEmpty()) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            stack.forEachIndexed { idx, p ->
-                                Box(
-                                    Modifier
-                                        .offset(x = (-6 * idx).dp)
-                                        .border(1.5.dp, Color.White, CircleShape)
-                                ) {
-                                    Avatar(p.name, p.avatarUrl, size = 22.dp)
-                                }
+                    Text(
+                        iss?.title ?: titleHint,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Brand.Ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (issueId in AppState.mutedIssues.value) {
+                        Spacer(Modifier.width(5.dp))
+                        AppIcons.BellOff(Brand.Subtle, 14.dp)
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                val stack = participants.take(3)
+                val roundtableLive = activeTasks.isNotEmpty() || activeChildTasks.isNotEmpty()
+                if (stack.isNotEmpty()) {
+                    Row(
+                        Modifier
+                            .clip(CircleShape)
+                            .background(if (roundtableLive) Color(0xFFEEF2FF) else Color(0xFFF5F7FB))
+                            .border(
+                                width = 0.8.dp,
+                                color = if (roundtableLive) Color(0xFFCCD7FF) else Color(0xFFE5E8F2),
+                                shape = CircleShape
+                            )
+                            .clickable {
+                                dismissKeyboard()
+                                showDrawer = false
+                                if (workDeckOpen) closeWorkDeck()
+                                showRoundtable = true
+                            }
+                            .padding(horizontal = 5.dp, vertical = 3.5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy((-6).dp)
+                    ) {
+                        stack.forEach { p ->
+                            Box(
+                                Modifier.border(1.5.dp, Color.White, CircleShape)
+                            ) {
+                                Avatar(p.name, p.avatarUrl, size = 22.dp)
                             }
                         }
-                        if (stack.size > 1) Spacer(Modifier.width(2.dp))
                     }
+                }
+                Box(
+                    Modifier
+                        .clip(CircleShape)
+                        .clickable {
+                            dismissKeyboard()
+                            showRoundtable = false
+                            showDrawer = true
+                        }
+                        .padding(horizontal = 7.dp, vertical = 5.dp),
+                    contentAlignment = Alignment.Center
+                ) {
                     Text(
                         "⋯",
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
                         color = Brand.InkSoft,
-                        modifier = Modifier.padding(start = 2.dp)
                     )
                 }
             }
@@ -2251,13 +2316,6 @@ fun IssueScreen(
                                     val hit = workChapters.indexOfLast { it.targetIndex <= topAllIdx }
                                     if (hit >= 0) hit else 0
                                 }
-                            }
-                        }
-                        var flashEntryId by remember(issueId) { mutableStateOf<String?>(null) }
-                        LaunchedEffect(flashEntryId) {
-                            if (flashEntryId != null) {
-                                delay(1200L)
-                                flashEntryId = null
                             }
                         }
                         LazyColumn(
@@ -3154,6 +3212,64 @@ fun IssueScreen(
                 }
             )
         }
+
+        // 全屏光学圆桌指挥室（精雕版 A，zIndex = 20f）：轻点右上角参与者头像叠层进入
+        WorkRoundtableOverlay(
+            visible = showRoundtable,
+            issue = iss,
+            issueId = issueId,
+            titleHint = titleHint,
+            identifierHint = identifierHint,
+            myId = myId,
+            myName = myName,
+            entries = allWithLocal,
+            activeTasks = activeTasks,
+            liveMsgsByTask = liveMsgsByTask,
+            children = children,
+            activeChildTasks = activeChildTasks,
+            originChain = originChain,
+            rootChildren = rootChildren,
+            onDismiss = { showRoundtable = false },
+            onDiveToEntry = { entryId ->
+                if (entryId.isNullOrEmpty()) {
+                    scope.launch { runCatching { listState.animateScrollToItem(0) } }
+                } else {
+                    val allIdx = allWithLocal.indexOfFirst { it.id == entryId }
+                    if (allIdx >= 0) {
+                        val liveHdr = activeTasks.size + (if (activeChildTasks.isNotEmpty()) 1 else 0)
+                        val targetListIdx = (allWithLocal.lastIndex - allIdx).coerceAtLeast(0)
+                        val needExpand = targetListIdx >= visibleLimit
+                        if (needExpand) {
+                            visibleLimit = (targetListIdx + 10).coerceAtMost(allWithLocal.size)
+                        }
+                        flashEntryId = entryId
+                        scope.launch {
+                            if (needExpand) withFrameNanos { }
+                            runCatching { listState.animateScrollToItem(targetListIdx + liveHdr) }
+                        }
+                    }
+                }
+            },
+            onSwitchIssue = { targetId, targetTitle, targetIdentifier ->
+                if (targetId.isNotEmpty() && targetId != issueId) {
+                    onSwitchIssue(targetId, targetTitle, targetIdentifier)
+                }
+            },
+            onWhisperSeat = { seat ->
+                val target = MentionTarget(seat.type, seat.id, seat.name, seat.avatarUrl)
+                val prefix = "@${seat.name} "
+                val cur = inputField.text.trimStart()
+                val nextText = if (cur.startsWith(prefix, ignoreCase = true)) cur else "$prefix$cur"
+                inputField = TextFieldValue(nextText, TextRange(nextText.length))
+                pickedMentions = pickedMentions + (seat.name to target)
+                showMentionPicker = false
+                dismissedAtInput = null
+                scope.launch {
+                    delay(140L)
+                    focusAndShowKeyboard()
+                }
+            }
+        )
 
         actionComment?.let { targetComment ->
             val liveComment = entries.firstOrNull { it.id == targetComment.id } ?: targetComment
