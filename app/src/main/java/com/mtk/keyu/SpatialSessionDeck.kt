@@ -538,25 +538,12 @@ private fun SwipeableFeedSessionCard(
     val isUnread = session.unread && !isRunning
     val isProminent = isRunning || isUnread
 
-    // 克制纯白三态层次（严格对齐全站 Brand.Navy #1B2550 / Brand.Lavender #B2BEE2 色系）：
-    // 已读退入柔白无影，未读与进行中纯白高光浮起
-    val cardBg = if (isProminent) Color.White else Color(0xFFF9FAFC)
-    val borderColor = when {
-        isUnread -> Color(0xFFDFE3F0)
-        isRunning -> Color(0xFFE4E7F1)
-        else -> Color(0xFFEAECEF)
-    }
+    // 全部卡片统一纯白清晰（不做已读灰化弱化），与左侧边栏保持一致的自然已读/未读字重与圆点区分
+    val cardBg = Color.White
+    val borderColor = if (isUnread) Color(0xFFDFE3F0) else Color(0xFFE7EAF0)
     val borderWidth = if (isUnread) 0.85.dp else 0.75.dp
-    val shadowElev = when {
-        isUnread -> 7.dp
-        isRunning -> 6.dp
-        else -> 0.dp
-    }
-    val spotTint = when {
-        isUnread -> Color(0x221B2550)
-        isRunning -> Color(0x181B2550)
-        else -> Color.Transparent
-    }
+    val shadowElev = if (isProminent) 5.dp else 2.5.dp
+    val spotTint = if (isProminent) Color(0x1E1B2550) else Color(0x120C0D10)
 
     val unreadDotColor = if (isMuted) Color(0xFFA8AEBC) else Brand.Navy
     val unreadHaloColor = if (isMuted) Color(0x26A8AEBC) else Brand.Lavender.copy(alpha = 0.42f)
@@ -742,25 +729,21 @@ private fun SwipeableFeedSessionCard(
                     .padding(horizontal = 14.dp, vertical = 13.dp),
                 verticalAlignment = Alignment.Top
             ) {
-                // 40dp 干净圆形大头像
-                Box(
-                    Modifier
-                        .padding(top = 1.dp)
-                        .graphicsLayer { alpha = if (isProminent) 1f else 0.88f }
-                ) {
+                // 40dp 干净圆形大头像（已读不降透明度）
+                Box(Modifier.padding(top = 1.dp)) {
                     Avatar(name = agentName, avatarUrl = agent?.avatarUrl, size = 40.dp)
                 }
 
                 Spacer(Modifier.width(12.dp))
 
                 Column(Modifier.weight(1f)) {
-                    // 第一行：会话标题 + 右上角时间（未读配唯一冷靛亮蓝点；运行中靠上边框流光表达，不挂绿色状态字）
+                    // 第一行：会话标题 + 右上角时间（与左侧边栏一致：未读 SemiBold + Brand.Navy 圆点，已读 Medium 深墨黑）
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             session.title.ifEmpty { "新对话" },
                             fontSize = 15.sp,
-                            fontWeight = if (isProminent) FontWeight.Bold else FontWeight.Medium,
-                            color = if (isProminent) Brand.Ink else Color(0xFF4C525F),
+                            fontWeight = if (isProminent) FontWeight.SemiBold else FontWeight.Medium,
+                            color = Brand.Ink,
                             letterSpacing = (-0.15).sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -839,7 +822,7 @@ private fun SwipeableFeedSessionCard(
                             displaySnippet,
                             fontSize = 13.5.sp,
                             lineHeight = 20.5.sp,
-                            color = if (isProminent) Color(0xFF232833) else Color(0xFF8A909D),
+                            color = if (isProminent) Brand.InkSoft else Color(0xFF4B515E),
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
