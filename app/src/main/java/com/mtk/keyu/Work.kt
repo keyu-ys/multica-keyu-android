@@ -40,6 +40,7 @@ import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -2138,21 +2139,27 @@ fun IssueScreen(
     }
 
     val deckP = workDeckProgress.value.coerceIn(0f, 1f)
+    val rtDepthP by animateFloatAsState(
+        targetValue = if (showRoundtable) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.84f, stiffness = 360f),
+        label = "rt_recess"
+    )
+    val recessP = maxOf(deckP, rtDepthP * 0.72f)
     Box(
         Modifier
             .fillMaxSize()
-            .background(if (deckP > 0.004f || workDeckOpen) Color(0xFF141720) else Color.White)
+            .background(if (recessP > 0.004f || workDeckOpen || showRoundtable) Color(0xFF141720) else Color.White)
     ) {
         Column(
             Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    if (deckP > 0.003f || workDeckDragging) {
-                        val sc = 1f - deckP * 0.065f
+                    if (recessP > 0.003f || workDeckDragging) {
+                        val sc = 1f - recessP * 0.065f
                         scaleX = sc
                         scaleY = sc
-                        translationY = -deckP * 14f
-                        val r = (24f * deckP).dp.toPx()
+                        translationY = -recessP * 12f
+                        val r = (24f * recessP).dp.toPx()
                         shape = RoundedCornerShape(r)
                         clip = true
                     }
@@ -2195,30 +2202,53 @@ fun IssueScreen(
                 val stack = participants.take(3)
                 val roundtableLive = activeTasks.isNotEmpty() || activeChildTasks.isNotEmpty()
                 if (stack.isNotEmpty()) {
+                    val stackInteraction = remember { MutableInteractionSource() }
+                    val stackPressed by stackInteraction.collectIsPressedAsState()
+                    val stackScale by animateFloatAsState(
+                        targetValue = if (stackPressed) 0.90f else 1f,
+                        animationSpec = spring(dampingRatio = 0.65f, stiffness = 540f),
+                        label = "stack_press"
+                    )
+                    val livePulse = if (roundtableLive) {
+                        val inf = rememberInfiniteTransition(label = "top_rt_live")
+                        val a by inf.animateFloat(
+                            initialValue = 0.30f,
+                            targetValue = 0.85f,
+                            animationSpec = infiniteRepeatable(tween(1500, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+                            label = "top_rt_alpha"
+                        )
+                        a
+                    } else 0f
                     Row(
                         Modifier
+                            .graphicsLayer {
+                                scaleX = stackScale
+                                scaleY = stackScale
+                            }
                             .clip(CircleShape)
-                            .background(if (roundtableLive) Color(0xFFEEF2FF) else Color(0xFFF5F7FB))
-                            .border(
-                                width = 0.8.dp,
-                                color = if (roundtableLive) Color(0xFFCCD7FF) else Color(0xFFE5E8F2),
-                                shape = CircleShape
-                            )
-                            .clickable {
+                            .clickable(
+                                interactionSource = stackInteraction,
+                                indication = null
+                            ) {
+                                rootView.tickHaptic()
                                 dismissKeyboard()
                                 showDrawer = false
                                 if (workDeckOpen) closeWorkDeck()
                                 showRoundtable = true
                             }
-                            .padding(horizontal = 5.dp, vertical = 3.5.dp),
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy((-6).dp)
                     ) {
-                        stack.forEach { p ->
+                        stack.forEachIndexed { idx, p ->
                             Box(
-                                Modifier.border(1.5.dp, Color.White, CircleShape)
+                                Modifier.border(
+                                    width = 1.6.dp,
+                                    color = if (roundtableLive && idx == 0) Color(0xFF3B5BFF).copy(alpha = livePulse) else Color.White,
+                                    shape = CircleShape
+                                )
                             ) {
-                                Avatar(p.name, p.avatarUrl, size = 22.dp)
+                                Avatar(p.name, p.avatarUrl, size = 23.dp)
                             }
                         }
                     }

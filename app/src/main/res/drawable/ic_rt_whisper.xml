@@ -1,0 +1,10 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Crisp directional whisper / acoustic send icon -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M4.1,11.1 L19.2,4.6 C20.0,4.25 20.85,5.05 20.55,5.9 L14.9,20.2 C14.55,21.08 13.3,21.05 13.0,20.15 L11.1,14.4 L15.8,9.0 L10.3,13.5 L4.2,12.9 C3.25,12.8 3.2,11.5 4.1,11.1 Z" />
+</vector>

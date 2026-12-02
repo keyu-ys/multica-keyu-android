@@ -1,0 +1,17 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- GLM orbital Z emblem -->
+    <path
+        android:strokeColor="#2855E0"
+        android:strokeWidth="2.0"
+        android:pathData="M12,12 m-8.2,0 a8.2,8.2 0 1,1 16.4,0 a8.2,8.2 0 1,1 -16.4,0" />
+    <path
+        android:strokeColor="#2855E0"
+        android:strokeWidth="2.0"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M8.8,9.0 L15.2,9.0 L8.8,15.0 L15.2,15.0" />
+</vector>

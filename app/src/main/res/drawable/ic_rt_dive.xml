@@ -1,0 +1,13 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Crisp diagonal dive-into-context arrow -->
+    <path
+        android:strokeColor="#1B2550"
+        android:strokeWidth="2.0"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M7.0,17.0 L17.0,7.0 M9.5,7.0 L17.0,7.0 L17.0,14.5" />
+</vector>

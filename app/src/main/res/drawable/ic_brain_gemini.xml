@@ -1,0 +1,25 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Gemini signature concave 4-point star with sapphire-violet optical gradient -->
+    <path android:pathData="M11.6,2.2 C12.05,7.45 16.05,11.45 21.3,11.9 C16.05,12.35 12.05,16.35 11.6,21.6 C11.15,16.35 7.15,12.35 1.9,11.9 C7.15,11.45 11.15,7.45 11.6,2.2 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="4"
+                android:startY="4"
+                android:endX="20"
+                android:endY="20"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#3B68FF" />
+                <item android:offset="0.55" android:color="#635BFF" />
+                <item android:offset="1.0" android:color="#9B51E0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path
+        android:fillColor="#635BFF"
+        android:pathData="M18.6,2.6 C18.8,4.2 20.0,5.4 21.6,5.6 C20.0,5.8 18.8,7.0 18.6,8.6 C18.4,7.0 17.2,5.8 15.6,5.6 C17.2,5.4 18.4,4.2 18.6,2.6 Z" />
+</vector>

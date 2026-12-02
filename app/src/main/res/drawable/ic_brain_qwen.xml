@@ -1,0 +1,24 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Qwen geometric hexagonal crystal prism -->
+    <path android:pathData="M12,2.4 L14.9,8.3 L21.2,9.2 L16.6,13.7 L17.7,20.0 L12,17.0 L6.3,20.0 L7.4,13.7 L2.8,9.2 L9.1,8.3 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="4"
+                android:startY="3"
+                android:endX="20"
+                android:endY="20"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#5346E6" />
+                <item android:offset="1.0" android:color="#8766FF" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M12,8.6 L13.8,12.0 L12,15.4 L10.2,12.0 Z" />
+</vector>
