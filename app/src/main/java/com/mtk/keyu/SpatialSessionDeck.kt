@@ -14,6 +14,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,13 +22,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -52,19 +53,16 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
@@ -184,13 +182,11 @@ internal fun extractSpatialPreview(messages: List<Msg>): SpatialCardPreview {
 }
 
 /**
- * 精雕 · 克制纯白全宽会话信息流（底部上拉进入，保留原侧边栏不变）：
- * - 纯正冷中性纸雾底（#F3F4F7），零泛蓝脏感、零冗余统计文字与分组标题；
- * - 进行中自动置顶，每态仅留 1 个精准视觉信号（绝不堆叠彩色粗边框或重复圆点）：
- *   · 进行中：纯白高光浮起 + 右上角翠绿微脉动点与「生成中」；
- *   · 未读：纯白高光浮起 + 浓墨黑字 + 右上角唯一冷靛亮蓝点（#2B52D9）与冷靛时间；
- *   · 已读：静谧柔白（#F9FAFC）无影退让 + 中灰标题与淡灰摘要，自然衬出未读与进行中；
- * - 未读卡向右轻滑快捷标为已读；列表到顶继续下拉丝滑回到当前聊天。
+ * 方案 1 · 底部生长浮层（75% 屏高）+ 最新与进行中沉底（`reverseLayout = true`）：
+ * - 上方 25% 露出微微缩小退后的原聊天页，点任意处或下拉顶部把手瞬间收起，空间感与左侧栏彻底区分；
+ * - 最底端紧贴大拇指正下方就是「进行中」与最新未读会话，零伸手直达；往下拉即可把上方旧会话拉进舒适区；
+ * - 严格沿用「精雕 · 克制纯白」三态配色（纯中性纸雾底 `#F3F4F7`、未读/进行中纯白浮起配唯一信号、已读柔白无影退让）；
+ * - 未读卡向右轻滑快捷标为已读；原侧边栏保持不变（顶部「全部 ›」直达）。
  */
 @Composable
 internal fun SpatialSessionDeckOverlay(
@@ -209,7 +205,7 @@ internal fun SpatialSessionDeckOverlay(
     onMarkReadOnly: (Session) -> Unit,
     onPrefetchSession: suspend (Session) -> List<Msg>?,
 ) {
-    // 进行中会话自动置顶，其余保持最新活跃顺序
+    // reverseLayout = true：index 0 锚定在最底端（大拇指正下方）——进行中放最底，其次最新活跃向上延伸
     val orderedSessions = remember(sessions, runningTasks.keys.toSet()) {
         val top = sessions.take(24)
         val running = top.filter { runningTasks.containsKey(it.id) }
@@ -219,14 +215,22 @@ internal fun SpatialSessionDeckOverlay(
     if (orderedSessions.isEmpty()) return
 
     val view = LocalView.current
+    val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val listState = rememberLazyListState()
 
     val previews = remember { mutableStateMapOf<String, SpatialCardPreview>() }
     val prefetchedStamps = remember { mutableStateMapOf<String, String>() }
 
+    // 浮层顶部把手拖拽收起位移
+    var sheetHeightPx by remember { mutableFloatStateOf(1600f) }
+    val handleDragY = remember { Animatable(0f) }
+    val handleDismissPx = with(density) { 84.dp.toPx() }
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
+
     LaunchedEffect(isInteractive) {
         if (isInteractive) {
+            handleDragY.snapTo(0f)
             listState.scrollToItem(0)
         }
     }
@@ -246,7 +250,7 @@ internal fun SpatialSessionDeckOverlay(
         }
     }
 
-    // 并发静默预热前 6 条未读、进行中或本地尚无缓存的会话（只读缓存、绝不标已读）
+    // 并发静默预热最底端前 6 条未读、进行中或本地尚无缓存的会话（只读缓存、绝不标已读）
     LaunchedEffect(isInteractive, orderedSessions) {
         if (!isInteractive) return@LaunchedEffect
         val needFresh = orderedSessions.filter { s ->
@@ -264,151 +268,182 @@ internal fun SpatialSessionDeckOverlay(
         }
     }
 
-    // 列表滚到顶部继续下拉即可丝滑收起回到当前聊天
-    var pullDownOffset by remember { mutableFloatStateOf(0f) }
-    val dismissThresholdPx = with(density) { 74.dp.toPx() }
-    val maxPullDownPx = with(density) { 150.dp.toPx() }
-    val latestOnDismiss by rememberUpdatedState(onDismiss)
+    val p = spaceProgress.coerceIn(0f, 1f)
+    val sheetShape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
+    val dragRatio = (handleDragY.value / sheetHeightPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+    val scrimAlpha = (p * (1f - dragRatio) * 0.24f).coerceIn(0f, 0.24f)
 
-    val pullToDismissConnection = remember(dismissThresholdPx, maxPullDownPx) {
-        object : NestedScrollConnection {
-            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (pullDownOffset > 0f && available.y < 0f) {
-                    val consumed = maxOf(available.y, -pullDownOffset)
-                    pullDownOffset = (pullDownOffset + consumed).coerceAtLeast(0f)
-                    return Offset(0f, consumed)
-                }
-                return Offset.Zero
-            }
-
-            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-                if (source == NestedScrollSource.UserInput && available.y > 0f) {
-                    val atTop = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
-                    if (atTop) {
-                        val next = (pullDownOffset + available.y * 0.56f).coerceAtMost(maxPullDownPx)
-                        pullDownOffset = next
-                        return Offset(0f, available.y)
-                    }
-                }
-                return Offset.Zero
-            }
-
-            override suspend fun onPreFling(available: Velocity): Velocity {
-                if (pullDownOffset > 0f) {
-                    if (pullDownOffset >= dismissThresholdPx || available.y > 900f) {
-                        view.tickHaptic()
-                        pullDownOffset = 0f
-                        latestOnDismiss()
-                    } else {
-                        val anim = Animatable(pullDownOffset)
-                        anim.animateTo(0f, spring(dampingRatio = 0.82f, stiffness = 460f)) {
-                            pullDownOffset = value
-                        }
-                    }
-                    return available
-                }
-                return Velocity.Zero
-            }
-        }
-    }
-
-    val stageAlpha = ((spaceProgress - 0.04f) / 0.72f).coerceIn(0f, 1f)
-    val stageScale = (0.95f + 0.05f * stageAlpha) * (1f - (pullDownOffset / maxPullDownPx) * 0.03f)
-
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(Color(0xFFF3F4F7))
-            .graphicsLayer {
-                alpha = stageAlpha
-                scaleX = stageScale
-                scaleY = stageScale
-                translationY = pullDownOffset * 0.45f
-            }
-    ) {
-        Column(
+    Box(Modifier.fillMaxSize()) {
+        // 上方 25% 微微退后的原聊天遮罩区：轻点任意处瞬间丝滑收起浮层
+        Box(
             Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-        ) {
-            // 极简顶栏：纯字无框入口，零冗余统计文案
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(start = 20.dp, end = 14.dp, top = 14.dp, bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    "活跃会话",
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Brand.Ink,
-                    letterSpacing = (-0.4).sp,
-                    modifier = Modifier.weight(1f)
-                )
-
-                Text(
-                    "全部 ›",
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = Color(0xFF5C6370),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable {
+                .background(Color(0xFF0C0D10).copy(alpha = scrimAlpha))
+                .then(
+                    if (isInteractive) {
+                        Modifier.clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
                             view.tickHaptic()
-                            onOpenClassicDrawer()
+                            latestOnDismiss()
                         }
-                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                    } else Modifier
                 )
-            }
+        )
 
-            // 克制纯白全宽精排信息流
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .nestedScroll(pullToDismissConnection),
-                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 26.dp),
-                verticalArrangement = Arrangement.spacedBy(9.dp)
+        // 底部生长 75% 纸雾浮层（跟手从底端平滑升起）
+        Box(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .fillMaxHeight(0.75f)
+                .onSizeChanged { if (it.height > 0) sheetHeightPx = it.height.toFloat() }
+                .graphicsLayer {
+                    translationY = (1f - p) * sheetHeightPx + handleDragY.value
+                }
+                .shadow(
+                    elevation = 22.dp,
+                    shape = sheetShape,
+                    ambientColor = Color(0x2A0C0F18),
+                    spotColor = Color(0x360C0F18)
+                )
+                .clip(sheetShape)
+                .background(Color(0xFFF3F4F7))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                )
+        ) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .navigationBarsPadding()
             ) {
-                items(orderedSessions, key = { it.id }) { s ->
-                    val agent = agents.firstOrNull { it.id == s.agentId }
-                    val isRunning = runningTasks.containsKey(s.id)
-                    val isMuted = s.id in mutedSessions
-                    val isCurrent = s.id == currentSessionId
-                    val preview = previews[s.id] ?: SpatialCardPreview()
+                // 顶部极简把手与标题行（支持直接向下拖拽收起）
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .pointerInput(isInteractive) {
+                            if (!isInteractive) return@pointerInput
+                            detectVerticalDragGestures(
+                                onVerticalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    val next = (handleDragY.value + dragAmount).coerceAtLeast(0f)
+                                    scope.launch { handleDragY.snapTo(next) }
+                                },
+                                onDragEnd = {
+                                    if (handleDragY.value >= handleDismissPx) {
+                                        view.tickHaptic()
+                                        latestOnDismiss()
+                                    } else {
+                                        scope.launch {
+                                            handleDragY.animateTo(
+                                                0f,
+                                                spring(dampingRatio = 0.80f, stiffness = 460f)
+                                            )
+                                        }
+                                    }
+                                },
+                                onDragCancel = {
+                                    scope.launch {
+                                        handleDragY.animateTo(
+                                            0f,
+                                            spring(dampingRatio = 0.80f, stiffness = 460f)
+                                        )
+                                    }
+                                }
+                            )
+                        }
+                        .padding(top = 10.dp, bottom = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(
+                        Modifier
+                            .width(36.dp)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(Color(0xFFCFD4DF))
+                    )
+                    Spacer(Modifier.height(9.dp))
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(start = 18.dp, end = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "活跃会话",
+                            fontSize = 17.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Brand.Ink,
+                            letterSpacing = (-0.3).sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            "全部 ›",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Color(0xFF5C6370),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    view.tickHaptic()
+                                    onOpenClassicDrawer()
+                                }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
 
-                    // 滚入视口但本地缓存为空的会话按需只读补拉，消灭空卡片
-                    LaunchedEffect(isInteractive, s.id, preview.loaded, preview.snippet) {
-                        val stamp = s.updatedAt.ifEmpty { "v1" }
-                        if (isInteractive && preview.loaded && preview.snippet.isEmpty() && prefetchedStamps[s.id] != stamp) {
-                            prefetchedStamps[s.id] = stamp
-                            val fresh = runCatching { onPrefetchSession(s) }.getOrNull()
-                            if (!fresh.isNullOrEmpty()) {
-                                previews[s.id] = extractSpatialPreview(fresh)
+                // 反向信息流（reverseLayout = true）：最新与进行中永远锚定在最底端紧贴拇指，向下拉翻更早会话
+                LazyColumn(
+                    state = listState,
+                    reverseLayout = true,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(9.dp, Alignment.Bottom)
+                ) {
+                    items(orderedSessions, key = { it.id }) { s ->
+                        val agent = agents.firstOrNull { it.id == s.agentId }
+                        val isRunning = runningTasks.containsKey(s.id)
+                        val isMuted = s.id in mutedSessions
+                        val isCurrent = s.id == currentSessionId
+                        val preview = previews[s.id] ?: SpatialCardPreview()
+
+                        // 滚入视口但本地缓存为空的会话按需只读补拉，消灭空卡片
+                        LaunchedEffect(isInteractive, s.id, preview.loaded, preview.snippet) {
+                            val stamp = s.updatedAt.ifEmpty { "v1" }
+                            if (isInteractive && preview.loaded && preview.snippet.isEmpty() && prefetchedStamps[s.id] != stamp) {
+                                prefetchedStamps[s.id] = stamp
+                                val fresh = runCatching { onPrefetchSession(s) }.getOrNull()
+                                if (!fresh.isNullOrEmpty()) {
+                                    previews[s.id] = extractSpatialPreview(fresh)
+                                }
                             }
                         }
-                    }
 
-                    SwipeableFeedSessionCard(
-                        api = api,
-                        session = s,
-                        agent = agent,
-                        preview = preview,
-                        isRunning = isRunning,
-                        isMuted = isMuted,
-                        isCurrent = isCurrent,
-                        onOpen = {
-                            view.tickHaptic()
-                            onSelectSession(s)
-                        },
-                        onMarkRead = {
-                            view.tickHaptic(strong = true)
-                            onMarkReadOnly(s)
-                        }
-                    )
+                        SwipeableFeedSessionCard(
+                            api = api,
+                            session = s,
+                            agent = agent,
+                            preview = preview,
+                            isRunning = isRunning,
+                            isMuted = isMuted,
+                            isCurrent = isCurrent,
+                            onOpen = {
+                                view.tickHaptic()
+                                onSelectSession(s)
+                            },
+                            onMarkRead = {
+                                view.tickHaptic(strong = true)
+                                onMarkReadOnly(s)
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -582,7 +617,7 @@ private fun SwipeableFeedSessionCard(
                 .padding(horizontal = 14.dp, vertical = 13.dp)
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-                // 40dp 干净圆形大头像（不加杂乱套环与重复角点）
+                // 40dp 干净圆形大头像
                 Box(
                     Modifier
                         .padding(top = 1.dp)
@@ -594,7 +629,7 @@ private fun SwipeableFeedSessionCard(
                 Spacer(Modifier.width(12.dp))
 
                 Column(Modifier.weight(1f)) {
-                    // 第一行：会话标题 + 右上角唯一状态信号（进行中 / 未读蓝点+冷靛时间 / 淡灰时间）
+                    // 第一行：会话标题 + 右上角唯一状态信号
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             session.title.ifEmpty { "新对话" },
@@ -678,7 +713,7 @@ private fun SwipeableFeedSessionCard(
 
                     Spacer(Modifier.height(2.dp))
 
-                    // 第二行：智能体名（当前会话仅轻缀「· 当前」，不套胶囊框）
+                    // 第二行：智能体名（当前会话仅轻缀「· 当前」）
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             agentName,
