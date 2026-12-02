@@ -596,13 +596,13 @@ fun WorkInbox(
         }
     }
 
-    Column(Modifier.fillMaxSize().background(Color(0xFFF6F7FA))) {
+    Column(Modifier.fillMaxSize().background(Color.White)) {
         val filterView = androidx.compose.ui.platform.LocalView.current
         Row(
             Modifier
                 .fillMaxWidth()
                 .background(Color.White)
-                .padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 9.dp),
+                .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             WorkThreeModeFilterBar(
@@ -627,7 +627,6 @@ fun WorkInbox(
                 )
             }
         }
-        HorizontalDivider(color = Color(0xFFECEEF3), thickness = 0.5.dp)
 
         PullToRefreshBox(
             isRefreshing = refreshing,
@@ -659,8 +658,7 @@ fun WorkInbox(
                 }
                 else -> LazyColumn(
                     Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(9.dp)
+                    contentPadding = PaddingValues(bottom = 24.dp)
                 ) {
                     itemsIndexed(groups, key = { _, g -> g.key }) { idx, g ->
                         val issId = g.latest.issueId
@@ -1157,12 +1155,11 @@ private fun SwipeArchiveRow(onArchive: () -> Unit, content: @Composable () -> Un
     val offsetX = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
 
-    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(15.dp))) {
+    Box(Modifier.fillMaxWidth()) {
         if (offsetX.value < -1f) {
             Box(
                 Modifier
                     .matchParentSize()
-                    .clip(RoundedCornerShape(15.dp))
                     .background(Brand.LavenderSoft)
                     .padding(end = 20.dp),
                 contentAlignment = Alignment.CenterEnd
@@ -1238,6 +1235,7 @@ internal fun InboxCard(
     muted: Boolean = false,
     mine: Boolean = false,
     isCurrent: Boolean = false,
+    cardStyle: Boolean = false,
     onLongPress: () -> Unit = {},
     onClick: () -> Unit,
 ) {
@@ -1269,21 +1267,27 @@ internal fun InboxCard(
     val shadowElev = if (isProminent) 3.dp else 1.dp
     val spotTint = if (isProminent) Color(0x161B2550) else Color(0x0D0C0D10)
 
-    // 统一纯白极简高对比卡片（彻底去绿，与活跃会话浮层 100% 视觉同源：运行中用上边框冷靛流光 + 第二行实时步骤）
-    Box(
+    // 主工作列表保持原生纯白通栏消息列表质感（无方块边框）；72% 活跃工作快切浮层则使用圆角卡片与聊天浮层同源
+    val containerMod = if (cardStyle) {
         Modifier
             .fillMaxWidth()
             .shadow(elevation = shadowElev, shape = cardShape, ambientColor = spotTint, spotColor = spotTint)
             .clip(cardShape)
             .background(Color.White)
             .border(if (unread) 0.85.dp else 0.7.dp, borderColor, cardShape)
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onLongPress()
-                }
-            )
+    } else {
+        Modifier
+            .fillMaxWidth()
+            .background(Color.White)
+    }
+    Box(
+        containerMod.combinedClickable(
+            onClick = onClick,
+            onLongClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                onLongPress()
+            }
+        )
     ) {
         if (agentWorking) {
             AnimatedTopBorderIndigoGlint(
@@ -1294,16 +1298,20 @@ internal fun InboxCard(
                     .height(7.dp)
             )
         }
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 13.dp, vertical = 11.5.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            val avatarName = if (agentWorking && workingAgentObj != null) workingAgentObj.name else actor
-            val avatarUrl = if (agentWorking && workingAgentObj != null) workingAgentObj.avatarUrl else WorkText.actorAvatar(i.actorType, i.actorId)
-            Avatar(avatarName, avatarUrl, size = 42.dp)
-            Spacer(Modifier.width(11.dp))
+        Column(Modifier.fillMaxWidth()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        horizontal = if (cardStyle) 13.dp else 16.dp,
+                        vertical = if (cardStyle) 11.5.dp else 12.dp
+                    ),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val avatarName = if (agentWorking && workingAgentObj != null) workingAgentObj.name else actor
+                val avatarUrl = if (agentWorking && workingAgentObj != null) workingAgentObj.avatarUrl else WorkText.actorAvatar(i.actorType, i.actorId)
+                Avatar(avatarName, avatarUrl, size = if (cardStyle) 42.dp else 44.dp)
+                Spacer(Modifier.width(if (cardStyle) 11.dp else 12.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
@@ -1429,6 +1437,14 @@ internal fun InboxCard(
                         }
                     }
                 }
+            }
+            }
+            if (!cardStyle) {
+                HorizontalDivider(
+                    modifier = Modifier.padding(start = 72.dp, end = 16.dp),
+                    color = Color(0xFFF0F1F4),
+                    thickness = 0.5.dp
+                )
             }
         }
     }
@@ -5206,6 +5222,7 @@ private fun ActiveWorkDeckOverlay(
                             phaseOffset = (idx * 0.27f) % 1f,
                             muted = iid in mutedIssues,
                             isCurrent = iid == currentIssueId,
+                            cardStyle = true,
                             onClick = { onSelectWork(g) }
                         )
                     }
