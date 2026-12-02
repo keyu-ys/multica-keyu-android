@@ -356,10 +356,14 @@ internal fun SpatialSessionDeckOverlay(
                 )
                 .clip(sheetShape)
                 .background(Color(0xFFF3F4F7))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {}
+                .then(
+                    if (isInteractive) {
+                        Modifier.clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        )
+                    } else Modifier
                 )
         ) {
             Column(

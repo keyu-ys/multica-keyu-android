@@ -378,12 +378,19 @@ fun ChatHome(
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
+    val rootView = LocalView.current
     val inputFocus = remember { FocusRequester() }
     val imeVisible = WindowInsets.isImeVisible
 
     fun dismissKeyboard() {
         focusManager.clearFocus(force = true)
         keyboard?.hide()
+    }
+
+    fun focusAndShowKeyboard() {
+        runCatching { inputFocus.requestFocus() }
+        keyboard?.show()
+        rootView.post { keyboard?.show() }
     }
 
     val scopeKey = remember(api.server, api.slug) { LocalStore.scopeOf(api, prefs) }
@@ -438,7 +445,7 @@ fun ChatHome(
         scope.launch {
             spaceProgress.animateTo(
                 0f,
-                spring(dampingRatio = 0.86f, stiffness = 460f)
+                tween(durationMillis = 180, easing = FastOutSlowInEasing)
             )
         }
     }
@@ -2080,11 +2087,9 @@ fun ChatHome(
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .claimHorizontalGestures(
-                            enabled = !imeVisible && tab == "chat" && openIssue == null && !drawer.isOpen && !spaceOpen
-                        )
                         .pointerInput(tab, openIssue) {
-                            val lockY = 14.dp.toPx()
+                            val capsuleLockY = 26.dp.toPx()
+                            val handleLockY = 12.dp.toPx()
                             val pullRangePx = 180.dp.toPx()
                             val triggerPx = 44.dp.toPx()
                             val handleOnlyZonePx = 30.dp.toPx()
@@ -2098,17 +2103,21 @@ fun ChatHome(
                                 if (listState.isScrollInProgress || SystemClock.uptimeMillis() - lastChatScrollEndMs < 200L) {
                                     return@awaitEachGesture
                                 }
+                                val onHandle = down.position.y >= size.height - handleOnlyZonePx
                                 val curText = latestInputForPull
                                 val multiLineDraft = curText.length >= 48 || curText.count { it == '\n' } >= 2
-                                if (multiLineDraft && down.position.y < size.height - handleOnlyZonePx) {
+                                if (multiLineDraft && !onHandle) {
                                     return@awaitEachGesture
                                 }
+                                // 输入胶囊区采用更高阈值（26dp），严禁轻点或自然拇指微抖误拦截打字；底部微条保持 12dp 灵敏拉起
+                                val lockY = if (onHandle) handleLockY else capsuleLockY
 
                                 val tracker = VelocityTracker()
                                 tracker.addPosition(down.uptimeMillis, down.position)
                                 var totalDx = 0f
                                 var totalDy = 0f
                                 var locked = false
+                                var guardHeld = false
                                 var thresholdTicked = false
 
                                 try {
@@ -2135,11 +2144,14 @@ fun ChatHome(
                                             totalDx += delta.x
                                             totalDy += delta.y
                                             if (!locked) {
-                                                // 容忍自然单手拇指 45° 内斜向上弧线；水平已由 claimHorizontalGestures 锁死，绝不误切 Tab/侧栏
-                                                if (totalDy <= -lockY && abs(totalDy) >= abs(totalDx) * 0.90f) {
+                                                // 仅确认明显向上拖拽后才锁定横向保护与接管手势，轻点绝不触发 HorizontalPager/Drawer 重组
+                                                val ratio = if (onHandle) 0.90f else 1.25f
+                                                if (totalDy <= -lockY && abs(totalDy) >= abs(totalDx) * ratio) {
                                                     locked = true
                                                     spaceDragging = true
-                                                } else if (totalDy > lockY || abs(totalDx) > 48.dp.toPx()) {
+                                                    horizontalGuard.acquire()
+                                                    guardHeld = true
+                                                } else if (totalDy > 14.dp.toPx() || abs(totalDx) > 36.dp.toPx()) {
                                                     break
                                                 }
                                             }
@@ -2157,6 +2169,7 @@ fun ChatHome(
                                         }
                                     }
                                 } finally {
+                                    if (guardHeld) horizontalGuard.release()
                                     if (locked && spaceDragging) {
                                         spaceDragging = false
                                         if (!spaceOpen) closeSpaceDeck()
@@ -2172,6 +2185,9 @@ fun ChatHome(
                         .clip(RoundedCornerShape(26.dp))
                         .background(Brand.Surface)
                         .border(0.7.dp, Brand.Border, RoundedCornerShape(26.dp))
+                        .clickable(enabled = !agentPermissionDenied, interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                            focusAndShowKeyboard()
+                        }
                         .padding(horizontal = 6.dp, vertical = 5.dp)
                 ) {
                     AnimatedVisibility(visible = quoteText != null) {
@@ -2229,7 +2245,7 @@ fun ChatHome(
                                 .weight(1f)
                                 .heightIn(min = 42.dp)
                                 .clickable(enabled = !agentPermissionDenied, interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                                    inputFocus.requestFocus()
+                                    focusAndShowKeyboard()
                                 }
                                 .padding(vertical = 10.dp),
                             contentAlignment = Alignment.CenterStart
@@ -2657,12 +2673,12 @@ fun ChatHome(
                     ActionRow("重新编辑", onClick = {
                         input = menuText
                         msgMenu = null
-                        scope.launch { delay(250); runCatching { inputFocus.requestFocus() } }
+                        scope.launch { delay(250); focusAndShowKeyboard() }
                     }) { AppIcons.Pencil(it, ROW_ICON) }
                     ActionRow("引用回复", onClick = {
                         quoteText = menuText
                         msgMenu = null
-                        scope.launch { delay(250); runCatching { inputFocus.requestFocus() } }
+                        scope.launch { delay(250); focusAndShowKeyboard() }
                     }) { AppIcons.ReplyArrow(it, ROW_ICON) }
                 }
                 ActionRow("分享", onClick = {

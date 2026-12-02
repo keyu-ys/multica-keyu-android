@@ -66,6 +66,8 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -1445,6 +1447,8 @@ fun IssueScreen(
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
+    val rootView = LocalView.current
+    val inputFocus = remember(issueId) { FocusRequester() }
     val prefs = remember { ctx.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE) }
     val scopeKey = remember(api.server, api.slug) { LocalStore.scopeOf(api, prefs) }
     val myId = remember { prefs.getString("user_id", "").orEmpty() }
@@ -1453,6 +1457,12 @@ fun IssueScreen(
     fun dismissKeyboard() {
         focusManager.clearFocus(force = true)
         keyboard?.hide()
+    }
+
+    fun focusAndShowKeyboard() {
+        runCatching { inputFocus.requestFocus() }
+        keyboard?.show()
+        rootView.post { keyboard?.show() }
     }
 
     // SWR 秒开：先从内存 / SQLite 立即恢复任务详情、时间线与未发草稿
@@ -1995,9 +2005,10 @@ fun IssueScreen(
     }
 
     fun closeWorkDeck() {
+        workDeckOpen = false
+        workDeckDragging = false
         scope.launch {
-            workDeckProgress.animateTo(0f, spring(dampingRatio = 0.88f, stiffness = 500f))
-            workDeckOpen = false
+            workDeckProgress.animateTo(0f, tween(durationMillis = 180, easing = FastOutSlowInEasing))
         }
     }
 
@@ -2632,60 +2643,73 @@ fun IssueScreen(
                 )
             }
 
-            // 底部：按需补充模式芯片 + 触发预览条 + 输入框（执行中空输入时右下角自动切为项目统一停止图标 ■）+ 底栏上拉呼出 72% 活跃工作
+            // 底部：按需补充模式芯片 + 触发预览条 + 输入框 + 底栏上拉呼出 72% 活跃工作
             HorizontalDivider(color = Brand.Border, thickness = 0.5.dp)
             val pullDensity = LocalDensity.current
             val pullView = LocalView.current
             val imeVisible = WindowInsets.ime.getBottom(pullDensity) > 0
+            val latestImeVisible by rememberUpdatedState(imeVisible)
+            val latestWorkDeckOpen by rememberUpdatedState(workDeckOpen)
             Column(
                 Modifier
                     .fillMaxWidth()
                     .background(Color.White)
-                    .pointerInput(issueId, imeVisible) {
-                        if (imeVisible) return@pointerInput
-                        val slop = viewConfiguration.touchSlop
+                    .pointerInput(issueId) {
+                        val capsuleLockY = 26.dp.toPx()
+                        val handleLockY = 12.dp.toPx()
+                        val handleZonePx = 28.dp.toPx()
                         val fullPx = with(pullDensity) { 280.dp.toPx() }
                         val openThreshold = 0.20f
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            if (latestImeVisible || latestWorkDeckOpen) return@awaitEachGesture
+                            val onHandle = down.position.y >= size.height - handleZonePx
+                            val lockY = if (onHandle) handleLockY else capsuleLockY
+                            val ratio = if (onHandle) 0.90f else 1.25f
                             var dxSum = 0f
                             var dySum = 0f
                             var pullingUp = false
                             var aborted = false
-                            while (true) {
-                                val ev = awaitPointerEvent(PointerEventPass.Initial)
-                                val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                if (!ch.pressed) {
-                                    if (pullingUp) {
-                                        ch.consume()
-                                        val reached = workDeckProgress.value >= openThreshold
-                                        workDeckDragging = false
-                                        if (reached) {
-                                            pullView.tickHaptic()
-                                            openWorkDeck()
-                                        } else {
-                                            closeWorkDeck()
+                            try {
+                                while (true) {
+                                    val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!ch.pressed) {
+                                        if (pullingUp) {
+                                            ch.consume()
+                                            val reached = workDeckProgress.value >= openThreshold
+                                            workDeckDragging = false
+                                            if (reached) {
+                                                pullView.tickHaptic()
+                                                openWorkDeck()
+                                            } else {
+                                                closeWorkDeck()
+                                            }
                                         }
+                                        break
                                     }
-                                    break
-                                }
-                                val d = ch.positionChange()
-                                if (!pullingUp && !aborted) {
+                                    val d = ch.positionChange()
                                     dxSum += d.x
                                     dySum += d.y
-                                    if (dySum < -slop * 0.85f && kotlin.math.abs(dySum) >= kotlin.math.abs(dxSum) * 0.9f) {
-                                        pullingUp = true
-                                        workDeckDragging = true
-                                        workDeckOpen = true
-                                        dismissKeyboard()
-                                    } else if (dySum > slop * 1.1f || kotlin.math.abs(dxSum) > slop * 1.4f) {
-                                        aborted = true
+                                    if (!pullingUp && !aborted) {
+                                        if (dySum <= -lockY && kotlin.math.abs(dySum) >= kotlin.math.abs(dxSum) * ratio) {
+                                            pullingUp = true
+                                            workDeckDragging = true
+                                            dismissKeyboard()
+                                        } else if (dySum > 14.dp.toPx() || kotlin.math.abs(dxSum) > 36.dp.toPx()) {
+                                            aborted = true
+                                        }
+                                    }
+                                    if (pullingUp) {
+                                        ch.consume()
+                                        val next = ((-dySum - lockY).coerceAtLeast(0f) / fullPx).coerceIn(0f, 1f)
+                                        scope.launch { workDeckProgress.snapTo(next) }
                                     }
                                 }
-                                if (pullingUp) {
-                                    ch.consume()
-                                    val next = (workDeckProgress.value - d.y / fullPx).coerceIn(0f, 1f)
-                                    scope.launch { workDeckProgress.snapTo(next) }
+                            } finally {
+                                if (pullingUp && workDeckDragging) {
+                                    workDeckDragging = false
+                                    if (!workDeckOpen) closeWorkDeck()
                                 }
                             }
                         }
@@ -2889,7 +2913,15 @@ fun IssueScreen(
                         else -> "输入消息，@ 可提及智能体或同事…"
                     }
                     Box(
-                        Modifier.weight(1f).heightIn(min = 36.dp).background(Brand.Surface, RoundedCornerShape(18.dp)).padding(horizontal = 14.dp, vertical = 8.dp),
+                        Modifier
+                            .weight(1f)
+                            .heightIn(min = 36.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(Brand.Surface, RoundedCornerShape(18.dp))
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                focusAndShowKeyboard()
+                            }
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
                         contentAlignment = Alignment.CenterStart
                     ) {
                         if (input.isEmpty()) Text(placeholder, fontSize = 13.5.sp, color = Brand.Subtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -2904,7 +2936,7 @@ fun IssueScreen(
                             textStyle = TextStyle(fontSize = 14.sp, color = Brand.Ink, lineHeight = 20.sp),
                             cursorBrush = SolidColor(Brand.Navy),
                             maxLines = 6,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth().focusRequester(inputFocus)
                         )
                     }
                     Spacer(Modifier.width(6.dp))
@@ -3073,6 +3105,7 @@ fun IssueScreen(
         if (workDeckOpen || deckP > 0.004f) {
             ActiveWorkDeckOverlay(
                 progress = deckP,
+                isInteractive = workDeckOpen,
                 currentIssueId = issueId,
                 mutedIssues = AppState.mutedIssues.value,
                 onDragFraction = { delta ->
@@ -4991,6 +5024,7 @@ private fun SharedContentCard(api: Api, description: String) {
 @Composable
 private fun ActiveWorkDeckOverlay(
     progress: Float,
+    isInteractive: Boolean,
     currentIssueId: String,
     mutedIssues: Set<String>,
     onDragFraction: (Float) -> Unit,
@@ -5019,15 +5053,19 @@ private fun ActiveWorkDeckOverlay(
         val sheetHeightPx = with(density) { (maxHeight * 0.72f).toPx().coerceAtLeast(1f) }
         val sheetOffsetY = ((1f - p) * sheetHeightPx).roundToInt()
 
-        // 顶露 28% 退后原任务页的微暗遮罩：轻点即收起
+        // 顶露 28% 退后原任务页的微暗遮罩：仅展开态可点击，收起动画期间彻底透传不吃输入栏点击
         Box(
             Modifier
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.34f * p))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onDismiss
+                .then(
+                    if (isInteractive) {
+                        Modifier.clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onDismiss
+                        )
+                    } else Modifier
                 )
         )
 
@@ -5057,7 +5095,11 @@ private fun ActiveWorkDeckOverlay(
                 .shadow(20.dp, sheetShape, ambientColor = Color(0x28000000), spotColor = Color(0x28000000))
                 .clip(sheetShape)
                 .background(Color(0xFFF4F5F9))
-                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+                .then(
+                    if (isInteractive) {
+                        Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+                    } else Modifier
+                )
                 .navigationBarsPadding()
         ) {
             // 顶部拖拽把手与标题栏

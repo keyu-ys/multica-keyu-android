@@ -80,6 +80,19 @@ else
   pass "Work.kt 叠加层级符合 10f / 20f 契约"
 fi
 
+# 1e. 键盘唤起防回归检查：输入胶囊容器禁挂 claimHorizontalGestures；聊天与任务页均须具备 focusAndShowKeyboard
+if grep -B2 -A2 'claimHorizontalGestures' "$SRC_DIR/MainActivity.kt" | grep -q 'imeVisible'; then
+  fail "MainActivity.kt 底栏输入容器疑似挂了 claimHorizontalGestures，会在轻点时重组分页器/侧栏导致偶发无法唤起键盘"
+else
+  pass "聊天底栏输入区未挂 claimHorizontalGestures"
+fi
+
+if ! grep -q 'fun focusAndShowKeyboard()' "$SRC_DIR/MainActivity.kt" || ! grep -q 'fun focusAndShowKeyboard()' "$SRC_DIR/Work.kt"; then
+  fail "聊天页或任务页缺少统一的 focusAndShowKeyboard() 键盘唤起封装"
+else
+  pass "聊天页与任务页均具备 focusAndShowKeyboard() 统一唤起"
+fi
+
 echo "==> 2. 开源仓库与敏感文件防泄漏检查"
 
 # 2a. 禁止将本机私密文件加入 git 索引或追踪
