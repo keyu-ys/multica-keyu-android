@@ -658,7 +658,7 @@ fun LiveThinkingBlock(
                     nodes = nodes.take(shown.coerceAtLeast(1)),
                     isLive = true,
                     activeDotAlpha = dotAlpha,
-                    maxVisibleLive = Int.MAX_VALUE
+                    maxVisibleLive = 6
                 )
             }
         }
@@ -722,7 +722,7 @@ fun SettledThinkingSummary(
                     nodes = nodes,
                     isLive = false,
                     activeDotAlpha = 1f,
-                    maxVisibleLive = Int.MAX_VALUE
+                    maxVisibleLive = 6
                 )
             }
         }
@@ -737,18 +737,20 @@ private fun ThinkingMilestoneRail(
     maxVisibleLive: Int,
 ) {
     var showAll by remember { mutableStateOf(false) }
-    val hiddenCount = if (isLive && !showAll && nodes.size > maxVisibleLive) nodes.size - maxVisibleLive else 0
+    val collapsible = nodes.size > maxVisibleLive
+    val hiddenCount = if (collapsible && !showAll) nodes.size - maxVisibleLive else 0
     val displayed = if (hiddenCount > 0) nodes.drop(hiddenCount) else nodes
 
     Column(Modifier.fillMaxWidth().padding(start = 2.dp)) {
-        if (hiddenCount > 0) {
+        if (collapsible) {
             Text(
-                "展开前面 $hiddenCount 个节点",
+                if (showAll) "收起更早 ${nodes.size - maxVisibleLive} 个步骤" else "展开更早 $hiddenCount 个步骤",
                 fontSize = 11.5.sp,
-                color = Brand.Subtle,
+                fontWeight = FontWeight.Medium,
+                color = Brand.Navy,
                 modifier = Modifier
-                    .padding(start = 15.dp, bottom = 5.dp)
-                    .pressOutset(5.dp, 2.dp, RoundedCornerShape(7.dp)) { showAll = true }
+                    .padding(start = 15.dp, bottom = 6.dp)
+                    .pressOutset(6.dp, 3.dp, RoundedCornerShape(7.dp)) { showAll = !showAll }
                     .padding(vertical = 1.dp, horizontal = 2.dp)
             )
         }

@@ -3141,11 +3141,21 @@ fun MessageRow(
             ) {
                 val text = m.content.replace(Regex("!\\[[^\\]]*]\\([^)]*\\)"), "").trim()
                 if (text.isNotEmpty() && text != "（见图片）") {
-                    if (onLongPress != null) {
-                        Text(text, fontSize = 15.sp, lineHeight = 22.sp, color = Brand.Ink)
-                    } else {
-                        SelectionContainer {
+                    val isLongUser = text.length > 420 || text.count { it == '\n' } > 12
+                    var userExpanded by remember(m.id) { mutableStateOf(false) }
+                    CollapsibleContentBox(
+                        collapsible = isLongUser,
+                        expanded = userExpanded,
+                        onToggle = { userExpanded = !userExpanded },
+                        fadeColor = Brand.LavenderSoft,
+                        collapsedMaxHeight = 220.dp
+                    ) {
+                        if (onLongPress != null) {
                             Text(text, fontSize = 15.sp, lineHeight = 22.sp, color = Brand.Ink)
+                        } else {
+                            SelectionContainer {
+                                Text(text, fontSize = 15.sp, lineHeight = 22.sp, color = Brand.Ink)
+                            }
                         }
                     }
                 }

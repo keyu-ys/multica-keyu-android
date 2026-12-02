@@ -3706,9 +3706,23 @@ private fun IssueRightDrawer(
                             }
                         }
 
-                        // 任务说明
+                        // 任务说明（超长自动折叠，避免把下方的产物与子任务顶出几屏外）
                         Column {
-                            Text("任务说明", fontSize = 11.5.sp, color = Brand.Subtle, fontWeight = FontWeight.Medium)
+                            val desc = iss.description.trim()
+                            val descLong = remember(desc) { desc.length > 260 || desc.count { it == '\n' } > 7 }
+                            var descExpanded by remember(iss.id, desc.length) { mutableStateOf(false) }
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text("任务说明", fontSize = 11.5.sp, color = Brand.Subtle, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                                if (descLong && descExpanded) {
+                                    Text(
+                                        "收起",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = Brand.Navy,
+                                        modifier = Modifier.pressOutset(6.dp, 2.dp, RoundedCornerShape(6.dp)) { descExpanded = false }
+                                    )
+                                }
+                            }
                             Spacer(Modifier.height(6.dp))
                             Box(
                                 Modifier
@@ -3717,15 +3731,25 @@ private fun IssueRightDrawer(
                                     .background(Brand.SurfaceAlt)
                                     .padding(12.dp)
                             ) {
-                                if (iss.description.isBlank()) {
+                                if (desc.isBlank()) {
                                     Text("暂无说明", fontSize = 12.5.sp, color = Brand.Subtle)
                                 } else {
-                                    SelectionContainer { Markdown(iss.description, api = api) }
+                                    CollapsibleContentBox(
+                                        collapsible = descLong,
+                                        expanded = descExpanded,
+                                        onToggle = { descExpanded = !descExpanded },
+                                        fadeColor = Brand.SurfaceAlt,
+                                        collapsedMaxHeight = 180.dp,
+                                        expandLabel = "展开全部说明",
+                                        collapseLabel = "收起说明"
+                                    ) {
+                                        SelectionContainer { Markdown(desc, api = api) }
+                                    }
                                 }
                             }
                         }
 
-                        // 产物与文件
+                        // 产物与文件（文件较多时默认展示前 4 项，支持一键展开/收起）
                         Column {
                             Text("产物与文件（${attachments.size}）", fontSize = 11.5.sp, color = Brand.Subtle, fontWeight = FontWeight.Medium)
                             Spacer(Modifier.height(6.dp))
@@ -3734,11 +3758,13 @@ private fun IssueRightDrawer(
                             } else {
                                 val imgs = attachments.filter { it.isImage() }
                                 val files = attachments.filterNot { it.isImage() }
+                                var filesExpanded by remember(iss.id, files.size) { mutableStateOf(false) }
+                                val shownFiles = if (filesExpanded || files.size <= 4) files else files.take(4)
                                 if (imgs.isNotEmpty()) {
                                     MediaGallery(api, imgs.map { it.toMediaRef() })
                                     if (files.isNotEmpty()) Spacer(Modifier.height(8.dp))
                                 }
-                                files.forEach { a ->
+                                shownFiles.forEach { a ->
                                     when {
                                         a.isVideo() -> VideoCard(api, a.toMediaRef())
                                         a.name.endsWith(".apk", true) -> ApkCard(api, a)
@@ -3746,18 +3772,31 @@ private fun IssueRightDrawer(
                                     }
                                     Spacer(Modifier.height(6.dp))
                                 }
+                                if (files.size > 4) {
+                                    Text(
+                                        if (filesExpanded) "收起文件" else "展开其余 ${files.size - 4} 个文件",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = Brand.Navy,
+                                        modifier = Modifier
+                                            .padding(top = 2.dp)
+                                            .pressOutset(6.dp, 3.dp, RoundedCornerShape(7.dp)) { filesExpanded = !filesExpanded }
+                                    )
+                                }
                             }
                         }
 
-                        // 子任务
+                        // 子任务（超过 5 项默认折叠，支持一键展开/收起）
                         Column {
                             Text("子任务（${children.size}）", fontSize = 11.5.sp, color = Brand.Subtle, fontWeight = FontWeight.Medium)
                             Spacer(Modifier.height(6.dp))
                             if (children.isEmpty()) {
                                 Text("暂无子任务", fontSize = 12.sp, color = Brand.Subtle)
                             } else {
+                                var childrenExpanded by remember(iss.id, children.size) { mutableStateOf(false) }
+                                val shownChildren = if (childrenExpanded || children.size <= 5) children else children.take(5)
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    children.forEach { c ->
+                                    shownChildren.forEach { c ->
                                         val cActor = if (c.assigneeId.isNotEmpty()) WorkText.actorName(c.assigneeType, c.assigneeId) else ""
                                         val cAvatar = if (c.assigneeId.isNotEmpty()) WorkText.actorAvatar(c.assigneeType, c.assigneeId) else null
                                         Row(
@@ -3784,6 +3823,17 @@ private fun IssueRightDrawer(
                                             Spacer(Modifier.width(6.dp))
                                             AppIcons.ChevronRight(Brand.Subtle, 15.dp)
                                         }
+                                    }
+                                    if (children.size > 5) {
+                                        Text(
+                                            if (childrenExpanded) "收起子任务" else "展开其余 ${children.size - 5} 个子任务",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = Brand.Navy,
+                                            modifier = Modifier
+                                                .padding(top = 2.dp)
+                                                .pressOutset(6.dp, 3.dp, RoundedCornerShape(7.dp)) { childrenExpanded = !childrenExpanded }
+                                        )
                                     }
                                 }
                             }
@@ -3884,7 +3934,19 @@ private fun CommentItem(
                         )
                         .padding(horizontal = 13.dp, vertical = 9.dp)
                 ) {
-                    if (text.isNotEmpty() && text != "（见图片）") Markdown(e.content.trim(), api = api, atts = e.atts)
+                    if (text.isNotEmpty() && text != "（见图片）") {
+                        val isLongMine = text.length > 420 || text.count { it == '\n' } > 12
+                        var mineExpanded by remember(e.id) { mutableStateOf(false) }
+                        CollapsibleContentBox(
+                            collapsible = isLongMine,
+                            expanded = mineExpanded,
+                            onToggle = { mineExpanded = !mineExpanded },
+                            fadeColor = Color(0xFFEDF2FF),
+                            collapsedMaxHeight = 220.dp
+                        ) {
+                            Markdown(e.content.trim(), api = api, atts = e.atts)
+                        }
+                    }
                     restMedia()
                 }
                 if (e.reactions.isNotEmpty()) {
@@ -4015,7 +4077,20 @@ private fun CommentItem(
                             )
                             .padding(horizontal = 12.dp, vertical = 9.dp)
                     ) {
-                        if (e.content.isNotBlank() || e.atts.isEmpty()) Markdown(e.content.trim().ifEmpty { "（空）" }, api = api, atts = e.atts)
+                        if (e.content.isNotBlank() || e.atts.isEmpty()) {
+                            val colBody = e.content.trim().ifEmpty { "（空）" }
+                            val isLongCol = colBody.length > 420 || colBody.count { it == '\n' } > 12
+                            var colExpanded by remember(e.id) { mutableStateOf(false) }
+                            CollapsibleContentBox(
+                                collapsible = isLongCol,
+                                expanded = colExpanded,
+                                onToggle = { colExpanded = !colExpanded },
+                                fadeColor = Color.White,
+                                collapsedMaxHeight = 220.dp
+                            ) {
+                                Markdown(colBody, api = api, atts = e.atts)
+                            }
+                        }
                         restMedia()
                     }
                     if (e.reactions.isNotEmpty()) {
@@ -5042,24 +5117,14 @@ private fun SharedContentCard(api: Api, description: String) {
             Text("分享内容", fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = Brand.Muted)
         }
         Spacer(Modifier.height(6.dp))
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .then(if (long && !expanded) Modifier.heightIn(max = 240.dp) else Modifier)
-                .clip(RoundedCornerShape(2.dp))
+        CollapsibleContentBox(
+            collapsible = long,
+            expanded = expanded,
+            onToggle = { expanded = !expanded },
+            fadeColor = Color.White,
+            collapsedMaxHeight = 240.dp
         ) {
             SelectionContainer { Markdown(description, api = api) }
-        }
-        if (long) {
-            Text(
-                if (expanded) "收起" else "展开全文",
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.Medium,
-                color = Brand.Navy,
-                modifier = Modifier
-                    .padding(top = 6.dp)
-                    .pressOutset(6.dp, 3.dp) { expanded = !expanded }
-            )
         }
     }
 }

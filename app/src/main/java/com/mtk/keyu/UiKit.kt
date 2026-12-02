@@ -1,11 +1,16 @@
 package com.mtk.keyu
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
@@ -18,7 +23,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -27,6 +34,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -160,6 +168,69 @@ fun LightDialogSystemBars() {
         androidx.core.view.WindowCompat.getInsetsController(window, view).apply {
             isAppearanceLightStatusBars = true
             isAppearanceLightNavigationBars = true
+        }
+    }
+}
+
+/**
+ * 通用长内容折叠/展开容器：
+ * - 短内容零额外装饰；超长内容默认收敛至 [collapsedMaxHeight] + 同底色柔和渐隐，点一下平滑展开/收起。
+ */
+@Composable
+fun CollapsibleContentBox(
+    collapsible: Boolean,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    fadeColor: Color,
+    collapsedMaxHeight: Dp = 190.dp,
+    expandLabel: String = "展开全文",
+    collapseLabel: String = "收起",
+    content: @Composable () -> Unit,
+) {
+    Column(Modifier.fillMaxWidth().animateContentSize()) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .then(if (collapsible && !expanded) Modifier.heightIn(max = collapsedMaxHeight).clipToBounds() else Modifier)
+        ) {
+            content()
+            if (collapsible && !expanded) {
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                0f to fadeColor.copy(alpha = 0f),
+                                0.68f to fadeColor.copy(alpha = 0.92f),
+                                1f to fadeColor
+                            )
+                        )
+                )
+            }
+        }
+        if (collapsible) {
+            Row(
+                Modifier
+                    .padding(top = 6.dp)
+                    .pressOutset(6.dp, 3.dp, RoundedCornerShape(8.dp), onClick = onToggle),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    if (expanded) collapseLabel else expandLabel,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Brand.Navy
+                )
+                Icon(
+                    if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = Brand.Navy,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
         }
     }
 }
