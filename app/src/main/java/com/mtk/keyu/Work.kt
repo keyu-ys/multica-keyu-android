@@ -1686,7 +1686,7 @@ fun IssueScreen(
         timelineTrigger.tryEmit(Unit)
         activeTrigger.tryEmit(Unit)
     }
-    val listState = rememberLazyListState()
+    val listState = remember(issueId) { androidx.compose.foundation.lazy.LazyListState() }
 
     val dismissOnScroll = remember {
         object : NestedScrollConnection {
@@ -2271,7 +2271,6 @@ fun IssueScreen(
         Column(
             Modifier
                 .fillMaxSize()
-                .zIndex(1f)
                 .graphicsLayer {
                     if (deckP > 0.003f || workDeckDragging) {
                         val sc = 1f - deckP * 0.065f
@@ -2811,15 +2810,17 @@ fun IssueScreen(
                 )
             }
 
-            // 底部：极简操控行（进度细节已移入流内 LiveThinkingBlock）+ 按需触发预览条 + 输入框 + 底栏上拉呼出 72% 活跃工作
+            // 底部：按需补充模式芯片 + 触发预览条 + 输入框（执行中空输入时右下角自动切为项目统一停止图标 ■）+ 底栏上拉呼出 72% 活跃工作
             HorizontalDivider(color = Brand.Border, thickness = 0.5.dp)
             val pullDensity = LocalDensity.current
             val pullView = LocalView.current
+            val imeVisible = WindowInsets.ime.getBottom(pullDensity) > 0
             Column(
                 Modifier
                     .fillMaxWidth()
                     .background(Color.White)
-                    .pointerInput(issueId) {
+                    .pointerInput(issueId, imeVisible) {
+                        if (imeVisible) return@pointerInput
                         val slop = viewConfiguration.touchSlop
                         val fullPx = with(pullDensity) { 280.dp.toPx() }
                         val openThreshold = 0.20f
@@ -2870,61 +2871,16 @@ fun IssueScreen(
                     .padding(start = 10.dp, end = 10.dp, top = 7.dp, bottom = 4.dp)
             ) {
                 val act = active
-                if (act != null) {
+                if (act != null && act.canSupplement) {
                     Row(
                         Modifier
                             .fillMaxWidth()
                             .padding(start = 2.dp, end = 2.dp, bottom = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (act.canSupplement) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                ModeChip("补充给这一轮", steerMode) { steerMode = true }
-                                ModeChip("等它做完再处理", !steerMode) { steerMode = false }
-                            }
-                        } else {
-                            Text(
-                                if (activeTasks.size > 1) "${activeTasks.size} 个智能体执行中"
-                                else if (act.status == "queued") "排队等待执行"
-                                else "智能体执行中",
-                                fontSize = 11.5.sp,
-                                color = Brand.Muted
-                            )
-                        }
-                        Spacer(Modifier.weight(1f))
-                        val stopLabel = when {
-                            stopping -> "停止中…"
-                            activeTasks.size > 1 -> "停止(${activeTasks.size})"
-                            else -> "停止"
-                        }
-                        Text(
-                            stopLabel,
-                            fontSize = 11.5.sp,
-                            color = Brand.Danger,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(Color(0xFFFFF1F2))
-                                .clickable(enabled = !stopping) {
-                                    stopping = true
-                                    val targets = activeTasks.toList()
-                                    scope.launch {
-                                        val okAny = coroutineScope {
-                                            targets.map { t -> async(Dispatchers.IO) { runCatching { api.cancelTask(t.taskId) }.isSuccess } }
-                                                .awaitAll().any { it }
-                                        }
-                                        if (okAny) {
-                                            activeTasks = emptyList()
-                                            WorkCache.setActiveTasks(issueId, emptyList())
-                                            AppState.showToast("已停止")
-                                        } else {
-                                            AppState.showToast("停止失败", MicroToastIcon.INFO, danger = true)
-                                        }
-                                        stopping = false
-                                    }
-                                }
-                                .padding(horizontal = 10.dp, vertical = 3.5.dp)
-                        )
+                        ModeChip("补充给这一轮", steerMode) { steerMode = true }
+                        ModeChip("等它做完再处理", !steerMode) { steerMode = false }
                     }
                 }
 
@@ -3094,6 +3050,41 @@ fun IssueScreen(
                     }
                     Spacer(Modifier.width(6.dp))
                     val canSend = (input.isNotBlank() || images.isNotEmpty()) && !sending && iss != null
+                    val showStopBtn = activeTasks.isNotEmpty() && input.isBlank() && images.isEmpty() && !sending
+                    if (showStopBtn) {
+                        Box(
+                            Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(Brand.Ink)
+                                .clickable(enabled = !stopping) {
+                                    pullView.tickHaptic()
+                                    stopping = true
+                                    val targets = activeTasks.toList()
+                                    scope.launch {
+                                        val okAny = coroutineScope {
+                                            targets.map { t -> async(Dispatchers.IO) { runCatching { api.cancelTask(t.taskId) }.isSuccess } }
+                                                .awaitAll().any { it }
+                                        }
+                                        if (okAny) {
+                                            activeTasks = emptyList()
+                                            WorkCache.setActiveTasks(issueId, emptyList())
+                                            AppState.showToast("已停止")
+                                        } else {
+                                            AppState.showToast("停止失败", MicroToastIcon.INFO, danger = true)
+                                        }
+                                        stopping = false
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (stopping) {
+                                CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = Color.White)
+                            } else {
+                                Box(Modifier.size(11.dp).clip(RoundedCornerShape(2.5.dp)).background(Color.White))
+                            }
+                        }
+                    } else {
                     Box(
                         Modifier.size(36.dp).clip(CircleShape).background(if (canSend) Brand.Ink else Color(0xFFD6DAE2))
                             .clickable(enabled = canSend) {
@@ -3191,28 +3182,31 @@ fun IssueScreen(
                         if (sending) CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = Color.White)
                         else Icon(Icons.Default.KeyboardArrowUp, "发送", tint = Color.White, modifier = Modifier.size(21.dp))
                     }
+                    }
                 }
-                // 底部微条（与聊天页完全同源：轻点或上拉唤出 72% 活跃工作快切浮层）
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) {
-                            pullView.tickHaptic()
-                            openWorkDeck()
-                        }
-                        .padding(top = 6.dp, bottom = 2.dp),
-                    contentAlignment = Alignment.Center
-                ) {
+                // 底部微条（键盘收起时显现，轻点或上拉唤出 72% 活跃工作快切浮层）
+                if (!imeVisible) {
                     Box(
                         Modifier
-                            .width(36.dp)
-                            .height(3.5.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFFD5D9E4))
-                    )
+                            .fillMaxWidth()
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) {
+                                pullView.tickHaptic()
+                                openWorkDeck()
+                            }
+                            .padding(top = 6.dp, bottom = 2.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            Modifier
+                                .width(36.dp)
+                                .height(3.5.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFD5D9E4))
+                        )
+                    }
                 }
             }
         }
@@ -3254,21 +3248,23 @@ fun IssueScreen(
             )
         }
 
-        // 右侧边栏抽屉：任务链接、参与者、任务说明、产物与文件、子任务
-        IssueRightDrawer(
-            visible = showDrawer && iss != null,
-            api = api,
-            iss = iss,
-            myId = myId,
-            participants = participants,
-            attachments = allAttachments,
-            children = children,
-            onDismiss = { showDrawer = false },
-            onOpenChild = { child ->
-                showDrawer = false
-                onOpenChild(child.id, child.title, child.identifier)
-            }
-        )
+        // 右侧边栏抽屉：任务链接、参与者、任务说明、产物与文件、子任务（显式置于主页面之上）
+        Box(Modifier.fillMaxSize().zIndex(10f)) {
+            IssueRightDrawer(
+                visible = showDrawer && iss != null,
+                api = api,
+                iss = iss,
+                myId = myId,
+                participants = participants,
+                attachments = allAttachments,
+                children = children,
+                onDismiss = { showDrawer = false },
+                onOpenChild = { child ->
+                    showDrawer = false
+                    onOpenChild(child.id, child.title, child.identifier)
+                }
+            )
+        }
 
         actionComment?.let { targetComment ->
             val liveComment = entries.firstOrNull { it.id == targetComment.id } ?: targetComment
