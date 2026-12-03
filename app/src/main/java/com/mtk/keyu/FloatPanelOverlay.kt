@@ -18,6 +18,7 @@ import androidx.compose.animation.*
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -95,8 +96,8 @@ object FloatPanelOverlay {
                             showHub(ctx, anchorRight, anchorYRatio, onCapture, onRecordFrames, onStopBubble)
                         })
                     },
-                    onOpenApp = { sid ->
-                        openMainApp(ctx, sid)
+                    onOpenApp = { sid, iid ->
+                        openMainApp(ctx, sessionId = sid, issueId = iid)
                         mainHandler.postDelayed({ close() }, 120)
                     },
                     onStopBubble = { close(); onStopBubble() }
@@ -113,9 +114,9 @@ object FloatPanelOverlay {
                         close()
                         onOpenHubAfterCancel?.invoke()
                     },
-                    onSent = { agentName, count ->
+                    onSent = { title, subtitle ->
                         close()
-                        showBanner(ctx, "$agentName 已接手", "已发送 $count 条")
+                        showBanner(ctx, title, subtitle)
                     }
                 )
             }
@@ -277,7 +278,7 @@ object FloatPanelOverlay {
     }
 }
 
-private enum class HubPage { MAIN, PICK_AGENT, PICK_SESSION }
+private enum class HubPage { MAIN, PICK_AGENT, PICK_SESSION, PICK_ISSUE }
 
 // ==================== 1. 极简深色玻璃悬浮控制小面板 ====================
 @Composable
@@ -289,19 +290,32 @@ private fun FloatHubContent(
     onRecordFrames: () -> Unit,
     onWriteNote: () -> Unit,
     onOpenSendSheet: () -> Unit,
-    onOpenApp: (sessionId: String?) -> Unit,
+    onOpenApp: (sessionId: String?, issueId: String?) -> Unit,
     onStopBubble: () -> Unit
 ) {
     val ctx = LocalContext.current
     val prefs = remember { ctx.getSharedPreferences("settings", Context.MODE_PRIVATE) }
     val api = remember { Api(prefs) }
+    val scopeKey = remember(api.server, api.slug) { LocalStore.scopeOf(api, prefs) }
     val scope = rememberCoroutineScope()
 
     var visible by remember { mutableStateOf(false) }
+    var channel by remember { mutableStateOf(FloatTargetStore.initialChannel(prefs)) }
     var agentId by remember { mutableStateOf(prefs.getString("agent", "")!!) }
     var sessionId by remember { mutableStateOf(prefs.getString("current_session", "")!!) }
+    var targetIssueId by remember { mutableStateOf(FloatTargetStore.initialIssueId(prefs)) }
     var agents by remember { mutableStateOf(AppState.invocableAgents()) }
-    var page by remember { mutableStateOf(if (agentId.isEmpty() || !AppState.canInvokeAgent(agentId)) HubPage.PICK_AGENT else HubPage.MAIN) }
+    var workGroups by remember { mutableStateOf(buildFloatWorkGroups(prefs, scopeKey, targetIssueId)) }
+    var workDataTick by remember { mutableIntStateOf(0) }
+    var page by remember {
+        mutableStateOf(
+            if (channel == FloatChannel.CHAT && (agentId.isEmpty() || !AppState.canInvokeAgent(agentId))) {
+                HubPage.PICK_AGENT
+            } else {
+                HubPage.MAIN
+            }
+        )
+    }
     var stopping by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
@@ -313,10 +327,9 @@ private fun FloatHubContent(
                 api.pendingTasks()
             }.onSuccess {
                 agents = AppState.invocableAgents()
-                if (agentId.isNotEmpty() && !AppState.canInvokeAgent(agentId)) {
+                if (channel == FloatChannel.CHAT && agentId.isNotEmpty() && !AppState.canInvokeAgent(agentId)) {
                     page = HubPage.PICK_AGENT
                 }
-                // 若当前没有显式选中会话，自动定位到该智能体最近会话
                 if (sessionId.isEmpty() && agentId.isNotEmpty()) {
                     val pref = AppState.preferredSessionForAgent(prefs, agentId)
                     if (pref.isNotEmpty()) {
@@ -325,13 +338,38 @@ private fun FloatHubContent(
                     }
                 }
             }
+            refreshFloatWorkData(api, prefs, scopeKey, targetIssueId)
+            val refreshedGroups = buildFloatWorkGroups(prefs, scopeKey, targetIssueId)
+            workGroups = refreshedGroups
+            if (targetIssueId.isEmpty() && refreshedGroups.isNotEmpty()) {
+                val first = refreshedGroups.first()
+                targetIssueId = first.rootId
+                FloatTargetStore.rememberIssue(prefs, first.rootId, first.rootTitle, first.rootTitle)
+            }
+            workDataTick++
         }
     }
 
+    LaunchedEffect(channel, targetIssueId) {
+        if (channel == FloatChannel.WORK && targetIssueId.isNotEmpty() && api.loggedIn) {
+            io { api.activeIssueTasks(targetIssueId) }.onSuccess { tasks ->
+                WorkCache.setActiveTasks(targetIssueId, tasks)
+                workDataTick++
+            }
+        }
+    }
+
+    val topoVer = WorkCache.topologyVersion.intValue
     val currentAgent = agents.firstOrNull { it.id == agentId }
     val agentSessions = AppState.sessions.filter { it.agentId == agentId }
     val currentSession = agentSessions.firstOrNull { it.id == sessionId }
     val runningTaskId = if (sessionId.isNotEmpty()) AppState.runningTasks[sessionId] else null
+    val workSelection = remember(targetIssueId, workGroups, topoVer, workDataTick) {
+        resolveFloatWorkSelection(prefs, scopeKey, targetIssueId, workGroups)
+    }
+    val issueRunningTask = remember(targetIssueId, workDataTick) {
+        if (targetIssueId.isNotEmpty()) WorkCache.activeTasks[targetIssueId] else null
+    }
     val queued = Outbox.items.size
     val unread = AppState.unreadCount.intValue
 
@@ -506,92 +544,275 @@ private fun FloatHubContent(
                             }
                         }
 
+                        HubPage.PICK_ISSUE -> {
+                            Column {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(onClick = { page = HubPage.MAIN }, modifier = Modifier.size(28.dp)) {
+                                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Color.White, modifier = Modifier.size(17.dp))
+                                    }
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("选择工作任务", color = Color.White, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                }
+                                Spacer(Modifier.height(10.dp))
+                                FloatWorkPickerDark(
+                                    groups = workGroups,
+                                    selectedIssueId = targetIssueId,
+                                    onSelect = { id, title, rootTitle ->
+                                        targetIssueId = id
+                                        FloatTargetStore.rememberChannel(prefs, FloatChannel.WORK)
+                                        FloatTargetStore.rememberIssue(prefs, id, title, rootTitle)
+                                        page = HubPage.MAIN
+                                    }
+                                )
+                            }
+                        }
+
                         HubPage.MAIN -> {
                             Column {
-                                // 顶行：真实头像 + 智能体名 + 切换智能体
-                                Row(
-                                    Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(
-                                        Modifier
-                                            .weight(1f)
-                                            .pressOutset(6.dp, 4.dp, RoundedCornerShape(12.dp)) { page = HubPage.PICK_AGENT }
-                                            .padding(vertical = 2.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        AgentAvatar(currentAgent, fallbackName = currentAgent?.name ?: "M", size = 32.dp, darkSurface = true)
-                                        Spacer(Modifier.width(9.dp))
-                                        Text(
-                                            currentAgent?.name ?: "选择智能体",
-                                            color = Color.White,
-                                            fontSize = 14.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false)
-                                        )
-                                        Icon(Icons.Default.KeyboardArrowDown, null, tint = Color(0xFF8C94A6), modifier = Modifier.size(16.dp))
-                                    }
-                                }
-
-                                Spacer(Modifier.height(8.dp))
-
-                                // 会话续聊条（点一下直接切已有会话或新建会话；若正在输入可直接一键停止）
+                                // 顶部极简实色分段：聊天 / 工作
                                 Row(
                                     Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(10.dp))
-                                        .background(Color(0xFF1B1E27))
-                                        .clickable { page = HubPage.PICK_SESSION }
-                                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                        .background(Color(0xFF1A1D26))
+                                        .padding(2.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
-                                    if (runningTaskId != null) {
-                                        CircularProgressIndicator(Modifier.size(11.dp), strokeWidth = 1.6.dp, color = Color(0xFF28C76F))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(
-                                            currentSession?.title?.ifEmpty { "正在输入…" } ?: "正在输入…",
-                                            color = Color(0xFF28C76F),
-                                            fontSize = 12.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(
-                                            if (stopping) "…" else "停止",
-                                            color = Color.White,
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(7.dp))
-                                                .background(Color(0xFF313644))
-                                                .clickable(enabled = !stopping) {
-                                                    stopping = true
-                                                    scope.launch {
-                                                        io { api.cancelTask(runningTaskId) }.onSuccess {
-                                                            AppState.setSessionTask(sessionId, null)
-                                                            Toast.makeText(ctx, "已停止", Toast.LENGTH_SHORT).show()
-                                                        }.onFailure {
-                                                            Toast.makeText(ctx, it.message ?: "停止失败", Toast.LENGTH_SHORT).show()
+                                    listOf(FloatChannel.CHAT to "聊天", FloatChannel.WORK to "工作").forEach { (ch, label) ->
+                                        val sel = channel == ch
+                                        Box(
+                                            Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(if (sel) Color(0xFF2B3040) else Color.Transparent)
+                                                .clickable {
+                                                    if (channel != ch) {
+                                                        channel = ch
+                                                        FloatTargetStore.rememberChannel(prefs, ch)
+                                                        if (ch == FloatChannel.WORK && targetIssueId.isEmpty() && workGroups.isNotEmpty()) {
+                                                            val first = workGroups.first()
+                                                            targetIssueId = first.rootId
+                                                            FloatTargetStore.rememberIssue(prefs, first.rootId, first.rootTitle, first.rootTitle)
                                                         }
-                                                        stopping = false
                                                     }
                                                 }
-                                                .padding(horizontal = 8.dp, vertical = 3.dp)
-                                        )
-                                    } else {
-                                        Text(
-                                            if (currentSession != null) "续聊 · ${currentSession.title.ifEmpty { "最近会话" }}" else "新建会话",
-                                            color = Color(0xFFB5BCCB),
-                                            fontSize = 12.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("切换", color = Color(0xFF7D8599), fontSize = 11.5.sp)
+                                                .padding(vertical = 5.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                label,
+                                                color = if (sel) Color.White else Color(0xFF8A92A5),
+                                                fontSize = 12.sp,
+                                                fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Spacer(Modifier.height(9.dp))
+
+                                if (channel == FloatChannel.CHAT) {
+                                    // 聊天目标：真实头像 + 智能体名 + 切换智能体
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(
+                                            Modifier
+                                                .weight(1f)
+                                                .pressOutset(6.dp, 4.dp, RoundedCornerShape(12.dp)) { page = HubPage.PICK_AGENT }
+                                                .padding(vertical = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            AgentAvatar(currentAgent, fallbackName = currentAgent?.name ?: "M", size = 30.dp, darkSurface = true)
+                                            Spacer(Modifier.width(9.dp))
+                                            Text(
+                                                currentAgent?.name ?: "选择智能体",
+                                                color = Color.White,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            Icon(Icons.Default.KeyboardArrowDown, null, tint = Color(0xFF8C94A6), modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+
+                                    Spacer(Modifier.height(7.dp))
+
+                                    // 会话续聊条（冷靛运行态 + 一键停止）
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color(0xFF1B1E27))
+                                            .clickable { page = HubPage.PICK_SESSION }
+                                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (runningTaskId != null) {
+                                            MiniIndigoSpinner(11.dp)
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                currentSession?.title?.ifEmpty { "正在输入…" } ?: "正在输入…",
+                                                color = Brand.Lavender,
+                                                fontSize = 12.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                if (stopping) "…" else "停止",
+                                                color = Color.White,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(7.dp))
+                                                    .background(Color(0xFF313644))
+                                                    .clickable(enabled = !stopping) {
+                                                        stopping = true
+                                                        scope.launch {
+                                                            io { api.cancelTask(runningTaskId) }.onSuccess {
+                                                                AppState.setSessionTask(sessionId, null)
+                                                                Toast.makeText(ctx, "已停止", Toast.LENGTH_SHORT).show()
+                                                            }.onFailure {
+                                                                Toast.makeText(ctx, it.message ?: "停止失败", Toast.LENGTH_SHORT).show()
+                                                            }
+                                                            stopping = false
+                                                        }
+                                                    }
+                                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        } else {
+                                            Text(
+                                                if (currentSession != null) "续聊 · ${currentSession.title.ifEmpty { "最近会话" }}" else "新建会话",
+                                                color = Color(0xFFB5BCCB),
+                                                fontSize = 12.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("切换", color = Color(0xFF7D8599), fontSize = 11.5.sp)
+                                        }
+                                    }
+                                } else {
+                                    // 工作目标：主任务标题 + 点击切任务/子单
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(
+                                            Modifier
+                                                .weight(1f)
+                                                .pressOutset(6.dp, 4.dp, RoundedCornerShape(12.dp)) { page = HubPage.PICK_ISSUE }
+                                                .padding(vertical = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            if (workSelection != null && workSelection.assigneeId.isNotEmpty()) {
+                                                ActorAvatar(
+                                                    actorType = workSelection.assigneeType,
+                                                    actorId = workSelection.assigneeId,
+                                                    name = WorkText.actorName(workSelection.assigneeType, workSelection.assigneeId),
+                                                    avatarUrl = WorkText.actorAvatar(workSelection.assigneeType, workSelection.assigneeId),
+                                                    size = 30.dp,
+                                                    darkSurface = true
+                                                )
+                                            } else {
+                                                Box(
+                                                    Modifier
+                                                        .size(30.dp)
+                                                        .clip(CircleShape)
+                                                        .background(Color(0xFF232838)),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    AppIcons.Layers(Brand.Lavender, 15.dp)
+                                                }
+                                            }
+                                            Spacer(Modifier.width(9.dp))
+                                            Text(
+                                                workSelection?.rootTitle ?: "选择工作任务",
+                                                color = Color.White,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            Icon(Icons.Default.KeyboardArrowDown, null, tint = Color(0xFF8C94A6), modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+
+                                    Spacer(Modifier.height(7.dp))
+
+                                    // 工作子状态条（运行中显冷靛微环 + 停止，否则显支线/当前任务 + 切换）
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color(0xFF1B1E27))
+                                            .clickable { page = HubPage.PICK_ISSUE }
+                                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (issueRunningTask != null) {
+                                            MiniIndigoSpinner(11.dp)
+                                            Spacer(Modifier.width(6.dp))
+                                            val who = WorkText.actorName("agent", issueRunningTask.chatSessionId)
+                                            Text(
+                                                "$who 处理中",
+                                                color = Brand.Lavender,
+                                                fontSize = 12.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                if (stopping) "…" else "停止",
+                                                color = Color.White,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(7.dp))
+                                                    .background(Color(0xFF313644))
+                                                    .clickable(enabled = !stopping) {
+                                                        stopping = true
+                                                        scope.launch {
+                                                            io { api.cancelTask(issueRunningTask.taskId) }.onSuccess {
+                                                                WorkCache.setActiveTask(targetIssueId, null)
+                                                                workDataTick++
+                                                                Toast.makeText(ctx, "已停止", Toast.LENGTH_SHORT).show()
+                                                            }.onFailure {
+                                                                Toast.makeText(ctx, it.message ?: "停止失败", Toast.LENGTH_SHORT).show()
+                                                            }
+                                                            stopping = false
+                                                        }
+                                                    }
+                                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        } else {
+                                            val subDesc = when {
+                                                workSelection == null -> "未指定工作"
+                                                workSelection.isCurrentForeground && workSelection.subLabel.isNotEmpty() -> "当前 · ${workSelection.subLabel}"
+                                                workSelection.isCurrentForeground -> "当前任务"
+                                                workSelection.subLabel.isNotEmpty() -> workSelection.subLabel
+                                                workSelection.status.isNotEmpty() -> WorkText.statusLabel(workSelection.status)
+                                                else -> "已选工作"
+                                            }
+                                            Text(
+                                                subDesc,
+                                                color = Color(0xFFB5BCCB),
+                                                fontSize = 12.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("切换", color = Color(0xFF7D8599), fontSize = 11.5.sp)
+                                        }
                                     }
                                 }
 
@@ -643,17 +864,20 @@ private fun FloatHubContent(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     val totalUnread = unread + AppState.workUnread.intValue
-                                    // 已经在 App 里时不需要「打开 Multica」
+                                    val openWorkDirect = channel == FloatChannel.WORK && targetIssueId.isNotEmpty()
                                     if (!AppState.appInForeground) Row(
                                         Modifier
                                             .clip(RoundedCornerShape(10.dp))
                                             .background(Color(0xFF232734))
-                                            .clickable { onOpenApp(sessionId.ifEmpty { null }) }
+                                            .clickable {
+                                                if (openWorkDirect) onOpenApp(null, targetIssueId)
+                                                else onOpenApp(sessionId.ifEmpty { null }, null)
+                                            }
                                             .padding(horizontal = 10.dp, vertical = 5.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        Text("打开 Multica", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                        Text(if (openWorkDirect) "打开该工作" else "打开 Multica", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                                         if (totalUnread > 0) {
                                             Text(
                                                 if (totalUnread > 99) "99+" else "$totalUnread",
@@ -734,19 +958,21 @@ private fun HubActionTile(
     }
 }
 
-// ==================== 2. 纯白底部打包确认 Sheet（发前一键确认续聊哪条会话或新建会话） ====================
+// ==================== 2. 纯白底部打包确认 Sheet（支持聊天 / 工作双目标、子单直达、触发预览与快捷 @） ====================
 @Composable
 private fun SendConfirmSheet(
     onClose: () -> Unit,
-    onSent: (agentName: String, count: Int) -> Unit
+    onSent: (title: String, subtitle: String) -> Unit
 ) {
     val ctx = LocalContext.current
     val density = LocalDensity.current
     val prefs = remember { ctx.getSharedPreferences("settings", Context.MODE_PRIVATE) }
     val api = remember { Api(prefs) }
+    val scopeKey = remember(api.server, api.slug) { LocalStore.scopeOf(api, prefs) }
     val scope = rememberCoroutineScope()
 
     var visible by remember { mutableStateOf(false) }
+    var channel by remember { mutableStateOf(FloatTargetStore.initialChannel(prefs)) }
     var agentId by remember { mutableStateOf(prefs.getString("agent", "")!!) }
     var agents by remember { mutableStateOf(AppState.invocableAgents()) }
     var targetSessionId by remember {
@@ -756,8 +982,18 @@ private fun SendConfirmSheet(
             }
         )
     }
+    var targetIssueId by remember { mutableStateOf(FloatTargetStore.initialIssueId(prefs)) }
+    var workGroups by remember { mutableStateOf(buildFloatWorkGroups(prefs, scopeKey, targetIssueId)) }
+    var workDataTick by remember { mutableIntStateOf(0) }
+
     var pickingAgent by remember { mutableStateOf(false) }
     var pickingSession by remember { mutableStateOf(false) }
+    var pickingIssue by remember { mutableStateOf(false) }
+
+    var extraMentions by remember { mutableStateOf<List<FloatMentionItem>>(emptyList()) }
+    var suppressedAgentIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var triggerPreview by remember { mutableStateOf(CommentTriggerPreview()) }
+    var loadingPreview by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         visible = true
@@ -774,6 +1010,15 @@ private fun SendConfirmSheet(
                     targetSessionId = AppState.preferredSessionForAgent(prefs, agentId)
                 }
             }
+            refreshFloatWorkData(api, prefs, scopeKey, targetIssueId)
+            val refreshed = buildFloatWorkGroups(prefs, scopeKey, targetIssueId)
+            workGroups = refreshed
+            if (targetIssueId.isEmpty() && refreshed.isNotEmpty()) {
+                val first = refreshed.first()
+                targetIssueId = first.rootId
+                FloatTargetStore.rememberIssue(prefs, first.rootId, first.rootTitle, first.rootTitle)
+            }
+            workDataTick++
         }
     }
 
@@ -782,6 +1027,11 @@ private fun SendConfirmSheet(
         val px = if (resId > 0) ctx.resources.getDimensionPixelSize(resId) else 0
         with(density) { px.toDp() }.coerceAtMost(28.dp)
     }
+
+    val topoVer = WorkCache.topologyVersion.intValue
+    val agentsVer = AppState.agentsVersion.intValue
+    val squadsVer = AppState.squadsVersion.intValue
+    val myUserId = remember { prefs.getString("user_id", "").orEmpty() }
 
     val agent = agents.firstOrNull { it.id == agentId } ?: AppState.agent(agentId)
     val agentName = agent?.name ?: "选择智能体"
@@ -795,12 +1045,50 @@ private fun SendConfirmSheet(
                 .thenBy { it.name.lowercase() }
         )
     }
+    val workSelection = remember(targetIssueId, workGroups, topoVer, workDataTick) {
+        resolveFloatWorkSelection(prefs, scopeKey, targetIssueId, workGroups)
+    }
+    val mentionCandidates = remember(workSelection, agentsVer, squadsVer, AppState.members.size, myUserId) {
+        buildFloatMentionCandidates(workSelection, myUserId)
+    }
+
     val items = Outbox.items
+    val itemsSnapshot = items.toList()
+    val workPreviewContent = remember(itemsSnapshot, extraMentions, agentsVer, squadsVer, AppState.members.size) {
+        buildFloatWorkCommentText(itemsSnapshot, extraMentions)
+    }
+
+    LaunchedEffect(targetIssueId) {
+        suppressedAgentIds = emptySet()
+        extraMentions = emptyList()
+        triggerPreview = CommentTriggerPreview()
+    }
+
+    LaunchedEffect(channel, targetIssueId, workPreviewContent) {
+        if (channel != FloatChannel.WORK || targetIssueId.isEmpty() || !api.loggedIn) {
+            loadingPreview = false
+            return@LaunchedEffect
+        }
+        loadingPreview = true
+        delay(160L)
+        val res = io { api.previewCommentTriggers(targetIssueId, workPreviewContent, null) }.getOrNull()
+        if (res != null) {
+            triggerPreview = res
+        }
+        loadingPreview = false
+    }
+
     var bubbleAlert by remember { mutableStateOf(prefs.getBoolean("bubble_alert", true)) }
     var sending by remember { mutableStateOf(false) }
     var sentDone by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf("") }
     var previewShot by remember { mutableStateOf<Pair<java.io.File, String>?>(null) }
+
+    val channelProgress by animateFloatAsState(
+        targetValue = if (channel == FloatChannel.WORK) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.80f, stiffness = 460f),
+        label = "floatChannelPill"
+    )
 
     Box(
         Modifier
@@ -819,6 +1107,7 @@ private fun SendConfirmSheet(
             Column(
                 Modifier
                     .fillMaxWidth()
+                    .imePadding()
                     .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
                     .background(Color.White)
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
@@ -827,12 +1116,85 @@ private fun SendConfirmSheet(
                 Box(
                     Modifier.align(Alignment.CenterHorizontally).width(36.dp).height(4.dp).clip(CircleShape).background(Color(0xFFDFE2E9))
                 )
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(12.dp))
 
+                // 顶栏：二态弹簧胶囊（聊天 | 工作）+ 关闭
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    SpringDualPill(
+                        progress = channelProgress,
+                        cornerRadius = 18.dp,
+                        pad = 3.dp,
+                        left = {
+                            Box(
+                                Modifier
+                                    .clickable(
+                                        enabled = !sending,
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null
+                                    ) {
+                                        if (channel != FloatChannel.CHAT) {
+                                            channel = FloatChannel.CHAT
+                                            pickingIssue = false
+                                            errorMsg = ""
+                                            FloatTargetStore.rememberChannel(prefs, FloatChannel.CHAT)
+                                        }
+                                    }
+                                    .padding(horizontal = 18.dp, vertical = 6.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    "聊天",
+                                    fontSize = 13.5.sp,
+                                    fontWeight = if (channel == FloatChannel.CHAT) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (channel == FloatChannel.CHAT) Brand.Ink else Brand.Muted
+                                )
+                            }
+                        },
+                        right = {
+                            Box(
+                                Modifier
+                                    .clickable(
+                                        enabled = !sending,
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null
+                                    ) {
+                                        if (channel != FloatChannel.WORK) {
+                                            channel = FloatChannel.WORK
+                                            pickingAgent = false
+                                            pickingSession = false
+                                            errorMsg = ""
+                                            FloatTargetStore.rememberChannel(prefs, FloatChannel.WORK)
+                                            if (targetIssueId.isEmpty() && workGroups.isNotEmpty()) {
+                                                val first = workGroups.first()
+                                                targetIssueId = first.rootId
+                                                FloatTargetStore.rememberIssue(prefs, first.rootId, first.rootTitle, first.rootTitle)
+                                            }
+                                        }
+                                    }
+                                    .padding(horizontal = 18.dp, vertical = 6.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    "工作",
+                                    fontSize = 13.5.sp,
+                                    fontWeight = if (channel == FloatChannel.WORK) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (channel == FloatChannel.WORK) Brand.Ink else Brand.Muted
+                                )
+                            }
+                        }
+                    )
+                    Spacer(Modifier.weight(1f))
+                    IconButton(onClick = { if (!sending) onClose() }, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Default.Close, "关闭", tint = Brand.Muted, modifier = Modifier.size(19.dp))
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+
+                if (channel == FloatChannel.CHAT) {
                     Row(
                         Modifier
-                            .weight(1f)
+                            .fillMaxWidth()
                             .pressOutset(6.dp, 4.dp, RoundedCornerShape(12.dp)) {
                                 if (!sending) {
                                     pickingAgent = !pickingAgent
@@ -842,11 +1204,11 @@ private fun SendConfirmSheet(
                             .padding(vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        AgentAvatar(agent, fallbackName = agentName, size = 34.dp)
+                        AgentAvatar(agent, fallbackName = agentName, size = 32.dp)
                         Spacer(Modifier.width(10.dp))
                         Text(
                             agentName,
-                            fontSize = 16.5.sp,
+                            fontSize = 15.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = Brand.Ink,
                             maxLines = 1,
@@ -856,63 +1218,162 @@ private fun SendConfirmSheet(
                         Spacer(Modifier.width(2.dp))
                         Icon(Icons.Default.KeyboardArrowDown, "切换智能体", tint = Brand.Muted, modifier = Modifier.size(19.dp))
                     }
-                    Spacer(Modifier.width(4.dp))
-                    IconButton(onClick = { if (!sending) onClose() }, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Default.Close, "关闭", tint = Brand.Muted, modifier = Modifier.size(19.dp))
-                    }
-                }
 
-                AnimatedVisibility(visible = pickingAgent) {
-                    LazyColumn(
+                    AnimatedVisibility(visible = pickingAgent) {
+                        LazyColumn(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp)
+                                .heightIn(max = 190.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Brand.SurfaceAlt)
+                                .border(0.6.dp, Brand.Border, RoundedCornerShape(12.dp))
+                                .padding(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            if (sortedAgents.isEmpty()) {
+                                item(key = "sheet_agent_empty") {
+                                    Text(
+                                        "暂无可用智能体",
+                                        fontSize = 13.sp,
+                                        color = Brand.Muted,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
+                                    )
+                                }
+                            } else {
+                                items(sortedAgents, key = { it.id }) { a ->
+                                    val sel = a.id == agentId
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(9.dp))
+                                            .background(if (sel) Brand.LavenderSoft else Color.Transparent)
+                                            .clickable {
+                                                if (a.id != agentId) {
+                                                    agentId = a.id
+                                                    targetSessionId = AppState.preferredSessionForAgent(prefs, a.id)
+                                                    errorMsg = ""
+                                                }
+                                                pickingAgent = false
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        AgentAvatar(a, fallbackName = a.name, size = 26.dp, badgeSurfaceColor = if (sel) Brand.LavenderSoft else Brand.SurfaceAlt)
+                                        Spacer(Modifier.width(9.dp))
+                                        Text(
+                                            a.name,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (sel) Brand.Navy else Brand.Ink,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (sel) {
+                                            Spacer(Modifier.width(6.dp))
+                                            Icon(Icons.Default.Check, null, tint = Brand.Navy, modifier = Modifier.size(15.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(9.dp))
+
+                    // 极简目标会话选择条：直观看到「续聊哪条」还是「新建会话」，一点展开切换
+                    Row(
                         Modifier
                             .fillMaxWidth()
-                            .padding(top = 8.dp)
-                            .heightIn(max = 190.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .background(Brand.SurfaceAlt)
                             .border(0.6.dp, Brand.Border, RoundedCornerShape(12.dp))
-                            .padding(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        if (sortedAgents.isEmpty()) {
-                            item(key = "sheet_agent_empty") {
-                                Text(
-                                    "暂无可用智能体",
-                                    fontSize = 13.sp,
-                                    color = Brand.Muted,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
-                                )
+                            .clickable(enabled = !sending) {
+                                pickingSession = !pickingSession
+                                if (pickingSession) pickingAgent = false
                             }
-                        } else {
-                            items(sortedAgents, key = { it.id }) { a ->
-                                val sel = a.id == agentId
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            if (selectedSession != null) "续聊" else "新会话",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Brand.Navy,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Brand.LavenderSoft)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            selectedSession?.title?.ifEmpty { "最近会话" } ?: "发送后自动新建对话",
+                            fontSize = 13.5.sp,
+                            color = Brand.Ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(Icons.Default.KeyboardArrowDown, null, tint = Brand.Muted, modifier = Modifier.size(18.dp))
+                    }
+
+                    AnimatedVisibility(visible = pickingSession) {
+                        LazyColumn(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp)
+                                .heightIn(max = 170.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Brand.SurfaceAlt)
+                                .border(0.6.dp, Brand.Border, RoundedCornerShape(12.dp))
+                                .padding(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            item(key = "sheet_new") {
+                                val isNew = targetSessionId.isEmpty()
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(if (isNew) Brand.LavenderSoft else Color.Transparent)
+                                        .clickable {
+                                            targetSessionId = ""
+                                            pickingSession = false
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Default.Add, null, tint = Brand.Navy, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("新建会话", fontSize = 13.5.sp, color = Brand.Ink, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                                    if (isNew) Icon(Icons.Default.Check, null, tint = Brand.Navy, modifier = Modifier.size(15.dp))
+                                }
+                            }
+                            items(agentSessions.take(8), key = { it.id }) { s ->
+                                val sel = s.id == targetSessionId
                                 Row(
                                     Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(9.dp))
                                         .background(if (sel) Brand.LavenderSoft else Color.Transparent)
                                         .clickable {
-                                            if (a.id != agentId) {
-                                                agentId = a.id
-                                                targetSessionId = AppState.preferredSessionForAgent(prefs, a.id)
-                                                errorMsg = ""
-                                            }
-                                            pickingAgent = false
+                                            targetSessionId = s.id
+                                            pickingSession = false
                                         }
-                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    AgentAvatar(a, fallbackName = a.name, size = 26.dp, badgeSurfaceColor = if (sel) Brand.LavenderSoft else Brand.SurfaceAlt)
-                                    Spacer(Modifier.width(9.dp))
                                     Text(
-                                        a.name,
+                                        s.title.ifEmpty { "最近会话" },
                                         fontSize = 13.5.sp,
-                                        fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
                                         color = if (sel) Brand.Navy else Brand.Ink,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
                                     )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(timeLabel(s.updatedAt), fontSize = 11.5.sp, color = Brand.Subtle)
                                     if (sel) {
                                         Spacer(Modifier.width(6.dp))
                                         Icon(Icons.Default.Check, null, tint = Brand.Navy, modifier = Modifier.size(15.dp))
@@ -921,115 +1382,93 @@ private fun SendConfirmSheet(
                             }
                         }
                     }
-                }
-
-                Spacer(Modifier.height(10.dp))
-
-                // 极简目标会话选择条：直观看到「续聊哪条」还是「新建会话」，一点展开切换
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Brand.SurfaceAlt)
-                        .border(0.6.dp, Brand.Border, RoundedCornerShape(12.dp))
-                        .clickable(enabled = !sending) {
-                            pickingSession = !pickingSession
-                            if (pickingSession) pickingAgent = false
-                        }
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        if (selectedSession != null) "续聊" else "新会话",
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Brand.Navy,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Brand.LavenderSoft)
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        selectedSession?.title?.ifEmpty { "最近会话" } ?: "发送后自动新建对话",
-                        fontSize = 13.5.sp,
-                        color = Brand.Ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Icon(Icons.Default.KeyboardArrowDown, null, tint = Brand.Muted, modifier = Modifier.size(18.dp))
-                }
-
-                AnimatedVisibility(visible = pickingSession) {
-                    LazyColumn(
+                } else {
+                    // 工作模式：指定已有工作任务（含多分支总单/子单）+ 触发预览 + 快捷 @对象（无新增任务）
+                    Row(
                         Modifier
                             .fillMaxWidth()
-                            .padding(top = 6.dp)
-                            .heightIn(max = 170.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .background(Brand.SurfaceAlt)
                             .border(0.6.dp, Brand.Border, RoundedCornerShape(12.dp))
-                            .padding(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                            .clickable(enabled = !sending) { pickingIssue = !pickingIssue }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        item(key = "sheet_new") {
-                            val isNew = targetSessionId.isEmpty()
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .background(if (isNew) Brand.LavenderSoft else Color.Transparent)
-                                    .clickable {
-                                        targetSessionId = ""
-                                        pickingSession = false
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(Icons.Default.Add, null, tint = Brand.Navy, modifier = Modifier.size(15.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("新建会话", fontSize = 13.5.sp, color = Brand.Ink, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                                if (isNew) Icon(Icons.Default.Check, null, tint = Brand.Navy, modifier = Modifier.size(15.dp))
+                        Text(
+                            if (workSelection?.isCurrentForeground == true) "当前任务" else "工作",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Brand.Navy,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Brand.LavenderSoft)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                workSelection?.rootTitle ?: "选择工作任务",
+                                fontSize = 13.5.sp,
+                                fontWeight = if (workSelection != null) FontWeight.Medium else FontWeight.Normal,
+                                color = if (workSelection != null) Brand.Ink else Brand.Muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (workSelection != null && workSelection.subLabel.isNotEmpty()) {
+                                Text(
+                                    workSelection.subLabel,
+                                    fontSize = 11.5.sp,
+                                    color = Brand.Muted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
-                        items(agentSessions.take(8), key = { it.id }) { s ->
-                            val sel = s.id == targetSessionId
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .background(if (sel) Brand.LavenderSoft else Color.Transparent)
-                                    .clickable {
-                                        targetSessionId = s.id
-                                        pickingSession = false
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    s.title.ifEmpty { "最近会话" },
-                                    fontSize = 13.5.sp,
-                                    color = if (sel) Brand.Navy else Brand.Ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(timeLabel(s.updatedAt), fontSize = 11.5.sp, color = Brand.Subtle)
-                                if (sel) {
-                                    Spacer(Modifier.width(6.dp))
-                                    Icon(Icons.Default.Check, null, tint = Brand.Navy, modifier = Modifier.size(15.dp))
+                        Icon(Icons.Default.KeyboardArrowDown, null, tint = Brand.Muted, modifier = Modifier.size(18.dp))
+                    }
+
+                    AnimatedVisibility(visible = pickingIssue) {
+                        FloatWorkPickerLight(
+                            groups = workGroups,
+                            selectedIssueId = targetIssueId,
+                            onSelect = { id, title, rootTitle ->
+                                targetIssueId = id
+                                errorMsg = ""
+                                pickingIssue = false
+                                FloatTargetStore.rememberChannel(prefs, FloatChannel.WORK)
+                                FloatTargetStore.rememberIssue(prefs, id, title, rootTitle)
+                            }
+                        )
+                    }
+
+                    if (targetIssueId.isNotEmpty()) {
+                        FloatWorkTriggerSection(
+                            triggerPreview = triggerPreview,
+                            loadingPreview = loadingPreview,
+                            suppressedAgentIds = suppressedAgentIds,
+                            extraMentions = extraMentions,
+                            candidates = mentionCandidates,
+                            enabled = !sending,
+                            onSuppressAgent = { aid -> suppressedAgentIds = suppressedAgentIds + aid },
+                            onRestoreSuppressed = { suppressedAgentIds = emptySet() },
+                            onToggleMention = { item ->
+                                extraMentions = if (extraMentions.any { it.key == item.key }) {
+                                    extraMentions.filterNot { it.key == item.key }
+                                } else {
+                                    extraMentions + item
+                                }
+                                if (item.type == "agent") {
+                                    suppressedAgentIds = suppressedAgentIds - item.id
                                 }
                             }
-                        }
+                        )
                     }
                 }
 
                 Spacer(Modifier.height(10.dp))
 
                 LazyColumn(
-                    Modifier.fillMaxWidth().heightIn(max = 220.dp),
+                    Modifier.fillMaxWidth().heightIn(max = 200.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     itemsIndexed(items, key = { _, it -> it.id }) { idx, item ->
@@ -1100,17 +1539,19 @@ private fun SendConfirmSheet(
 
                 Spacer(Modifier.height(12.dp))
 
+                val canSendNow = !sending && !sentDone && items.isNotEmpty() &&
+                    (channel == FloatChannel.CHAT || targetIssueId.isNotEmpty())
                 val btnBg by animateColorAsState(
                     targetValue = when {
                         sentDone -> Brand.Success
-                        items.isEmpty() -> Color(0xFFD7DAE2)
+                        !canSendNow && !sending -> Color(0xFFD7DAE2)
                         else -> Brand.Ink
                     },
                     animationSpec = tween(200),
                     label = "sendBtnBg"
                 )
                 Button(
-                    enabled = !sending && !sentDone && items.isNotEmpty(),
+                    enabled = canSendNow,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = btnBg,
                         contentColor = Color.White,
@@ -1119,16 +1560,62 @@ private fun SendConfirmSheet(
                     ),
                     shape = RoundedCornerShape(15.dp),
                     onClick = {
-                        if (agentId.isEmpty()) { errorMsg = "请先选择智能体"; return@Button }
-                        if (agent?.canInvoke != true) { errorMsg = "你暂无权限与该智能体对话，请先切换智能体"; return@Button }
                         pickingAgent = false
                         pickingSession = false
-                        sending = true
+                        pickingIssue = false
                         errorMsg = ""
+                        val snapshot = items.toList()
+
+                        if (channel == FloatChannel.WORK) {
+                            if (targetIssueId.isEmpty()) {
+                                errorMsg = "请先选择工作任务"
+                                return@Button
+                            }
+                            val sendIssueId = targetIssueId
+                            val sendSel = workSelection
+                            val sendMentions = extraMentions.toList()
+                            val sendSuppress = suppressedAgentIds.toSet()
+                            sending = true
+                            scope.launch {
+                                val r = runCatching {
+                                    sendOutboxToWork(
+                                        api = api,
+                                        prefs = prefs,
+                                        targetIssueId = sendIssueId,
+                                        selection = sendSel,
+                                        snapshot = snapshot,
+                                        extraMentions = sendMentions,
+                                        suppressedAgentIds = sendSuppress,
+                                    )
+                                }
+                                sending = false
+                                r.onSuccess {
+                                    if (bubbleAlert && !AppState.notifRunning.value) {
+                                        runCatching { ReplyService.start(ctx) }
+                                    }
+                                    AppState.notifyBubble()
+                                    sentDone = true
+                                    Outbox.clear()
+                                    delay(600)
+                                    val label = sendSel?.title?.takeIf { it.isNotBlank() } ?: "工作任务"
+                                    val onlyNote = sendSuppress.isNotEmpty() && sendMentions.isEmpty()
+                                    onSent(
+                                        if (onlyNote) "已留痕至工作" else "已发至工作",
+                                        label.take(18)
+                                    )
+                                }.onFailure {
+                                    errorMsg = if (it is AuthExpired) "登录已失效" else "发送失败：${it.message}"
+                                }
+                            }
+                            return@Button
+                        }
+
+                        if (agentId.isEmpty()) { errorMsg = "请先选择智能体"; return@Button }
+                        if (agent?.canInvoke != true) { errorMsg = "你暂无权限与该智能体对话，请先切换智能体"; return@Button }
+                        sending = true
                         val sendAgentId = agentId
                         val sendAgentName = agentName
                         val sendTargetSid = targetSessionId
-                        val snapshot = items.toList()
                         scope.launch {
                             val r = withContext(Dispatchers.IO) {
                                 runCatching {
@@ -1139,6 +1626,7 @@ private fun SendConfirmSheet(
                                         sid = api.createSession(sendAgentId, firstNote.ifEmpty { if (hasCollage) "录帧反馈" else "截图意见" }.take(24))
                                     }
                                     AppState.rememberAgentSession(prefs, sendAgentId, sid)
+                                    FloatTargetStore.rememberChannel(prefs, FloatChannel.CHAT)
                                     val notes = StringBuilder()
                                     val ids = mutableListOf<String>()
                                     snapshot.forEachIndexed { i, it ->
@@ -1165,7 +1653,7 @@ private fun SendConfirmSheet(
                                 sentDone = true
                                 Outbox.clear()
                                 delay(600)
-                                onSent(sendAgentName, snapshot.size)
+                                onSent("$sendAgentName 已接手", "已发送 ${snapshot.size} 条")
                             }.onFailure {
                                 errorMsg = if (it is AuthExpired) "登录已失效" else "发送失败：${it.message}"
                             }
@@ -1183,6 +1671,13 @@ private fun SendConfirmSheet(
                             CircularProgressIndicator(Modifier.size(17.dp), strokeWidth = 2.dp, color = Color.White)
                             Spacer(Modifier.width(8.dp))
                             Text("发送中…", fontSize = 15.sp)
+                        }
+                        channel == FloatChannel.WORK -> {
+                            Text(
+                                if (items.size > 1) "发到该工作 (${items.size})" else "发到该工作",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
                         else -> {
                             Text(if (items.size > 1) "发送 ${items.size} 条" else "发送", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
