@@ -33,6 +33,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -86,6 +88,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Velocity
@@ -3027,7 +3030,7 @@ fun IssueScreen(
                                     }
                                 } else {
                                   Column(Modifier.fillMaxWidth()) {
-                                    // 弱化系统状态类记录：不抢焦点
+                                    // 弱化系统状态类记录：不抢焦点（任务初始目标与分享内容已统一归口至流首「任务源头卡」）
                                     Text(
                                         "${WorkText.activityText(e)} · ${timeLabel(e.createdAt)}",
                                         fontSize = 10.5.sp,
@@ -3035,12 +3038,6 @@ fun IssueScreen(
                                         textAlign = TextAlign.Center,
                                         modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp)
                                     )
-                                    // 聊天分享建出的群：分享内容作为群里第一条，紧跟「创建」记录
-                                    val shareIss = issue
-                                    if (e.action == "created" && shareIss != null && shareIss.isChatShare && shareIss.description.isNotBlank()) {
-                                        Spacer(Modifier.height(10.dp))
-                                        SharedContentCard(api, shareIss.description)
-                                    }
                                   }
                                 }
                             }
@@ -3056,6 +3053,25 @@ fun IssueScreen(
                                             .clip(RoundedCornerShape(8.dp))
                                             .clickable { visibleLimit = (visibleLimit + 25).coerceAtMost(allWithLocal.size) }
                                             .padding(vertical = 8.dp)
+                                    )
+                                }
+                            } else if (iss != null && iss.description.isNotBlank()) {
+                                // 方案 B：固定作为消息流最开端的第 0 条「任务源头卡」（reverseLayout 尾项即视觉最顶部）
+                                item(key = "task_origin_card_${iss.id}") {
+                                    TaskOriginStreamCard(
+                                        api = api,
+                                        iss = iss,
+                                        onExpandPinTop = {
+                                            scope.launch {
+                                                val startMs = System.currentTimeMillis()
+                                                while (System.currentTimeMillis() - startMs < 360L) {
+                                                    withFrameNanos { }
+                                                    if (listState.canScrollForward) {
+                                                        listState.scrollBy(24_000f)
+                                                    }
+                                                }
+                                            }
+                                        }
                                     )
                                 }
                             }
@@ -3099,6 +3115,94 @@ fun IssueScreen(
                         val density = LocalDensity.current
                         val topMarginPx = remember(density) { with(density) { 12.dp.roundToPx() } }
                         val showBtn = (showJumpBottom || hasUnreadNew) && allWithLocal.isNotEmpty()
+
+                        // 长消息时顶部轻浮标回看「⇡ 任务目标」：仅当有任务说明且流首源头卡未在当前视口内时显现
+                        val originCardKey = iss?.id?.let { "task_origin_card_$it" }
+                        val showJumpOrigin by remember(iss?.id, iss?.description, allWithLocal.size, visibleLimit, mentionPanelOpen) {
+                            derivedStateOf {
+                                val hasDesc = iss != null && iss.description.isNotBlank()
+                                if (!hasDesc || mentionPanelOpen || originCardKey == null) {
+                                    false
+                                } else {
+                                    val visKeys = listState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String }
+                                    val originVisible = originCardKey in visKeys
+                                    !originVisible && (allWithLocal.size > visibleLimit || listState.canScrollForward)
+                                }
+                            }
+                        }
+                        val topFadeAlpha by animateFloatAsState(
+                            targetValue = if (showJumpOrigin) 1f else 0f,
+                            animationSpec = tween(180),
+                            label = "workTopFade"
+                        )
+                        if (topFadeAlpha > 0f) {
+                            Box(
+                                Modifier
+                                    .align(Alignment.TopCenter)
+                                    .fillMaxWidth()
+                                    .height(52.dp)
+                                    .graphicsLayer { alpha = topFadeAlpha }
+                                    .background(
+                                        Brush.verticalGradient(
+                                            0f to Brand.SurfaceAlt,
+                                            0.50f to Brand.SurfaceAlt.copy(alpha = 0.88f),
+                                            1f to Brand.SurfaceAlt.copy(alpha = 0f)
+                                        )
+                                    )
+                            )
+                        }
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = showJumpOrigin,
+                            enter = fadeIn(tween(160)) + slideInVertically(spring(dampingRatio = 0.82f, stiffness = 460f)) { -it / 2 },
+                            exit = fadeOut(tween(130)) + slideOutVertically(tween(130)) { -it / 2 },
+                            modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp)
+                        ) {
+                            Row(
+                                Modifier
+                                    .shadow(3.dp, CircleShape, ambientColor = Color(0x160C0D10), spotColor = Color(0x1E0C0D10))
+                                    .clip(CircleShape)
+                                    .background(Color.White)
+                                    .border(0.65.dp, Color(0xFFDCE2F0), CircleShape)
+                                    .clickable {
+                                        botView.tickHaptic()
+                                        dismissKeyboard()
+                                        scope.launch {
+                                            if (visibleLimit < allWithLocal.size) {
+                                                visibleLimit = allWithLocal.size
+                                                withFrameNanos { }
+                                            }
+                                            val totalCnt = listState.layoutInfo.totalItemsCount
+                                            if (totalCnt > 0) {
+                                                val originIdx = totalCnt - 1
+                                                listState.animateScrollToItem(originIdx, 0)
+                                                withFrameNanos { }
+                                                if (listState.canScrollForward) {
+                                                    listState.animateScrollBy(24_000f)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    .padding(start = 9.dp, end = 11.dp, top = 5.5.dp, bottom = 5.5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.KeyboardArrowDown,
+                                    contentDescription = "查看任务目标",
+                                    tint = Color(0xFF3B5BFF),
+                                    modifier = Modifier
+                                        .size(15.dp)
+                                        .graphicsLayer { rotationZ = 180f }
+                                )
+                                Text(
+                                    "查看任务目标",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Brand.Navy,
+                                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                                )
+                            }
+                        }
 
                         // 未在底部时，正文在输入框上方柔和淡出，居中的回底按钮落在淡出区里不压字
                         val fadeAlpha by animateFloatAsState(
@@ -3254,6 +3358,7 @@ fun IssueScreen(
                             currentChapterIndex = currentWorkChapterIdx,
                             canScroll = workCanScroll,
                             isScrolling = listState.isScrollInProgress,
+                            bezelSettled = !showDrawer && !showRoundtable && !workDeckOpen && workDeckProgress.value < 0.01f,
                             onJump = { chap ->
                                 dismissKeyboard()
                                 val targetListIdx = (allWithLocal.lastIndex - chap.targetIndex).coerceAtLeast(0)
@@ -6264,31 +6369,112 @@ fun CountBadge(n: Int, modifier: Modifier = Modifier, bg: Color = Brand.Danger) 
 
 /** 群聊页顶部的「分享内容」卡片：默认折叠，可展开全文。 */
 @Composable
-private fun SharedContentCard(api: Api, description: String) {
-    var expanded by remember(description) { mutableStateOf(false) }
-    val long = description.length > 360 || description.count { it == '\n' } > 10
+private fun TaskOriginStreamCard(
+    api: Api,
+    iss: IssueBrief,
+    onExpandPinTop: () -> Unit = {},
+) {
+    val desc = iss.description.trim()
+    if (desc.isEmpty()) return
+    var expanded by remember(iss.id, desc.length) { mutableStateOf(false) }
+    val long = remember(desc) {
+        desc.length > 180 || desc.count { it == '\n' } > 4 || desc.contains("![") || desc.contains("```")
+    }
+    val curSt = iss.status.ifEmpty { "todo" }
+    val dotColor = when (curSt) {
+        "todo", "backlog" -> Color(0xFF9AA1B2)
+        "in_progress" -> Brand.Navy
+        "in_review" -> Color(0xFF3B5BFF)
+        "blocked" -> Color(0xFFD97706)
+        "done" -> Brand.Success
+        "cancelled" -> Color(0xFFB4B9C6)
+        else -> Brand.Muted
+    }
+    val creatorLabel = remember(iss.creatorType, iss.creatorId) {
+        if (iss.creatorId.isNotEmpty()) {
+            "${foldDisplayName(WorkText.actorName(iss.creatorType, iss.creatorId), 10)} 发起"
+        } else ""
+    }
+    val cardShape = RoundedCornerShape(14.dp)
+
     Column(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(cardShape)
             .background(Color.White)
-            .border(0.8.dp, Color(0xFFE3E6EE), RoundedCornerShape(14.dp))
+            .border(0.7.dp, Color(0xFFE3E7F0), cardShape)
+            .then(
+                if (long && !expanded) {
+                    Modifier.clickable {
+                        expanded = true
+                        onExpandPinTop()
+                    }
+                } else Modifier
+            )
             .padding(horizontal = 13.dp, vertical = 11.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            AppIcons.ShareOut(Brand.Muted, 14.dp)
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                Modifier
+                    .size(6.5.dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
+            )
             Spacer(Modifier.width(6.dp))
-            Text("分享内容", fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = Brand.Muted)
+            Text(
+                if (iss.isChatShare) "任务源头 · 分享内容" else "任务目标",
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Brand.Navy,
+                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+            )
+            Text(
+                " · ${WorkText.statusLabel(curSt, iss.statusName)}",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                color = if (curSt == "in_review") Color(0xFF3B5BFF) else Brand.Muted,
+                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+            )
+            Spacer(Modifier.weight(1f))
+            if (creatorLabel.isNotEmpty()) {
+                Text(
+                    creatorLabel,
+                    fontSize = 10.5.sp,
+                    color = Brand.Subtle,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                )
+            }
+            if (long && expanded) {
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "收起",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Brand.Navy,
+                    modifier = Modifier.pressOutset(6.dp, 2.dp, RoundedCornerShape(6.dp)) { expanded = false }
+                )
+            }
         }
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(7.dp))
         CollapsibleContentBox(
             collapsible = long,
             expanded = expanded,
-            onToggle = { expanded = !expanded },
+            onToggle = {
+                val next = !expanded
+                expanded = next
+                if (next) onExpandPinTop()
+            },
             fadeColor = Color.White,
-            collapsedMaxHeight = 240.dp
+            collapsedMaxHeight = 112.dp,
+            expandLabel = "展开全部说明",
+            collapseLabel = "收起说明"
         ) {
-            SelectionContainer { Markdown(description, api = api) }
+            SelectionContainer { Markdown(desc, api = api) }
         }
     }
 }

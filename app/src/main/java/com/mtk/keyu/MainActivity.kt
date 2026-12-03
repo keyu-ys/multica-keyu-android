@@ -1981,11 +1981,21 @@ fun ChatHome(
                             listState.canScrollForward || listState.canScrollBackward
                         }
                     }
+                    val chatBezelSettled by remember {
+                        derivedStateOf {
+                            pagerState.currentPage == 0 &&
+                                !pagerState.isScrollInProgress &&
+                                abs(pagerState.currentPageOffsetFraction) < 0.004f &&
+                                !drawerShowing &&
+                                !spaceOpen
+                        }
+                    }
                     TimelineRadarOverlay(
                         chapters = chatChapters,
                         currentChapterIndex = currentChatChapterIdx,
                         canScroll = chatListReady && chatCanScroll,
                         isScrolling = listState.isScrollInProgress,
+                        bezelSettled = chatBezelSettled,
                         onJump = { chap ->
                             dismissKeyboard()
                             userScrolledAt = System.currentTimeMillis()

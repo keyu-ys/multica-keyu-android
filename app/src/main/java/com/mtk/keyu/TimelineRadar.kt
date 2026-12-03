@@ -278,6 +278,7 @@ fun BoxScope.TimelineRadarOverlay(
     currentChapterIndex: Int,
     canScroll: Boolean,
     isScrolling: Boolean,
+    bezelSettled: Boolean = true,
     onJump: (RadarChapter) -> Unit,
 ) {
     var active by remember { mutableStateOf(false) }
@@ -523,8 +524,8 @@ fun BoxScope.TimelineRadarOverlay(
             )
         }
 
-        // 3. 平时态：右侧中偏上位置的极简细条（轻点弹出目录抽屉；按住上下拖进鱼眼雷达）
-        if (!overviewOpen) {
+        // 3. 平时态：右侧中偏上位置的极简细条（横向切页/抽屉开启时 0ms 瞬隐，绝不脱离屏幕右边缘跟滑到半空）
+        if (!overviewOpen && (bezelSettled || active)) {
             val handleHeightPx = with(density) { 140.dp.toPx() }
             // 停靠范围控制在容器上中区（10% ~ 34%），精准落在视觉舒适带、不沉底挡消息
             val minTopPx = (containerH * 0.10f).coerceAtLeast(with(density) { 16.dp.toPx() })
@@ -545,7 +546,6 @@ fun BoxScope.TimelineRadarOverlay(
                             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                             val curList = latestChapters
                             if (curList.isEmpty() || containerH <= 0) return@awaitEachGesture
-                            down.consume()
                             val downWallMs = System.currentTimeMillis()
                             var dragged = false
                             var radarShown = false
@@ -580,9 +580,16 @@ fun BoxScope.TimelineRadarOverlay(
                                     continue
                                 }
                                 val change = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                val dx = change.position.x - down.position.x
+                                val dy = change.position.y - down.position.y
+                                val moveDist = (change.position - down.position).getDistance()
+
+                                // 横向滑页优先让行：未进入雷达态前若明显横向滑动，立即放行给外层 HorizontalPager
+                                if (!radarShown && moveDist > tapSlopPx && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.2f) {
+                                    break
+                                }
                                 change.consume()
 
-                                val moveDist = (change.position - down.position).getDistance()
                                 if (!dragged && moveDist > tapSlopPx) {
                                     dragged = true
                                 }
