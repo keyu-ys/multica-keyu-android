@@ -122,6 +122,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.abs
 
@@ -244,8 +245,17 @@ object WorkText {
 
 data class InboxGroup(
     val key: String,
+    val rootIssueId: String,
+    val rootTitle: String,
+    val rootIdentifier: String,
     val latest: InboxItem,
     val items: List<InboxItem>,
+    val isMultiBranch: Boolean = false,
+    val branchCount: Int = 0,
+    val pendingReviewCount: Int = 0,
+    val activeSubCount: Int = 0,
+    val memberIssueIds: Set<String> = emptySet(),
+    val unreadIssueIds: Set<String> = emptySet(),
 ) {
     val unread get() = items.count { !it.read }
 }
@@ -277,10 +287,67 @@ fun mergeMyShares(inbox: List<InboxItem>, shares: List<ChatShare>, myId: String,
     return real + synth
 }
 
+/**
+ * 严格以唯一「开端总目标（Root Issue）」单行归拢收件箱动态：
+ * 同一棵任务树下的主单、子单、孙单全部向上溯源汇聚至开端总目标名下，消除过程碎片刷屏；
+ * 同时基于同一份 items 源过滤，数学上严格保持「全部 ⊇ 与我相关」同源不变量。
+ */
 fun groupInbox(items: List<InboxItem>, relevantOnly: Boolean): List<InboxGroup> =
     items.filter { !relevantOnly || WorkText.isRelevant(it) }
-        .groupBy { it.issueId.ifEmpty { it.id } }
-        .map { (k, v) -> InboxGroup(k, v.maxBy { it.createdAt }, v.sortedByDescending { it.createdAt }) }
+        .groupBy { item ->
+            if (item.issueId.isEmpty()) item.id else WorkCache.resolveRootIssueId(item.issueId)
+        }
+        .map { (k, rawGroup) ->
+            val sorted = rawGroup.sortedByDescending { it.createdAt }
+            val latest = sorted.first()
+            if (latest.issueId.isEmpty()) {
+                InboxGroup(
+                    key = k,
+                    rootIssueId = "",
+                    rootTitle = latest.title,
+                    rootIdentifier = "",
+                    latest = latest,
+                    items = sorted,
+                )
+            } else {
+                val rootId = k
+                val rootRef = WorkCache.topologyRefs[rootId]
+                val rootItem = sorted.firstOrNull { it.issueId == rootId }
+                val rTitle = rootRef?.title?.takeIf { it.isNotBlank() }
+                    ?: rootItem?.title?.takeIf { it.isNotBlank() }
+                    ?: latest.title
+                val rIdent = rootRef?.identifier?.takeIf { it.isNotBlank() }
+                    ?: rootItem?.issueIdentifier?.takeIf { it.isNotBlank() }
+                    ?: latest.issueIdentifier
+                val descendants = WorkCache.descendantsOfRoot(rootId)
+                val memberIds = buildSet {
+                    add(rootId)
+                    sorted.forEach { if (it.issueId.isNotEmpty()) add(it.issueId) }
+                    descendants.forEach { add(it.id) }
+                }
+                val unreadIssIds = sorted.asSequence()
+                    .filter { !it.read && it.issueId.isNotEmpty() }
+                    .map { it.issueId }
+                    .toSet()
+                val branchCnt = (memberIds.size - 1).coerceAtLeast(descendants.size)
+                val pendingRevCnt = descendants.count { it.status == "in_review" }
+                val activeSubCnt = descendants.count { it.status == "in_progress" || it.status == "todo" }
+                InboxGroup(
+                    key = rootId,
+                    rootIssueId = rootId,
+                    rootTitle = rTitle,
+                    rootIdentifier = rIdent,
+                    latest = latest,
+                    items = sorted,
+                    isMultiBranch = branchCnt > 0,
+                    branchCount = branchCnt,
+                    pendingReviewCount = pendingRevCnt,
+                    activeSubCount = activeSubCnt,
+                    memberIssueIds = memberIds,
+                    unreadIssueIds = unreadIssIds,
+                )
+            }
+        }
         .sortedByDescending { it.latest.createdAt }
 
 fun workUnreadOf(items: List<InboxItem>, muted: Set<String> = AppState.mutedIssues.value): Int =
@@ -290,7 +357,7 @@ fun workUnreadOf(items: List<InboxItem>, muted: Set<String> = AppState.mutedIssu
 // 收件箱列表
 // ============================================================
 
-/** 构造 72% 活跃工作快切浮层的有序工作列表：与「全部」同源，按已完成未读 → 进行中（实时运行态）→ 当前 → 最近活跃排序。 */
+/** 构造 72% 活跃工作快切浮层的有序工作列表：与「全部」同源按开端总目标归拢，按已完成未读 → 进行中（实时运行态）→ 当前 → 最近活跃排序。 */
 internal fun buildActiveWorkDeckGroups(
     inboxItems: List<InboxItem>,
     activeTasks: Map<String, PendingTask>,
@@ -298,15 +365,17 @@ internal fun buildActiveWorkDeckGroups(
     currentIssueId: String,
 ): List<InboxGroup> =
     groupInbox(inboxItems, relevantOnly = false)
-        .filter { it.latest.issueId.isNotEmpty() }
+        .filter { it.rootIssueId.isNotEmpty() }
         .sortedWith(
             compareBy<InboxGroup> { g ->
-                val iid = g.latest.issueId
-                val running = iid in activeTasks || iid in childActiveTasks
+                val running = g.rootIssueId in activeTasks ||
+                    g.rootIssueId in childActiveTasks ||
+                    g.memberIssueIds.any { it in activeTasks }
+                val isCur = currentIssueId == g.rootIssueId || currentIssueId in g.memberIssueIds
                 when {
                     g.unread > 0 && !running -> 0
                     running -> 1
-                    iid == currentIssueId -> 2
+                    isCur -> 2
                     else -> 3
                 }
             }.thenByDescending { it.latest.createdAt }
@@ -326,6 +395,7 @@ fun WorkInbox(
     val ctx = LocalContext.current
     val prefs = remember { ctx.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE) }
     val scopeKey = remember(api.server, api.slug) { LocalStore.scopeOf(api, prefs) }
+    remember(scopeKey) { WorkCache.hydrateTopology(prefs, scopeKey); true }
     val scope = rememberCoroutineScope()
     var items by remember(scopeKey) {
         val initial = WorkCache.getInbox(scopeKey)
@@ -383,34 +453,88 @@ fun WorkInbox(
             val inboxDef = async(Dispatchers.IO) { runCatching { api.inbox() } }
             val sharesDef = async(Dispatchers.IO) { runCatching { api.myChatShares() }.getOrNull() }
             val inProgDef = async(Dispatchers.IO) { runCatching { api.inProgressIssues() }.getOrDefault(emptyList()) }
+            val recentTopoDef = async(Dispatchers.IO) { runCatching { api.recentIssueRefs(160) }.getOrDefault(emptyList()) }
             prep.await()
             val shares = sharesDef.await()?.also { WorkCache.myShares = it } ?: WorkCache.myShares
             myShareIds = shares.map { it.issueId }.toSet()
-            inboxDef.await().map { mergeMyShares(it, shares, myUserId, hiddenShares()) to inProgDef.await() }
+            inboxDef.await().map { Triple(mergeMyShares(it, shares, myUserId, hiddenShares()), inProgDef.await(), recentTopoDef.await()) }
         }
-        res.onSuccess { (rawList, inProgRefsList) ->
+        res.onSuccess { (rawList, inProgRefsList, recentTopoList) ->
+            WorkCache.mergeTopology(prefs, scopeKey, recentTopoList + inProgRefsList)
+            // 补齐收件箱条目向上的缺失父/祖父节点拓扑，确保任意孙子单都能 100% 溯源到唯一开端总目标
+            val inboxDistinctIds = rawList.mapNotNull { it.issueId.takeIf { id -> id.isNotEmpty() } }.distinct()
+            val fetchedMissing = mutableListOf<InProgressRef>()
+            coroutineScope {
+                var frontier = inboxDistinctIds.filter { !WorkCache.topologyRefs.containsKey(it) }.take(12)
+                var hop = 0
+                while (frontier.isNotEmpty() && hop++ < 4) {
+                    val briefs = frontier.map { mid ->
+                        async(Dispatchers.IO) { runCatching { api.issue(mid) }.getOrNull() }
+                    }.awaitAll().filterNotNull()
+                    val refs = briefs.map { b ->
+                        InProgressRef(
+                            id = b.id,
+                            parentId = b.parentIssueId,
+                            identifier = b.identifier,
+                            title = b.title,
+                            status = b.status,
+                            assigneeType = b.assigneeType,
+                            assigneeId = b.assigneeId,
+                        )
+                    }
+                    if (refs.isEmpty()) break
+                    fetchedMissing += refs
+                    refs.forEach { WorkCache.topologyRefs[it.id] = it }
+                    val nextParents = buildSet {
+                        inboxDistinctIds.forEach { cid ->
+                            var cur = cid
+                            var d = 0
+                            while (d++ < 4) {
+                                val pid = WorkCache.topologyRefs[cur]?.parentId.orEmpty()
+                                if (pid.isEmpty()) break
+                                if (!WorkCache.topologyRefs.containsKey(pid)) {
+                                    add(pid)
+                                    break
+                                }
+                                cur = pid
+                            }
+                        }
+                    }
+                    frontier = nextParents.take(10)
+                }
+            }
+            if (fetchedMissing.isNotEmpty()) {
+                WorkCache.mergeTopology(prefs, scopeKey, fetchedMissing)
+            }
+
             val list = WorkCache.applyRecentReads(rawList)
-            val inProg = inProgRefsList.map { it.id }.toSet()
-            val childrenByParent = inProgRefsList.filter { it.parentId.isNotEmpty() }.groupBy({ it.parentId }, { it.id })
+            val inProg = (inProgRefsList + recentTopoList.filter { it.status == "in_progress" }).map { it.id }.toSet()
+            val allKnownTopo = WorkCache.topologyRefs.values.toList()
+            val childrenByRoot = allKnownTopo
+                .filter { it.parentId.isNotEmpty() && it.status != "cancelled" }
+                .groupBy({ WorkCache.resolveRootIssueId(it.id) }, { it.id })
             if (list != items) items = list
             WorkCache.setInbox(scopeKey, list)
             inProgressIds = inProg
             WorkCache.inProgressIssueIds = inProg
             AppState.workUnread.intValue = workUnreadOf(list)
             error = ""
-            // 仅探测当前收件箱真实任务及其活跃子任务的实时运行态，避免全工作区无关任务污染状态或触发高频刷新
+            // 仅探测当前收件箱真实总目标及其活跃子任务的实时运行态
             val allGroups = groupInbox(list, relevantOnly = false)
-            val inboxIssueIds = allGroups.mapNotNull { it.latest.issueId.takeIf { id -> id.isNotEmpty() } }
-            val visibleIssueIds = inboxIssueIds.take(20)
-            val childProbePairs = visibleIssueIds.flatMap { pid ->
-                childrenByParent[pid].orEmpty().map { cid -> pid to cid }
+            val inboxRootIds = allGroups.mapNotNull { it.rootIssueId.takeIf { id -> id.isNotEmpty() } }
+            val visibleRootIds = inboxRootIds.take(18)
+            val childProbePairs = visibleRootIds.flatMap { rid ->
+                val famKids = (childrenByRoot[rid].orEmpty() + (allGroups.firstOrNull { it.rootIssueId == rid }?.memberIssueIds.orEmpty() - rid)).distinct()
+                famKids.filter { it in inProg }.map { cid -> rid to cid }
             }
             val probeIds = buildList {
-                addAll(visibleIssueIds)
-                inboxIssueIds.forEach { id -> if (id in inProg) add(id) }
+                addAll(visibleRootIds)
+                allGroups.forEach { g ->
+                    g.memberIssueIds.forEach { mid -> if (mid in inProg) add(mid) }
+                }
                 childProbePairs.forEach { add(it.second) }
             }.distinct().take(28)
-            watchedIssueIds = (inboxIssueIds + childProbePairs.map { it.second }).toSet()
+            watchedIssueIds = (allGroups.flatMap { it.memberIssueIds } + childProbePairs.map { it.second }).toSet()
             val gen = ++probeGen
             if (probeIds.isNotEmpty()) {
                 scope.launch {
@@ -449,10 +573,10 @@ fun WorkInbox(
                 activeTasks = emptyMap()
                 childActiveTasks = emptyMap()
             }
-            // 后台静默预取顶部未读/最新任务，点进去 0ms 秒开
+            // 后台静默预取顶部未读/最新总任务，点进去 0ms 秒开
             val topIds = groupInbox(list, relevantOnly = true).take(4)
                 .ifEmpty { allGroups.take(3) }
-                .mapNotNull { it.latest.issueId.takeIf { id -> id.isNotEmpty() } }
+                .mapNotNull { it.rootIssueId.takeIf { id -> id.isNotEmpty() } }
             scope.launch { WorkCache.prefetchIssues(api, scopeKey, topIds) }
         }.onFailure { e ->
             if (e is AuthExpired) onAuthExpired() else error = e.message ?: "加载失败"
@@ -491,7 +615,35 @@ fun WorkInbox(
         }
     }
 
-    val groups = remember(items, relevantOnly) { groupInbox(items, relevantOnly) }
+    val topoVer = WorkCache.topologyVersion.intValue
+    val groups = remember(items, relevantOnly, topoVer) { groupInbox(items, relevantOnly) }
+
+    fun markGroupFamilyRead(g: InboxGroup) {
+        val famIssueIds = g.memberIssueIds.ifEmpty { setOfNotNull(g.rootIssueId.takeIf { it.isNotEmpty() }) }
+        if (famIssueIds.isNotEmpty()) {
+            val allFamItemIds = items.filter { it.issueId in famIssueIds }.map { it.id }.toSet() + g.items.map { it.id }
+            val unreadByIssue = items
+                .filter { !it.read && it.issueId in famIssueIds }
+                .groupBy({ it.issueId }, { it.id })
+            items = WorkCache.markFamilyReadLocally(scopeKey, famIssueIds, allFamItemIds, items)
+            if (unreadByIssue.isNotEmpty()) {
+                scope.launch {
+                    io {
+                        unreadByIssue.forEach { (iid, uIds) ->
+                            api.markIssueInboxRead(iid, uIds)
+                        }
+                    }
+                }
+            }
+        } else {
+            val allGroupIds = g.items.map { it.id }.toSet()
+            val unreadIds = g.items.filter { !it.read }.map { it.id }
+            items = WorkCache.markReadLocally(scopeKey, "", allGroupIds, items)
+            if (unreadIds.isNotEmpty()) {
+                scope.launch { io { api.markIssueInboxRead("", unreadIds) } }
+            }
+        }
+    }
 
     Column(Modifier.fillMaxSize().background(Color.White)) {
         val filterView = LocalView.current
@@ -593,42 +745,49 @@ fun WorkInbox(
                     contentPadding = PaddingValues(bottom = 24.dp)
                 ) {
                     itemsIndexed(groups, key = { _, g -> g.key }) { idx, g ->
-                        val issId = g.latest.issueId
-                        val muteKey = issId.ifEmpty { g.key }
+                        val rootId = g.rootIssueId
+                        val muteKey = rootId.ifEmpty { g.key }
                         val openCard = {
-                            val targetIssueId = g.latest.issueId
-                            if (targetIssueId.isNotEmpty()) {
-                                val allGroupIds = items.filter { it.issueId == targetIssueId }.map { it.id }.toSet()
-                                val unreadIds = items.filter { !it.read && it.issueId == targetIssueId }.map { it.id }
-                                items = WorkCache.markReadLocally(scopeKey, targetIssueId, allGroupIds, items)
-                                if (unreadIds.isNotEmpty()) {
-                                    scope.launch { io { api.markIssueInboxRead(targetIssueId, unreadIds) } }
-                                }
-                            } else {
-                                val allGroupIds = g.items.map { it.id }.toSet()
-                                val unreadIds = g.items.filter { !it.read }.map { it.id }
-                                items = WorkCache.markReadLocally(scopeKey, "", allGroupIds, items)
-                                if (unreadIds.isNotEmpty()) {
-                                    scope.launch { io { api.markIssueInboxRead("", unreadIds) } }
-                                }
+                            if (g.isMultiBranch && rootId.isNotEmpty()) {
+                                MissionDirectFlowBridge.arm(
+                                    DirectFlowLaunchSpec(
+                                        rootIssueId = rootId,
+                                        focusIssueId = if (g.unread > 0) g.latest.issueId else null,
+                                        unreadIssueIds = g.unreadIssueIds,
+                                    )
+                                )
                             }
+                            markGroupFamilyRead(g)
                             onOpen(g)
                         }
                         SwipeArchiveRow(onArchive = {
-                            val ids = g.items.map { it.id }.toSet()
+                            val famIds = g.memberIssueIds
+                            val ids = if (famIds.isNotEmpty()) {
+                                items.filter { it.issueId in famIds }.map { it.id }.toSet() + g.items.map { it.id }
+                            } else {
+                                g.items.map { it.id }.toSet()
+                            }
                             items = items.filterNot { it.id in ids }
                             WorkCache.setInbox(scopeKey, items)
                             AppState.workUnread.intValue = workUnreadOf(items)
                             archiveIds(ids)
                         }) {
+                            val subActive = g.memberIssueIds.firstNotNullOfOrNull { mid ->
+                                if (mid != rootId) activeTasks[mid] else null
+                            } ?: rootId.takeIf { it.isNotEmpty() }?.let { childActiveTasks[it] }
                             InboxCard(
                                 g = g,
-                                inProgress = issId.isNotEmpty() && (issId in inProgressIds || g.latest.issueStatus == "in_progress"),
-                                activeTask = issId.takeIf { it.isNotEmpty() }?.let { activeTasks[it] },
-                                childActiveTask = issId.takeIf { it.isNotEmpty() }?.let { childActiveTasks[it] },
+                                inProgress = rootId.isNotEmpty() && (
+                                    rootId in inProgressIds ||
+                                        g.memberIssueIds.any { it in inProgressIds } ||
+                                        g.activeSubCount > 0 ||
+                                        g.latest.issueStatus == "in_progress"
+                                    ),
+                                activeTask = rootId.takeIf { it.isNotEmpty() }?.let { activeTasks[it] },
+                                childActiveTask = subActive,
                                 phaseOffset = (idx * 0.27f) % 1f,
                                 muted = muteKey in mutedIssues,
-                                mine = issId.isNotEmpty() && issId in myShareIds,
+                                mine = rootId.isNotEmpty() && (rootId in myShareIds || g.memberIssueIds.any { it in myShareIds }),
                                 onLongPress = { menuGroup = g },
                                 onClick = openCard
                             )
@@ -640,13 +799,13 @@ fun WorkInbox(
     }
 
     menuGroup?.let { g ->
-        val muteKey = g.latest.issueId.ifEmpty { g.key }
+        val muteKey = g.rootIssueId.ifEmpty { g.key }
         val isMuted = muteKey in mutedIssues
         InboxGroupActionSheet(
-            title = g.latest.title.ifEmpty { "（无标题）" },
+            title = g.rootTitle.ifEmpty { g.latest.title.ifEmpty { "（无标题）" } },
             muted = isMuted,
             hasUnread = g.unread > 0,
-            canShare = g.latest.issueId.isNotEmpty(),
+            canShare = g.rootIssueId.isNotEmpty(),
             onShare = {
                 menuGroup = null
                 shareGroup = g
@@ -660,23 +819,16 @@ fun WorkInbox(
                 menuGroup = null
             },
             onMarkRead = {
-                val targetIssueId = g.latest.issueId
-                val allIds = if (targetIssueId.isNotEmpty()) {
-                    items.filter { it.issueId == targetIssueId }.map { it.id }.toSet()
-                } else {
-                    g.items.map { it.id }.toSet()
-                }
-                val unreadIds = if (targetIssueId.isNotEmpty()) {
-                    items.filter { !it.read && it.issueId == targetIssueId }.map { it.id }
-                } else {
-                    g.items.filter { !it.read }.map { it.id }
-                }
-                items = WorkCache.markReadLocally(scopeKey, targetIssueId, allIds, items)
-                scope.launch { io { api.markIssueInboxRead(targetIssueId, unreadIds) } }
+                markGroupFamilyRead(g)
                 menuGroup = null
             },
             onArchive = {
-                val ids = g.items.map { it.id }.toSet()
+                val famIds = g.memberIssueIds
+                val ids = if (famIds.isNotEmpty()) {
+                    items.filter { it.issueId in famIds }.map { it.id }.toSet() + g.items.map { it.id }
+                } else {
+                    g.items.map { it.id }.toSet()
+                }
                 items = items.filterNot { it.id in ids }
                 WorkCache.setInbox(scopeKey, items)
                 AppState.workUnread.intValue = workUnreadOf(items)
@@ -688,12 +840,13 @@ fun WorkInbox(
     }
 
     shareGroup?.let { g ->
-        val linkRef = g.latest.issueIdentifier.ifEmpty { g.latest.issueId }
+        val shareIssueId = g.rootIssueId.ifEmpty { g.latest.issueId }
+        val linkRef = g.rootIdentifier.ifEmpty { g.latest.issueIdentifier.ifEmpty { shareIssueId } }
         InAppShareSheet(
             api = api,
             prefs = prefs,
-            issueId = g.latest.issueId,
-            issueTitle = g.latest.title,
+            issueId = shareIssueId,
+            issueTitle = g.rootTitle.ifEmpty { g.latest.title },
             comment = null,
             shareUrl = api.issueWebUrl(linkRef),
             onDismiss = { shareGroup = null },
@@ -756,6 +909,9 @@ object WorkCache {
     @Volatile var activeTasksByIssue: Map<String, List<PendingTask>> = emptyMap()
     @Volatile var childActiveTasks: Map<String, PendingTask> = emptyMap()
     @Volatile var liveStepByTaskId: Map<String, String> = emptyMap()
+    val topologyRefs = java.util.concurrent.ConcurrentHashMap<String, InProgressRef>()
+    val topologyVersion = mutableIntStateOf(0)
+    @Volatile private var hydratedTopoScope: String = ""
     private val issues = java.util.concurrent.ConcurrentHashMap<String, IssueBrief>()
     private val timelines = java.util.concurrent.ConcurrentHashMap<String, List<TimelineEntry>>()
     private val lastSyncedMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
@@ -811,17 +967,106 @@ object WorkCache {
         issueId: String,
         itemIds: Collection<String>,
         base: List<InboxItem> = items,
+    ): List<InboxItem> = markFamilyReadLocally(
+        scope = scope,
+        issueIds = if (issueId.isEmpty()) emptySet() else setOf(issueId),
+        itemIds = itemIds,
+        base = base,
+    )
+
+    fun markFamilyReadLocally(
+        scope: String,
+        issueIds: Set<String>,
+        itemIds: Collection<String>,
+        base: List<InboxItem> = items,
     ): List<InboxItem> {
         val now = System.currentTimeMillis()
-        if (issueId.isNotEmpty()) recentlyReadAt["issue:$issueId"] = now
+        issueIds.forEach { if (it.isNotEmpty()) recentlyReadAt["issue:$it"] = now }
         itemIds.forEach { if (it.isNotEmpty()) recentlyReadAt[it] = now }
         val idSet = itemIds.toSet()
         val updated = base.map {
-            if (it.id in idSet || (issueId.isNotEmpty() && it.issueId == issueId)) it.copy(read = true) else it
+            if (it.id in idSet || (it.issueId.isNotEmpty() && it.issueId in issueIds)) it.copy(read = true) else it
         }
         setInbox(scope, updated)
         AppState.workUnread.intValue = workUnreadOf(updated)
         return updated
+    }
+
+    fun resolveRootIssueId(issueId: String): String {
+        if (issueId.isEmpty()) return ""
+        var cur = issueId
+        val seen = HashSet<String>()
+        var hops = 0
+        while (hops++ < 5 && seen.add(cur)) {
+            val pid = topologyRefs[cur]?.parentId.orEmpty()
+            if (pid.isEmpty()) break
+            cur = pid
+        }
+        return cur
+    }
+
+    fun descendantsOfRoot(rootId: String): List<InProgressRef> {
+        if (rootId.isEmpty() || topologyRefs.isEmpty()) return emptyList()
+        return topologyRefs.values.filter { ref ->
+            ref.id != rootId && ref.status != "cancelled" && resolveRootIssueId(ref.id) == rootId
+        }
+    }
+
+    fun hydrateTopology(prefs: android.content.SharedPreferences, scope: String) {
+        if (scope.isEmpty() || hydratedTopoScope == scope) return
+        hydratedTopoScope = scope
+        val raw = prefs.getString("mission_topo_$scope", "").orEmpty()
+        if (raw.isBlank()) return
+        runCatching {
+            val arr = JSONArray(raw)
+            var added = false
+            for (idx in 0 until arr.length()) {
+                val o = arr.optJSONObject(idx) ?: continue
+                val id = o.optString("id").trim()
+                if (id.isEmpty()) continue
+                topologyRefs[id] = InProgressRef(
+                    id = id,
+                    parentId = o.optString("p"),
+                    identifier = o.optString("k"),
+                    title = o.optString("t"),
+                    status = o.optString("s", "in_progress"),
+                )
+                added = true
+            }
+            if (added) topologyVersion.intValue++
+        }
+    }
+
+    fun mergeTopology(prefs: android.content.SharedPreferences?, scope: String, refs: Collection<InProgressRef>) {
+        if (refs.isEmpty()) return
+        var changed = false
+        for (r in refs) {
+            if (r.id.isEmpty()) continue
+            val prev = topologyRefs[r.id]
+            if (prev != r) {
+                topologyRefs[r.id] = r
+                changed = true
+            }
+        }
+        if (changed) {
+            topologyVersion.intValue++
+            if (prefs != null && scope.isNotEmpty()) {
+                runCatching {
+                    val arr = JSONArray()
+                    topologyRefs.values.take(360).forEach { r ->
+                        arr.put(
+                            JSONObject()
+                                .put("id", r.id)
+                                .put("p", r.parentId)
+                                .put("k", r.identifier)
+                                .put("t", r.title)
+                                .put("s", r.status)
+                        )
+                    }
+                    prefs.edit().putString("mission_topo_$scope", arr.toString()).apply()
+                }
+            }
+        }
     }
 
     fun applyRecentReads(list: List<InboxItem>): List<InboxItem> {
@@ -868,6 +1113,22 @@ object WorkCache {
 
     fun setIssue(scope: String, iss: IssueBrief) {
         issues["$scope|${iss.id}"] = iss
+        if (iss.id.isNotEmpty()) {
+            val prev = topologyRefs[iss.id]
+            val nextRef = InProgressRef(
+                id = iss.id,
+                parentId = iss.parentIssueId,
+                identifier = iss.identifier,
+                title = iss.title,
+                status = iss.status,
+                assigneeType = iss.assigneeType,
+                assigneeId = iss.assigneeId,
+            )
+            if (prev != nextRef) {
+                topologyRefs[iss.id] = nextRef
+                topologyVersion.intValue++
+            }
+        }
         LocalStore.saveIssue(scope, iss)
     }
 
@@ -917,6 +1178,9 @@ object WorkCache {
         activeTasksByIssue = emptyMap()
         childActiveTasks = emptyMap()
         liveStepByTaskId = emptyMap()
+        topologyRefs.clear()
+        hydratedTopoScope = ""
+        topologyVersion.intValue++
         issues.clear()
         timelines.clear()
         lastSyncedMs.clear()
@@ -1155,13 +1419,35 @@ internal fun InboxCard(
             ) {
                 val avatarName = if (agentWorking && workingAgentObj != null) workingAgentObj.name else actor
                 val avatarUrl = if (agentWorking && workingAgentObj != null) workingAgentObj.avatarUrl else WorkText.actorAvatar(i.actorType, i.actorId)
-                Avatar(avatarName, avatarUrl, size = if (cardStyle) 42.dp else 44.dp)
+                val avaSize = if (cardStyle) 42.dp else 44.dp
+                Box(Modifier.size(avaSize)) {
+                    Avatar(avatarName, avatarUrl, size = avaSize)
+                    if (g.isMultiBranch) {
+                        Box(
+                            Modifier
+                                .align(Alignment.BottomEnd)
+                                .size(16.dp)
+                                .clip(CircleShape)
+                                .background(Color.White)
+                                .padding(1.3.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFEEF2FF)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Image(
+                                painter = painterResource(R.drawable.ic_rt_flow),
+                                contentDescription = null,
+                                modifier = Modifier.size(10.dp)
+                            )
+                        }
+                    }
+                }
                 Spacer(Modifier.width(if (cardStyle) 11.dp else 12.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            i.title.ifEmpty { "（无标题）" },
+                            g.rootTitle.ifEmpty { i.title.ifEmpty { "（无标题）" } },
                             fontSize = 15.sp,
                             lineHeight = 20.sp,
                             fontWeight = if (unread || agentWorking) FontWeight.SemiBold else FontWeight.Medium,
@@ -1235,9 +1521,37 @@ internal fun InboxCard(
                             modifier = Modifier.weight(1f)
                         )
                     } else {
+                        if (g.isMultiBranch && g.branchCount > 0) {
+                            val highlightReview = g.pendingReviewCount > 0
+                            val pillLabel = when {
+                                g.pendingReviewCount > 0 -> "${g.branchCount}支线 · ${g.pendingReviewCount}待验"
+                                g.activeSubCount > 0 -> "${g.branchCount}支线 · ${g.activeSubCount}推进"
+                                else -> "${g.branchCount}支线"
+                            }
+                            Box(
+                                Modifier
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(if (highlightReview) Color(0xFFEEF2FF) else Color(0xFFF0F3FA))
+                                    .padding(horizontal = 5.5.dp, vertical = 1.5.dp)
+                            ) {
+                                Text(
+                                    pillLabel,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (highlightReview) Color(0xFF3B5BFF) else Brand.Navy,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    style = TextStyle(platformStyle = noFontPad)
+                                )
+                            }
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        val subTail = if (i.issueId.isNotEmpty() && i.issueId != g.rootIssueId && preview == null && i.title.isNotBlank()) {
+                            i.title
+                        } else preview
                         val summaryLine = when {
                             preview != null && i.type in setOf("new_comment", "mentioned") -> "$actor：$preview"
-                            else -> "$actor ${WorkText.inboxVerb(i)}" + (preview?.let { "：$it" } ?: "")
+                            else -> "$actor ${WorkText.inboxVerb(i)}" + (subTail?.let { "：$it" } ?: "")
                         }
                         Text(
                             summaryLine,
@@ -1487,9 +1801,17 @@ fun IssueScreen(
     var loading by remember(issueId) { mutableStateOf(entries.isEmpty()) }
     var error by remember(issueId) { mutableStateOf("") }
     var showDrawer by remember(issueId) { mutableStateOf(false) }
-    var showRoundtable by remember(issueId) { mutableStateOf(false) }
-    var returnFlowFocusKey by remember(issueId) { mutableStateOf(MissionReturnBridge.consume(issueId)) }
-    var initialFlowFocusKey by remember(issueId) { mutableStateOf<String?>(null) }
+    val directFlowSpec = remember(issueId) { MissionDirectFlowBridge.consume(issueId) }
+    val initialReturnSpec = remember(issueId) { MissionReturnBridge.consume(issueId) }
+    var directRootMode by remember(issueId) { mutableStateOf(directFlowSpec != null) }
+    var showRoundtable by remember(issueId) { mutableStateOf(directFlowSpec != null) }
+    var sessionUnreadIssueIds by remember(issueId) {
+        mutableStateOf(directFlowSpec?.unreadIssueIds ?: initialReturnSpec?.unreadIssueIds.orEmpty())
+    }
+    var returnFlowSpecState by remember(issueId) { mutableStateOf(initialReturnSpec) }
+    var initialFlowFocusKey by remember(issueId) {
+        mutableStateOf(directFlowSpec?.focusIssueId?.takeIf { it.isNotEmpty() }?.let { "issue:$it" })
+    }
     var originChain by remember(issueId) { mutableStateOf<List<IssueBrief>>(emptyList()) }
     var rootChildren by remember(issueId) { mutableStateOf<List<ChildIssueBrief>>(emptyList()) }
     var flashEntryId by remember(issueId) { mutableStateOf<String?>(null) }
@@ -2071,11 +2393,13 @@ fun IssueScreen(
         }
     }
 
-    // 返回键优先级：全屏全局脉络 → 活跃工作浮层 → 右侧抽屉 → @ 面板 → 回复引用条 → 返回脉络记忆点 → 退出任务页
+    // 返回键优先级：三级正序闭环（子单对话 → 全局脉络 → 工作列表）
     BackHandler(onBack = {
         dismissKeyboard()
         when {
-            showRoundtable -> showRoundtable = false
+            showRoundtable -> {
+                if (directRootMode) onBack() else showRoundtable = false
+            }
             workDeckOpen || workDeckProgress.value > 0.05f -> closeWorkDeck()
             showDrawer -> showDrawer = false
             mentionPanelOpen -> {
@@ -2083,9 +2407,11 @@ fun IssueScreen(
                 dismissedAtInput = input
             }
             replyTo != null -> replyTo = null
-            returnFlowFocusKey != null -> {
-                initialFlowFocusKey = returnFlowFocusKey
-                returnFlowFocusKey = null
+            returnFlowSpecState != null -> {
+                val spec = returnFlowSpecState!!
+                initialFlowFocusKey = spec.focusNodeKey
+                if (spec.fromDirectRootMode) directRootMode = true
+                returnFlowSpecState = null
                 showRoundtable = true
             }
             else -> onBack()
@@ -2162,7 +2488,7 @@ fun IssueScreen(
 
     val deckP = workDeckProgress.value.coerceIn(0f, 1f)
     val rtDepthP by animateFloatAsState(
-        targetValue = if (showRoundtable) 1f else 0f,
+        targetValue = if (showRoundtable && !directRootMode) 1f else 0f,
         animationSpec = spring(dampingRatio = 0.84f, stiffness = 360f),
         label = "rt_recess"
     )
@@ -2170,7 +2496,7 @@ fun IssueScreen(
     Box(
         Modifier
             .fillMaxSize()
-            .background(if (recessP > 0.004f || workDeckOpen || showRoundtable) Color(0xFF141720) else Color.White)
+            .background(if (recessP > 0.004f || workDeckOpen || (showRoundtable && !directRootMode)) Color(0xFF141720) else Color.White)
     ) {
         Column(
             Modifier
@@ -2199,7 +2525,7 @@ fun IssueScreen(
                     .padding(start = 4.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (returnFlowFocusKey != null) {
+                if (returnFlowSpecState != null) {
                     Row(
                         Modifier
                             .padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 4.dp)
@@ -2209,8 +2535,10 @@ fun IssueScreen(
                             .clickable {
                                 rootView.tickHaptic()
                                 dismissKeyboard()
-                                initialFlowFocusKey = returnFlowFocusKey
-                                returnFlowFocusKey = null
+                                val spec = returnFlowSpecState!!
+                                initialFlowFocusKey = spec.focusNodeKey
+                                if (spec.fromDirectRootMode) directRootMode = true
+                                returnFlowSpecState = null
                                 showRoundtable = true
                             }
                             .padding(horizontal = 10.dp, vertical = 6.dp),
@@ -3311,16 +3639,44 @@ fun IssueScreen(
                     onBack()
                 },
                 onSelectWork = { g ->
-                    val targetId = g.latest.issueId
+                    val targetId = g.rootIssueId.ifEmpty { g.latest.issueId }
                     closeWorkDeck()
-                    if (targetId.isNotEmpty() && targetId != issueId) {
-                        val allIds = WorkCache.items.filter { it.issueId == targetId }.map { it.id }
-                        val unreadIds = WorkCache.items.filter { !it.read && it.issueId == targetId }.map { it.id }
-                        WorkCache.markReadLocally(scopeKey, targetId, allIds)
-                        if (unreadIds.isNotEmpty()) {
-                            scope.launch { io { api.markIssueInboxRead(targetId, unreadIds) } }
+                    if (targetId.isNotEmpty()) {
+                        val famIds = g.memberIssueIds.ifEmpty { setOf(targetId) }
+                        val allIds = WorkCache.items.filter { it.issueId in famIds }.map { it.id }
+                        val unreadByIss = WorkCache.items
+                            .filter { !it.read && it.issueId in famIds }
+                            .groupBy({ it.issueId }, { it.id })
+                        if (g.isMultiBranch) {
+                            MissionDirectFlowBridge.arm(
+                                DirectFlowLaunchSpec(
+                                    rootIssueId = targetId,
+                                    focusIssueId = if (g.unread > 0) g.latest.issueId else null,
+                                    unreadIssueIds = g.unreadIssueIds,
+                                )
+                            )
                         }
-                        onSwitchIssue(targetId, g.latest.title, g.latest.issueIdentifier)
+                        WorkCache.markFamilyReadLocally(scopeKey, famIds, allIds)
+                        if (unreadByIss.isNotEmpty()) {
+                            scope.launch {
+                                io {
+                                    unreadByIss.forEach { (iid, uIds) ->
+                                        api.markIssueInboxRead(iid, uIds)
+                                    }
+                                }
+                            }
+                        }
+                        if (targetId == issueId && g.isMultiBranch) {
+                            directRootMode = true
+                            sessionUnreadIssueIds = g.unreadIssueIds
+                            showRoundtable = true
+                        } else if (targetId != issueId) {
+                            onSwitchIssue(
+                                targetId,
+                                g.rootTitle.ifEmpty { g.latest.title },
+                                g.rootIdentifier.ifEmpty { g.latest.issueIdentifier }
+                            )
+                        }
                     }
                 }
             )
@@ -3365,9 +3721,19 @@ fun IssueScreen(
             activeChildTasks = activeChildTasks,
             originChain = originChain,
             rootChildren = rootChildren,
+            directRootMode = directRootMode,
+            unreadIssueIds = sessionUnreadIssueIds,
             initialFocusKey = initialFlowFocusKey,
             onConsumedInitialFocus = { initialFlowFocusKey = null },
-            onArmSameIssueReturn = { focusKey -> returnFlowFocusKey = focusKey },
+            onClearUnreadIssue = { clearedId -> sessionUnreadIssueIds = sessionUnreadIssueIds - clearedId },
+            onArmSameIssueReturn = { focusKey ->
+                returnFlowSpecState = ReturnToFlowSpec(
+                    focusNodeKey = focusKey,
+                    fromDirectRootMode = directRootMode,
+                    unreadIssueIds = sessionUnreadIssueIds,
+                )
+            },
+            onExitDirectRoot = { onBack() },
             onDismiss = { showRoundtable = false },
             onDiveToEntry = { entryId ->
                 if (entryId.isNullOrEmpty()) {
@@ -5313,7 +5679,8 @@ private fun ActiveWorkDeckOverlay(
     val p = progress.coerceIn(0f, 1f)
     val density = LocalDensity.current
     val listState = rememberLazyListState()
-    val groups = remember(WorkCache.items, WorkCache.activeTasks, WorkCache.childActiveTasks, currentIssueId) {
+    val topoVer = WorkCache.topologyVersion.intValue
+    val groups = remember(WorkCache.items, WorkCache.activeTasks, WorkCache.childActiveTasks, currentIssueId, topoVer) {
         buildActiveWorkDeckGroups(
             inboxItems = WorkCache.items,
             activeTasks = WorkCache.activeTasks,
@@ -5436,18 +5803,23 @@ private fun ActiveWorkDeckOverlay(
                     contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 18.dp),
                     verticalArrangement = Arrangement.spacedBy(9.dp)
                 ) {
-                    itemsIndexed(groups, key = { _, g -> g.latest.issueId.ifEmpty { g.key } }) { idx, g ->
-                        val iid = g.latest.issueId
-                        val act = WorkCache.activeTasks[iid]
-                        val childAct = WorkCache.childActiveTasks[iid]
+                    itemsIndexed(groups, key = { _, g -> g.rootIssueId.ifEmpty { g.key } }) { idx, g ->
+                        val rid = g.rootIssueId
+                        val act = WorkCache.activeTasks[rid]
+                        val childAct = g.memberIssueIds.firstNotNullOfOrNull { mid ->
+                            if (mid != rid) WorkCache.activeTasks[mid] else null
+                        } ?: WorkCache.childActiveTasks[rid]
                         InboxCard(
                             g = g,
-                            inProgress = iid in WorkCache.inProgressIssueIds || g.latest.issueStatus == "in_progress",
+                            inProgress = rid in WorkCache.inProgressIssueIds ||
+                                g.memberIssueIds.any { it in WorkCache.inProgressIssueIds } ||
+                                g.activeSubCount > 0 ||
+                                g.latest.issueStatus == "in_progress",
                             activeTask = act,
                             childActiveTask = childAct,
                             phaseOffset = (idx * 0.27f) % 1f,
-                            muted = iid in mutedIssues,
-                            isCurrent = iid == currentIssueId,
+                            muted = rid in mutedIssues,
+                            isCurrent = currentIssueId == rid || currentIssueId in g.memberIssueIds,
                             cardStyle = true,
                             onClick = { onSelectWork(g) }
                         )

@@ -410,6 +410,7 @@ fun ChatHome(
             val activeCached = AppState.updateSessions(cachedSessions)
             AppState.recomputeUnreadCount(activeCached)
         }
+        WorkCache.hydrateTopology(prefs, scopeKey)
         val cachedInbox = WorkCache.getInbox(scopeKey)
         if (cachedInbox.isNotEmpty()) {
             AppState.workUnread.intValue = workUnreadOf(cachedInbox)
@@ -1685,7 +1686,20 @@ fun ChatHome(
                         relevantOnly = workRelevantOnly,
                         onRelevantChange = { workRelevantOnly = it; prefs.edit().putBoolean("work_relevant_only", it).apply() },
                         refreshKey = workRefreshKey,
-                        onOpen = { g -> if (g.latest.issueId.isNotEmpty()) issueStack = listOf(Triple(g.latest.issueId, g.latest.title, g.latest.issueIdentifier)) else AppState.showToast("该动态请在电脑端查看", MicroToastIcon.INFO) },
+                        onOpen = { g ->
+                            val openId = g.rootIssueId.ifEmpty { g.latest.issueId }
+                            if (openId.isNotEmpty()) {
+                                issueStack = listOf(
+                                    Triple(
+                                        openId,
+                                        g.rootTitle.ifEmpty { g.latest.title },
+                                        g.rootIdentifier.ifEmpty { g.latest.issueIdentifier }
+                                    )
+                                )
+                            } else {
+                                AppState.showToast("该动态请在电脑端查看", MicroToastIcon.INFO)
+                            }
+                        },
                         onAuthExpired = onAuthExpired
                     )
                 }

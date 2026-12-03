@@ -49,6 +49,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -267,17 +268,51 @@ internal object MissionWhisperBridge {
         if (issueId.isEmpty()) null else pending.remove(issueId)
 }
 
-internal object MissionReturnBridge {
-    private val pendingFocusByIssue = ConcurrentHashMap<String, String>()
+internal data class ReturnToFlowSpec(
+    val focusNodeKey: String,
+    val fromDirectRootMode: Boolean = false,
+    val unreadIssueIds: Set<String> = emptySet(),
+)
 
-    fun arm(targetIssueId: String, focusNodeKey: String) {
+internal object MissionReturnBridge {
+    private val pendingByIssue = ConcurrentHashMap<String, ReturnToFlowSpec>()
+
+    fun arm(
+        targetIssueId: String,
+        focusNodeKey: String,
+        fromDirectRootMode: Boolean = false,
+        unreadIssueIds: Set<String> = emptySet(),
+    ) {
         if (targetIssueId.isNotEmpty() && focusNodeKey.isNotEmpty()) {
-            pendingFocusByIssue[targetIssueId] = focusNodeKey
+            pendingByIssue[targetIssueId] = ReturnToFlowSpec(
+                focusNodeKey = focusNodeKey,
+                fromDirectRootMode = fromDirectRootMode,
+                unreadIssueIds = unreadIssueIds,
+            )
         }
     }
 
-    fun consume(issueId: String): String? =
-        if (issueId.isEmpty()) null else pendingFocusByIssue.remove(issueId)
+    fun consume(issueId: String): ReturnToFlowSpec? =
+        if (issueId.isEmpty()) null else pendingByIssue.remove(issueId)
+}
+
+internal data class DirectFlowLaunchSpec(
+    val rootIssueId: String,
+    val focusIssueId: String? = null,
+    val unreadIssueIds: Set<String> = emptySet(),
+)
+
+internal object MissionDirectFlowBridge {
+    private val pending = ConcurrentHashMap<String, DirectFlowLaunchSpec>()
+
+    fun arm(spec: DirectFlowLaunchSpec) {
+        if (spec.rootIssueId.isNotEmpty()) {
+            pending[spec.rootIssueId] = spec
+        }
+    }
+
+    fun consume(issueId: String): DirectFlowLaunchSpec? =
+        if (issueId.isEmpty()) null else pending.remove(issueId)
 }
 
 // ============================================================
@@ -978,9 +1013,13 @@ internal fun WorkRoundtableOverlay(
     activeChildTasks: List<Pair<ChildIssueBrief, PendingTask>>,
     originChain: List<IssueBrief>,
     rootChildren: List<ChildIssueBrief>,
+    directRootMode: Boolean = false,
+    unreadIssueIds: Set<String> = emptySet(),
     initialFocusKey: String? = null,
     onConsumedInitialFocus: () -> Unit = {},
+    onClearUnreadIssue: (String) -> Unit = {},
     onArmSameIssueReturn: (focusKey: String) -> Unit = {},
+    onExitDirectRoot: () -> Unit = {},
     onDismiss: () -> Unit,
     onDiveToEntry: (entryId: String?) -> Unit,
     onSwitchIssue: (targetIssueId: String, title: String, identifier: String) -> Unit,
@@ -992,12 +1031,16 @@ internal fun WorkRoundtableOverlay(
 
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(tween(200)) +
-            slideInVertically(spring(dampingRatio = 0.86f, stiffness = 380f)) { it / 10 } +
-            scaleIn(spring(dampingRatio = 0.86f, stiffness = 380f), initialScale = 0.96f),
-        exit = fadeOut(tween(160)) +
-            slideOutVertically(tween(160)) { it / 12 } +
-            scaleOut(tween(160), targetScale = 0.97f),
+        enter = if (directRootMode) {
+            fadeIn(tween(90))
+        } else {
+            fadeIn(tween(200)) +
+                slideInVertically(spring(dampingRatio = 0.86f, stiffness = 380f)) { it / 10 } +
+                scaleIn(spring(dampingRatio = 0.86f, stiffness = 380f), initialScale = 0.96f)
+        },
+        exit = fadeOut(tween(150)) +
+            slideOutVertically(tween(150)) { it / 12 } +
+            scaleOut(tween(150), targetScale = 0.97f),
         modifier = Modifier.fillMaxSize().zIndex(20f)
     ) {
         val view = LocalView.current
@@ -1097,16 +1140,23 @@ internal fun WorkRoundtableOverlay(
             label = "spin"
         )
 
-        // 进入真实子单现场（同时挂好「← 脉络」返回锚点，看完原图一划返回秒回脉络原位）
+        // 进入真实子单/总单现场（同时挂好「← 脉络」返回锚点，看完原图一划返回秒回脉络原位）
         fun enterRealIssue(node: MissionFlowNode) {
             view.tickHaptic(strong = true)
             val targetId = node.issueId.ifEmpty { issueId }
+            val nextUnread = unreadIssueIds - targetId
+            onClearUnreadIssue(targetId)
             onDismiss()
             if (targetId == issueId) {
                 onArmSameIssueReturn(node.key)
                 onDiveToEntry(node.anchorEntryId)
             } else {
-                MissionReturnBridge.arm(targetId, node.key)
+                MissionReturnBridge.arm(
+                    targetIssueId = targetId,
+                    focusNodeKey = node.key,
+                    fromDirectRootMode = directRootMode,
+                    unreadIssueIds = nextUnread,
+                )
                 onSwitchIssue(targetId, node.fullTitle, node.identifier)
             }
         }
@@ -1115,17 +1165,28 @@ internal fun WorkRoundtableOverlay(
             view.tickHaptic(strong = true)
             val target = MentionTarget(node.actorType, node.actorId, node.actorName, node.avatarUrl)
             val targetId = node.issueId.ifEmpty { issueId }
+            val nextUnread = unreadIssueIds - targetId
+            onClearUnreadIssue(targetId)
             onDismiss()
             if (targetId == issueId) {
                 onArmSameIssueReturn(node.key)
                 if (!node.isHuman) onWhisperSeat(target)
             } else {
-                MissionReturnBridge.arm(targetId, node.key)
+                MissionReturnBridge.arm(
+                    targetIssueId = targetId,
+                    focusNodeKey = node.key,
+                    fromDirectRootMode = directRootMode,
+                    unreadIssueIds = nextUnread,
+                )
                 if (!node.isHuman) {
                     MissionWhisperBridge.stash(targetId, target)
                 }
                 onSwitchIssue(targetId, node.fullTitle, node.identifier)
             }
+        }
+
+        val closeOrBackToList = {
+            if (directRootMode) onExitDirectRoot() else onDismiss()
         }
 
         Box(
@@ -1151,31 +1212,35 @@ internal fun WorkRoundtableOverlay(
                     .systemBarsPadding()
             ) {
                 Column(Modifier.fillMaxSize()) {
-                    // ---- 1. 顶部下拉把手 + 可点选「总目标」源头胶囊 ----
+                    // ---- 1. 顶部栏（列表直入模式 = 原生「←」返回列表一级页质感；会话内唤出模式 = 下拉把手 + ✕） ----
                     val originSelected = selectedKey == graph.originNode.key
                     Column(
                         Modifier
                             .fillMaxWidth()
-                            .pointerInput(Unit) {
-                                detectVerticalDragGestures(
-                                    onVerticalDrag = { change, dragAmount ->
-                                        val next = (sheetOffsetY.value + dragAmount).coerceAtLeast(0f)
-                                        if (next > 0f) change.consume()
-                                        scope.launch { sheetOffsetY.snapTo(next) }
-                                    },
-                                    onDragEnd = {
-                                        if (sheetOffsetY.value >= dismissThresholdPx) {
-                                            view.tickHaptic()
-                                            onDismiss()
-                                        } else {
-                                            scope.launch { sheetOffsetY.animateTo(0f, spring(dampingRatio = 0.82f, stiffness = 460f)) }
-                                        }
-                                    },
-                                    onDragCancel = {
-                                        scope.launch { sheetOffsetY.animateTo(0f, spring()) }
+                            .then(
+                                if (!directRootMode) {
+                                    Modifier.pointerInput(Unit) {
+                                        detectVerticalDragGestures(
+                                            onVerticalDrag = { change, dragAmount ->
+                                                val next = (sheetOffsetY.value + dragAmount).coerceAtLeast(0f)
+                                                if (next > 0f) change.consume()
+                                                scope.launch { sheetOffsetY.snapTo(next) }
+                                            },
+                                            onDragEnd = {
+                                                if (sheetOffsetY.value >= dismissThresholdPx) {
+                                                    view.tickHaptic()
+                                                    onDismiss()
+                                                } else {
+                                                    scope.launch { sheetOffsetY.animateTo(0f, spring(dampingRatio = 0.82f, stiffness = 460f)) }
+                                                }
+                                            },
+                                            onDragCancel = {
+                                                scope.launch { sheetOffsetY.animateTo(0f, spring()) }
+                                            }
+                                        )
                                     }
-                                )
-                            }
+                                } else Modifier
+                            )
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null
@@ -1187,21 +1252,39 @@ internal fun WorkRoundtableOverlay(
                                     enterRealIssue(graph.originNode)
                                 }
                             }
-                            .padding(start = 18.dp, end = 16.dp, top = 7.dp, bottom = 9.dp)
-                    ) {
-                        Box(Modifier.fillMaxWidth().padding(bottom = 7.dp), contentAlignment = Alignment.Center) {
-                            Box(
-                                Modifier
-                                    .width(34.dp)
-                                    .height(3.6.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0xFFDCE1EE))
+                            .padding(
+                                start = if (directRootMode) 12.dp else 18.dp,
+                                end = 16.dp,
+                                top = if (directRootMode) 8.dp else 7.dp,
+                                bottom = 9.dp
                             )
+                    ) {
+                        if (!directRootMode) {
+                            Box(Modifier.fillMaxWidth().padding(bottom = 7.dp), contentAlignment = Alignment.Center) {
+                                Box(
+                                    Modifier
+                                        .width(34.dp)
+                                        .height(3.6.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFFDCE1EE))
+                                )
+                            }
                         }
                         Row(
                             Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            if (directRootMode) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "返回工作列表",
+                                    tint = Brand.Ink,
+                                    modifier = Modifier
+                                        .pressOutset(8.dp, 8.dp, CircleShape, onClick = closeOrBackToList)
+                                        .size(21.dp)
+                                )
+                                Spacer(Modifier.width(9.dp))
+                            }
                             Row(
                                 Modifier
                                     .clip(CircleShape)
@@ -1267,17 +1350,19 @@ internal fun WorkRoundtableOverlay(
                                     fontFeatureSettings = "tnum"
                                 )
                             )
-                            Spacer(Modifier.width(12.dp))
-                            Icon(
-                                Icons.Default.Close,
-                                contentDescription = "收起",
-                                tint = Brand.Muted,
-                                modifier = Modifier
-                                    .pressOutset(8.dp, 8.dp, CircleShape, onClick = onDismiss)
-                                    .size(19.dp)
-                            )
+                            if (!directRootMode) {
+                                Spacer(Modifier.width(12.dp))
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "收起",
+                                    tint = Brand.Muted,
+                                    modifier = Modifier
+                                        .pressOutset(8.dp, 8.dp, CircleShape, onClick = onDismiss)
+                                        .size(19.dp)
+                                )
+                            }
                         }
-                        Spacer(Modifier.height(5.dp))
+                        Spacer(Modifier.height(6.dp))
                         Text(
                             graph.originNode.fullTitle,
                             fontSize = 15.5.sp,
@@ -1285,6 +1370,7 @@ internal fun WorkRoundtableOverlay(
                             color = Brand.Ink,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = if (directRootMode) 4.dp else 0.dp),
                             style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
                         )
                     }
@@ -1306,11 +1392,13 @@ internal fun WorkRoundtableOverlay(
                                     CompactBranchStrip(
                                         nodes = graph.orderedStripNodes,
                                         selectedKey = selectedKey,
+                                        unreadIssueIds = unreadIssueIds,
                                         spinAngle = spinAngle,
                                         onTapNode = { key ->
                                             if (selectedKey != key) {
                                                 view.tickHaptic()
                                                 selectedKey = key
+                                                graph.allNodesByKey[key]?.issueId?.let(onClearUnreadIssue)
                                             } else {
                                                 graph.allNodesByKey[key]?.let { enterRealIssue(it) }
                                             }
@@ -1320,6 +1408,8 @@ internal fun WorkRoundtableOverlay(
                                     DualLaneRunwaySection(
                                         graph = graph,
                                         selectedKey = selectedKey,
+                                        directRootMode = directRootMode,
+                                        unreadIssueIds = unreadIssueIds,
                                         actionCursor = actionCursor,
                                         pulsePhase = pulsePhase,
                                         spinAngle = spinAngle,
@@ -1327,8 +1417,8 @@ internal fun WorkRoundtableOverlay(
                                             if (selectedKey != key) {
                                                 view.tickHaptic()
                                                 selectedKey = key
+                                                graph.allNodesByKey[key]?.issueId?.let(onClearUnreadIssue)
                                             } else {
-                                                // 已选中节点再点一次（右侧已显式露出 › 箭头） -> 直接进入真实子单看原图！
                                                 graph.allNodesByKey[key]?.let { enterRealIssue(it) }
                                             }
                                         },
@@ -1377,6 +1467,8 @@ internal fun WorkRoundtableOverlay(
                             // ---- 4. 下半屏：联动因果焦点镜（去口水话精读 + 一键进真子单带返回脉络记忆） ----
                             CausalityFocusLensSection(
                                 node = selectedNode,
+                                isOriginNode = selectedNode.key == graph.originNode.key,
+                                directRootMode = directRootMode,
                                 expandedReading = expandedReading,
                                 onEnterRealIssue = { enterRealIssue(selectedNode) },
                                 onTriggerWhisper = { triggerWhisperFor(selectedNode) },
@@ -1460,6 +1552,7 @@ private fun SplitModeHandleBar(
 private fun CompactBranchStrip(
     nodes: List<MissionFlowNode>,
     selectedKey: String,
+    unreadIssueIds: Set<String>,
     spinAngle: Float,
     onTapNode: (String) -> Unit,
 ) {
@@ -1512,7 +1605,9 @@ private fun CompactBranchStrip(
                     maxLines = 1,
                     style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
                 )
-                if (n.reportState == NodeReportState.WORKING) {
+                if (n.issueId in unreadIssueIds) {
+                    Box(Modifier.size(6.dp).clip(CircleShape).background(Brand.Navy))
+                } else if (n.reportState == NodeReportState.WORKING) {
                     Canvas(Modifier.size(8.dp)) {
                         rotate(spinAngle) {
                             drawArc(
@@ -1581,6 +1676,8 @@ private fun aggregateColumnState(colLanes: List<MissionSwimlane>): NodeReportSta
 private fun DualLaneRunwaySection(
     graph: MissionGraphSnapshot,
     selectedKey: String,
+    directRootMode: Boolean,
+    unreadIssueIds: Set<String>,
     actionCursor: Int,
     pulsePhase: Float,
     spinAngle: Float,
@@ -1667,6 +1764,8 @@ private fun DualLaneRunwaySection(
                         SwimlaneColumnContent(
                             lane = lane,
                             selectedKey = selectedKey,
+                            directRootMode = directRootMode,
+                            unreadIssueIds = unreadIssueIds,
                             spinAngle = spinAngle,
                             onTapNode = onTapNode
                         )
@@ -1688,6 +1787,8 @@ private fun DualLaneRunwaySection(
                                 SwimlaneColumnContent(
                                     lane = lane,
                                     selectedKey = selectedKey,
+                                    directRootMode = directRootMode,
+                                    unreadIssueIds = unreadIssueIds,
                                     spinAngle = spinAngle,
                                     onTapNode = onTapNode
                                 )
@@ -1860,9 +1961,9 @@ private fun FluidForkOrMergeCanvas(
             }
 
             val strokeCol = when {
+                st == NodeReportState.WORKING -> if (isFork) OpticalCobalt else OpticalCobalt.copy(alpha = 0.55f)
                 !closedOrActive -> Color(0xFFD5DCEB)
                 !isFork && st == NodeReportState.REPORTED_REVIEW -> OpticalCobalt
-                st == NodeReportState.WORKING -> OpticalCobalt
                 else -> Brand.Navy
             }
 
@@ -1911,6 +2012,8 @@ private fun VerticalPinLine(solid: Boolean, height: Dp = 7.dp) {
 private fun SwimlaneColumnContent(
     lane: MissionSwimlane,
     selectedKey: String,
+    directRootMode: Boolean,
+    unreadIssueIds: Set<String>,
     spinAngle: Float,
     onTapNode: (String) -> Unit,
 ) {
@@ -1929,14 +2032,17 @@ private fun SwimlaneColumnContent(
                 PorcelainSwimlanePod(
                     node = step,
                     isSelected = step.key == selectedKey,
+                    showCurrentTag = !directRootMode && step.isCurrentIssue,
+                    hasUnread = step.issueId in unreadIssueIds,
                     spinAngle = spinAngle,
                     onClick = { onTapNode(step.key) }
                 )
             } else {
-                // 优化点 1：一体式子协同托舱（主责人与下派子角色收拢于同一瓷白托舱，清晰表达内部派发与回头向上汇报，绝不与串行交棒混淆）
                 GroupDelegationCabin(
                     leader = step,
                     selectedKey = selectedKey,
+                    directRootMode = directRootMode,
+                    unreadIssueIds = unreadIssueIds,
                     spinAngle = spinAngle,
                     onTapNode = onTapNode
                 )
@@ -1949,6 +2055,8 @@ private fun SwimlaneColumnContent(
 private fun GroupDelegationCabin(
     leader: MissionFlowNode,
     selectedKey: String,
+    directRootMode: Boolean,
+    unreadIssueIds: Set<String>,
     spinAngle: Float,
     onTapNode: (String) -> Unit,
 ) {
@@ -1967,11 +2075,12 @@ private fun GroupDelegationCabin(
         PorcelainSwimlanePod(
             node = leader,
             isSelected = leader.key == selectedKey,
+            showCurrentTag = !directRootMode && leader.isCurrentIssue,
+            hasUnread = leader.issueId in unreadIssueIds,
             spinAngle = spinAngle,
             onClick = { onTapNode(leader.key) }
         )
 
-        // 舱内双向微提示：左分派、右向负责人回报
         Row(
             Modifier
                 .fillMaxWidth()
@@ -2002,6 +2111,8 @@ private fun GroupDelegationCabin(
             SubBranchSinglePod(
                 node = sub,
                 isSelected = sub.key == selectedKey,
+                showCurrentTag = !directRootMode && sub.isCurrentIssue,
+                hasUnread = sub.issueId in unreadIssueIds,
                 spinAngle = spinAngle,
                 onClick = { onTapNode(sub.key) }
             )
@@ -2017,6 +2128,7 @@ private fun GroupDelegationCabin(
                         SubBranchMiniPod(
                             node = sub,
                             isSelected = sub.key == selectedKey,
+                            hasUnread = sub.issueId in unreadIssueIds,
                             spinAngle = spinAngle,
                             onClick = { onTapNode(sub.key) },
                             modifier = Modifier.weight(1f)
@@ -2035,6 +2147,8 @@ private fun GroupDelegationCabin(
 private fun PorcelainSwimlanePod(
     node: MissionFlowNode,
     isSelected: Boolean,
+    showCurrentTag: Boolean,
+    hasUnread: Boolean,
     spinAngle: Float,
     onClick: () -> Unit,
 ) {
@@ -2094,7 +2208,10 @@ private fun PorcelainSwimlanePod(
                     modifier = Modifier.weight(1f, fill = false),
                     style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
                 )
-                if (node.isCurrentIssue) {
+                if (hasUnread) {
+                    Spacer(Modifier.width(4.dp))
+                    Box(Modifier.size(6.dp).clip(CircleShape).background(Brand.Navy))
+                } else if (showCurrentTag) {
                     Spacer(Modifier.width(4.dp))
                     Box(
                         Modifier
@@ -2126,6 +2243,8 @@ private fun PorcelainSwimlanePod(
 private fun SubBranchSinglePod(
     node: MissionFlowNode,
     isSelected: Boolean,
+    showCurrentTag: Boolean,
+    hasUnread: Boolean,
     spinAngle: Float,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -2174,7 +2293,10 @@ private fun SubBranchSinglePod(
                     modifier = Modifier.weight(1f, fill = false),
                     style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
                 )
-                if (node.isCurrentIssue) {
+                if (hasUnread) {
+                    Spacer(Modifier.width(3.dp))
+                    Box(Modifier.size(5.5.dp).clip(CircleShape).background(Brand.Navy))
+                } else if (showCurrentTag) {
                     Spacer(Modifier.width(3.dp))
                     Text("当前", fontSize = 8.sp, color = Brand.Muted)
                 }
@@ -2192,6 +2314,7 @@ private fun SubBranchSinglePod(
 private fun SubBranchMiniPod(
     node: MissionFlowNode,
     isSelected: Boolean,
+    hasUnread: Boolean,
     spinAngle: Float,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -2214,7 +2337,16 @@ private fun SubBranchMiniPod(
             .clickable(onClick = onClick)
             .padding(horizontal = 4.dp, vertical = 5.5.dp)
     ) {
-        if (isSelected) {
+        if (hasUnread) {
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(2.dp)
+                    .size(5.5.dp)
+                    .clip(CircleShape)
+                    .background(Brand.Navy)
+            )
+        } else if (isSelected) {
             Box(Modifier.align(Alignment.TopEnd)) {
                 AppIcons.ChevronRight(OpticalCobalt, 10.5.dp)
             }
@@ -2333,6 +2465,8 @@ private fun NodeMicroStatusRow(
 @Composable
 private fun CausalityFocusLensSection(
     node: MissionFlowNode,
+    isOriginNode: Boolean,
+    directRootMode: Boolean,
     expandedReading: Boolean,
     onEnterRealIssue: () -> Unit,
     onTriggerWhisper: () -> Unit,
@@ -2427,7 +2561,8 @@ private fun CausalityFocusLensSection(
                     ) {
                         Text(
                             when {
-                                node.isCurrentIssue -> "定位原单"
+                                !directRootMode && node.isCurrentIssue -> "定位原单"
+                                isOriginNode -> if (node.dialogueCount > 0) "进入总单 (${node.dialogueCount})" else "进入总单"
                                 node.dialogueCount > 0 -> "进入子单 (${node.dialogueCount})"
                                 else -> "进入子单"
                             },

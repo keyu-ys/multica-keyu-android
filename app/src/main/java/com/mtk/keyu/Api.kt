@@ -928,8 +928,13 @@ class Api(private val prefs: SharedPreferences) {
     }
 
     /** 拉取工作区内「进行中」状态的任务 ID 及父子关系，供工作列表标识状态并探测活跃子任务。 */
-    fun inProgressIssues(): List<InProgressRef> = runCatching {
-        val raw = call("/api/issues?status=in_progress&limit=100")
+    fun inProgressIssues(): List<InProgressRef> = parseIssueRefs("/api/issues?status=in_progress&limit=100")
+
+    /** 拉取工作区近期任务拓扑摘要（含父任务 ID 与状态），用于将工作列表子孙动态归拢至唯一开端总目标。 */
+    fun recentIssueRefs(limit: Int = 160): List<InProgressRef> = parseIssueRefs("/api/issues?limit=$limit")
+
+    private fun parseIssueRefs(path: String): List<InProgressRef> = runCatching {
+        val raw = call(path)
         val arr = if (raw.trimStart().startsWith("[")) JSONArray(raw) else JSONObject(raw).optJSONArray("issues") ?: JSONArray()
         (0 until arr.length()).mapNotNull { idx ->
             val o = arr.optJSONObject(idx) ?: return@mapNotNull null
