@@ -491,7 +491,7 @@ fun AgentSettingsSheet(
                     .padding(start = 16.dp, end = 14.dp, top = 4.dp, bottom = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Avatar(name = agent.name, avatarUrl = agent.avatarUrl, size = 40.dp)
+                AgentAvatar(agent = agent, fallbackName = agent.name, size = 40.dp)
                 Spacer(Modifier.width(11.dp))
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {

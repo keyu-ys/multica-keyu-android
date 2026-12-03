@@ -1028,25 +1028,47 @@ class Api(private val prefs: SharedPreferences) {
         }
     }
 
-    fun issue(id: String): IssueBrief {
-        val o = JSONObject(call("/api/issues/$id"))
-        return IssueBrief(
-            id = o.getString("id"),
-            identifier = o.str("identifier"),
-            title = o.str("title"),
-            description = o.str("description"),
-            status = o.str("status"),
-            statusName = o.str("status_name"),
-            assigneeType = o.str("assignee_type"),
-            assigneeId = o.str("assignee_id"),
-            reactions = parseReactions(o.optJSONArray("reactions")),
-            isChatShare = o.optJSONObject("metadata")?.optString("share_kind") == "chat" ||
-                (o.str("description").startsWith("由 **") && o.str("description").contains("的对话分享")),
-            parentIssueId = o.str("parent_issue_id").trim(),
-            creatorType = o.str("creator_type").trim(),
-            creatorId = o.str("creator_id").trim(),
-            stage = if (o.isNull("stage")) null else o.optInt("stage"),
-        )
+    private fun parseIssueBrief(o: JSONObject): IssueBrief = IssueBrief(
+        id = o.getString("id"),
+        identifier = o.str("identifier"),
+        title = o.str("title"),
+        description = o.str("description"),
+        status = o.str("status"),
+        statusName = o.str("status_name"),
+        assigneeType = o.str("assignee_type"),
+        assigneeId = o.str("assignee_id"),
+        reactions = parseReactions(o.optJSONArray("reactions")),
+        isChatShare = o.optJSONObject("metadata")?.optString("share_kind") == "chat" ||
+            (o.str("description").startsWith("由 **") && o.str("description").contains("的对话分享")),
+        parentIssueId = o.str("parent_issue_id").trim(),
+        creatorType = o.str("creator_type").trim(),
+        creatorId = o.str("creator_id").trim(),
+        stage = if (o.isNull("stage")) null else o.optInt("stage"),
+    )
+
+    fun issue(id: String): IssueBrief = parseIssueBrief(JSONObject(call("/api/issues/$id")))
+
+    /**
+     * 修改任务状态（与官方 CLI `multica issue status <id> <status> [--no-start]` 对齐）。
+     * 重新打开已完结任务或父单连带批量结清子单时传 [suppressRun] = true，避免误触发智能体空跑。
+     */
+    fun updateIssueStatus(
+        issueId: String,
+        status: String,
+        suppressRun: Boolean = false,
+    ): IssueBrief {
+        val body = JSONObject().put("status", status)
+        if (suppressRun) body.put("suppress_run", true)
+        val raw = try {
+            call("/api/issues/$issueId", "PUT", body)
+        } catch (e: Throwable) {
+            if (e.message?.contains("HTTP 405") == true) call("/api/issues/$issueId", "PATCH", body) else throw e
+        }
+        return if (raw.trimStart().startsWith("{")) {
+            runCatching { parseIssueBrief(JSONObject(raw)) }.getOrElse { issue(issueId) }
+        } else {
+            issue(issueId)
+        }
     }
 
     fun timeline(issueId: String): List<TimelineEntry> {

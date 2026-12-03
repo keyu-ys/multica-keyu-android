@@ -225,13 +225,17 @@ fun ModelBrainIcon(
     modifier: Modifier = Modifier,
 ) {
     if (withCeramicRing) {
+        val compact = size <= 11.5.dp
+        val ringPad = if (compact) 1.dp else 1.3.dp
+        val innerPad = if (compact) 1.2.dp else 1.8.dp
+        val elev = if (compact) 1.dp else 2.dp
         Box(
             modifier = modifier
                 .size(size)
-                .shadow(2.dp, CircleShape, ambientColor = Color(0x221B2550), spotColor = Color(0x2A1B2550))
+                .shadow(elev, CircleShape, ambientColor = Color(0x221B2550), spotColor = Color(0x2A1B2550))
                 .clip(CircleShape)
                 .background(ringBorderColor)
-                .padding(1.3.dp)
+                .padding(ringPad)
                 .clip(CircleShape)
                 .background(brainTintSurface(kind)),
             contentAlignment = Alignment.Center
@@ -239,7 +243,7 @@ fun ModelBrainIcon(
             Image(
                 painter = painterResource(brainDrawableRes(kind)),
                 contentDescription = kind.name,
-                modifier = Modifier.fillMaxSize().padding(1.8.dp)
+                modifier = Modifier.fillMaxSize().padding(innerPad)
             )
         }
     } else {
@@ -360,6 +364,8 @@ data class MissionFlowNode(
     val brainKind: ModelBrainKind,
     val brainLabel: String,
     val reportState: NodeReportState,
+    val rawStatus: String = "",
+    val hasOpenSubIssues: Boolean = false,
     val originMetaText: String = "",
     val routeFrom: String,
     val routeTo: String,
@@ -407,6 +413,64 @@ private data class RawTreeUnit(
 )
 
 private val missionTreeCache = ConcurrentHashMap<String, RawTreeUnit>()
+internal val missionTreeVersion = mutableIntStateOf(0)
+
+private fun updateUnitStatusRecursive(unit: RawTreeUnit, targetId: String, newStatus: String): RawTreeUnit {
+    val updatedKids = unit.children.map { updateUnitStatusRecursive(it, targetId, newStatus) }
+    return if (unit.brief.id == targetId) {
+        unit.copy(
+            brief = unit.brief.copy(status = newStatus, statusName = ""),
+            activeTasks = if (newStatus == "done" || newStatus == "cancelled") emptyList() else unit.activeTasks,
+            children = updatedKids,
+        )
+    } else if (updatedKids != unit.children) {
+        unit.copy(children = updatedKids)
+    } else {
+        unit
+    }
+}
+
+internal fun mutateCachedMissionStatus(targetIds: Collection<String>, newStatus: String) {
+    if (targetIds.isEmpty()) return
+    val idSet = targetIds.toSet()
+    var touched = false
+    for ((k, tree) in missionTreeCache.entries) {
+        var next = tree
+        for (tid in idSet) {
+            next = updateUnitStatusRecursive(next, tid, newStatus)
+        }
+        if (next != tree) {
+            missionTreeCache[k] = next
+            touched = true
+        }
+    }
+    if (touched) {
+        missionTreeVersion.intValue++
+    }
+}
+
+private fun flattenTreeChildrenBriefs(tree: RawTreeUnit): List<ChildIssueBrief> {
+    val out = ArrayList<ChildIssueBrief>()
+    val seen = HashSet<String>()
+    fun collect(units: List<RawTreeUnit>) {
+        for (u in units) {
+            if (u.brief.id.isNotEmpty() && seen.add(u.brief.id)) {
+                out += ChildIssueBrief(
+                    id = u.brief.id,
+                    identifier = u.brief.identifier,
+                    title = u.brief.title,
+                    status = u.brief.status,
+                    assigneeType = u.brief.assigneeType,
+                    assigneeId = u.brief.assigneeId,
+                    stage = u.brief.stage,
+                )
+            }
+            if (u.children.isNotEmpty()) collect(u.children)
+        }
+    }
+    collect(tree.children)
+    return out
+}
 
 private fun deriveShortActor(raw: String): String {
     val clean = raw.trim()
@@ -675,8 +739,8 @@ private fun unitToFlowNode(
 
     val isRunning = unit.activeTasks.isNotEmpty()
     val reportState = when {
+        b.status == "done" || b.status == "cancelled" -> NodeReportState.REPORTED_DONE
         isRunning -> NodeReportState.WORKING
-        b.status == "done" -> NodeReportState.REPORTED_DONE
         b.status == "in_review" -> NodeReportState.REPORTED_REVIEW
         b.status == "in_progress" -> {
             val hasExecReply = validComments.any { it.actorId == primaryId }
@@ -786,6 +850,11 @@ private fun unitToFlowNode(
         brainKind = brainPair.first,
         brainLabel = brainPair.second,
         reportState = reportState,
+        rawStatus = b.status,
+        hasOpenSubIssues = unit.children.any {
+            it.brief.status !in setOf("done", "cancelled") ||
+                it.children.any { sub -> sub.brief.status !in setOf("done", "cancelled") }
+        },
         originMetaText = originMeta,
         routeFrom = routeFrom,
         routeTo = routeTo,
@@ -1029,7 +1098,8 @@ internal fun WorkRoundtableOverlay(
     onConsumedInitialFocus: () -> Unit = {},
     onClearUnreadIssue: (String) -> Unit = {},
     onArmSameIssueReturn: (focusKey: String) -> Unit = {},
-    onOpenTaskInfoDrawer: (rootBrief: IssueBrief, rootTimeline: List<TimelineEntry>, rootChildren: List<ChildIssueBrief>) -> Unit = { _, _, _ -> },
+    onOpenTaskInfoDrawer: (rootBrief: IssueBrief, rootTimeline: List<TimelineEntry>, rootChildren: List<ChildIssueBrief>, autoCascade: Boolean) -> Unit = { _, _, _, _ -> },
+    onQuickCloseNodeIssue: (targetIssueId: String) -> Unit = {},
     onExitDirectRoot: () -> Unit = {},
     onDismiss: () -> Unit,
     onDiveToEntry: (entryId: String?) -> Unit,
@@ -1088,6 +1158,12 @@ internal fun WorkRoundtableOverlay(
             mutableStateOf(missionTreeCache[issueId] ?: fallbackLocalTree)
         }
         var syncingTree by remember(issueId) { mutableStateOf(missionTreeCache[issueId] == null) }
+        val treeVer = missionTreeVersion.intValue
+        LaunchedEffect(treeVer, issueId) {
+            missionTreeCache[issueId]?.let { cached ->
+                if (cached != loadedTree) loadedTree = cached
+            }
+        }
 
         LaunchedEffect(issueId, visible) {
             if (!visible) return@LaunchedEffect
@@ -1276,18 +1352,8 @@ internal fun WorkRoundtableOverlay(
                                 .clip(CircleShape)
                                 .clickable {
                                     view.tickHaptic()
-                                    val childBriefs = loadedTree.children.map { u ->
-                                        ChildIssueBrief(
-                                            id = u.brief.id,
-                                            identifier = u.brief.identifier,
-                                            title = u.brief.title,
-                                            status = u.brief.status,
-                                            assigneeType = u.brief.assigneeType,
-                                            assigneeId = u.brief.assigneeId,
-                                            stage = u.brief.stage,
-                                        )
-                                    }
-                                    onOpenTaskInfoDrawer(loadedTree.brief, loadedTree.timeline, childBriefs)
+                                    val childBriefs = flattenTreeChildrenBriefs(loadedTree)
+                                    onOpenTaskInfoDrawer(loadedTree.brief, loadedTree.timeline, childBriefs, false)
                                 }
                                 .padding(horizontal = 8.dp, vertical = 5.dp),
                             contentAlignment = Alignment.Center
@@ -1390,12 +1456,42 @@ internal fun WorkRoundtableOverlay(
                                 }
                             )
 
-                            // ---- 4. 下半屏：联动因果焦点镜（去口水话精读 + 一键进真子单带返回脉络记忆） ----
+                            // ---- 4. 下半屏：联动因果焦点镜（去口水话精读 + 顺手结单 + 一键进真子单带返回脉络记忆） ----
+                            val canQuickCloseSelected = selectedNode.key.startsWith("issue:") &&
+                                selectedNode.issueId.isNotEmpty() &&
+                                selectedNode.rawStatus !in setOf("done", "cancelled", "") &&
+                                (selectedNode.reportState == NodeReportState.REPORTED_REVIEW ||
+                                    selectedNode.rawStatus == "in_review" ||
+                                    (selectedNode.key == graph.originNode.key && selectedNode.rawStatus != "in_progress") ||
+                                    selectedNode.key != graph.originNode.key && selectedNode.reportState != NodeReportState.WORKING)
                             CausalityFocusLensSection(
                                 node = selectedNode,
                                 isOriginNode = selectedNode.key == graph.originNode.key,
                                 directRootMode = directRootMode,
                                 expandedReading = expandedReading,
+                                canQuickClose = canQuickCloseSelected,
+                                onQuickClose = {
+                                    view.tickHaptic(strong = true)
+                                    val isOriginSel = selectedNode.key == graph.originNode.key
+                                    val allKids = flattenTreeChildrenBriefs(loadedTree)
+                                    val hasOpenKids = allKids.any { it.status != "done" && it.status != "cancelled" }
+                                    if (isOriginSel && hasOpenKids) {
+                                        onOpenTaskInfoDrawer(loadedTree.brief, loadedTree.timeline, allKids, true)
+                                    } else {
+                                        val nextActionKey = graph.actionableKeys.firstOrNull { it != selectedNode.key }
+                                        loadedTree = updateUnitStatusRecursive(loadedTree, selectedNode.issueId, "done")
+                                        mutateCachedMissionStatus(listOf(selectedNode.issueId), "done")
+                                        onQuickCloseNodeIssue(selectedNode.issueId)
+                                        if (nextActionKey != null) {
+                                            scope.launch {
+                                                kotlinx.coroutines.delay(220L)
+                                                if (nextActionKey in graph.allNodesByKey) {
+                                                    selectedKey = nextActionKey
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
                                 onEnterRealIssue = { enterRealIssue(selectedNode) },
                                 onTriggerWhisper = { triggerWhisperFor(selectedNode) },
                                 modifier = Modifier
@@ -2512,6 +2608,8 @@ private fun CausalityFocusLensSection(
     isOriginNode: Boolean,
     directRootMode: Boolean,
     expandedReading: Boolean,
+    canQuickClose: Boolean = false,
+    onQuickClose: () -> Unit = {},
     onEnterRealIssue: () -> Unit,
     onTriggerWhisper: () -> Unit,
     modifier: Modifier = Modifier,
@@ -2536,7 +2634,12 @@ private fun CausalityFocusLensSection(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Avatar(node.actorName, node.avatarUrl, size = 30.dp)
+                    Avatar(
+                        name = node.actorName,
+                        avatarUrl = node.avatarUrl,
+                        size = 30.dp,
+                        brainKind = if (node.isHuman) null else node.brainKind
+                    )
                     Spacer(Modifier.width(9.dp))
                     Column(Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2593,7 +2696,29 @@ private fun CausalityFocusLensSection(
                             )
                         }
                     }
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(6.dp))
+                    if (canQuickClose) {
+                        Row(
+                            Modifier
+                                .clip(CircleShape)
+                                .background(OpticalCobaltSoft)
+                                .border(0.75.dp, OpticalCobalt.copy(alpha = 0.26f), CircleShape)
+                                .clickable(onClick = onQuickClose)
+                                .padding(horizontal = 8.5.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            AppIcons.Check(OpticalCobalt, 11.5.dp)
+                            Text(
+                                "结单",
+                                fontSize = 11.2.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = OpticalCobalt,
+                                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                            )
+                        }
+                        Spacer(Modifier.width(5.dp))
+                    }
                     Row(
                         Modifier
                             .clip(CircleShape)

@@ -1238,7 +1238,7 @@ fun ChatHome(
                             val aObj = agents.firstOrNull { it.id == s.agentId }
                             val name = aObj?.name ?: ""
                             val sel = s.id == sessionId
-                            val isTyping = AppState.runningTasks.containsKey(s.id)
+                            val isTyping = AppState.runningTasks.containsKey(s.id) || (sel && (waiting || sending))
                             val isMuted = s.id in mutedSessions
                             Row(
                                 Modifier
@@ -1256,7 +1256,12 @@ fun ChatHome(
                                     .padding(horizontal = 10.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Avatar(name.ifEmpty { "M" }, aObj?.avatarUrl, size = 34.dp)
+                                AgentAvatar(
+                                    agent = aObj,
+                                    fallbackName = name.ifEmpty { "M" },
+                                    size = 34.dp,
+                                    badgeSurfaceColor = if (sel) Brand.LavenderSoft else Color.White
+                                )
                                 Spacer(Modifier.width(10.dp))
                                 Column(Modifier.weight(1f)) {
                                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -1292,17 +1297,12 @@ fun ChatHome(
                                         )
                                         if (isTyping) {
                                             Spacer(Modifier.width(8.dp))
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(11.dp),
-                                                strokeWidth = 1.6.dp,
-                                                color = Brand.Success,
-                                                trackColor = Color(0x281E8E5A)
-                                            )
+                                            MiniIndigoSpinner(11.dp)
                                             Spacer(Modifier.width(5.dp))
                                             Text(
                                                 "正在输入…",
                                                 fontSize = 12.sp,
-                                                color = Brand.Success,
+                                                color = Color(0xFF3B5BFF),
                                                 fontWeight = FontWeight.Medium,
                                                 maxLines = 1
                                             )
@@ -1723,7 +1723,12 @@ fun ChatHome(
                         .padding(start = 4.dp, end = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Avatar(name = currentAgent?.name ?: "M", avatarUrl = currentAgent?.avatarUrl, size = 22.dp)
+                    AgentAvatar(
+                        agent = currentAgent,
+                        fallbackName = currentAgent?.name ?: "M",
+                        size = 22.dp,
+                        badgeSurfaceColor = Color(0xFFF5F6F9)
+                    )
                     Spacer(Modifier.width(7.dp))
                     Text(
                         agentName,
@@ -2439,6 +2444,11 @@ fun ChatHome(
             // 方案 1 底部生长 75% 浮层（zIndex 在原聊天之上，升起时原聊天微微缩小退在上方 25%）
             if (spaceOpen || sp > 0.005f) {
                 Box(Modifier.fillMaxSize().zIndex(2f)) {
+                    val effectiveRunningTasks = if ((waiting || sending) && sessionId.isNotEmpty() && !AppState.runningTasks.containsKey(sessionId)) {
+                        AppState.runningTasks + (sessionId to (pendingTaskId ?: "live"))
+                    } else {
+                        AppState.runningTasks
+                    }
                     SpatialSessionDeckOverlay(
                         api = api,
                         sessions = sessions,
@@ -2448,7 +2458,7 @@ fun ChatHome(
                         spaceProgress = sp,
                         isInteractive = spaceOpen && !drawer.isOpen,
                         mutedSessions = mutedSessions,
-                        runningTasks = AppState.runningTasks,
+                        runningTasks = effectiveRunningTasks,
                         onSelectSession = { s -> openSessionById(s.id, s.agentId) },
                         onDismiss = { closeSpaceDeck() },
                         onOpenClassicDrawer = { scope.launch { drawer.open() } },
@@ -2845,7 +2855,8 @@ fun ChatHome(
                     items(sortedAgents, key = { it.id }) { a ->
                         val sel = a.id == agentId
                         val latestSession = sessions.firstOrNull { it.agentId == a.id }
-                        val agentTyping = sessions.any { it.agentId == a.id && AppState.runningTasks.containsKey(it.id) }
+                        val agentTyping = sessions.any { it.agentId == a.id && AppState.runningTasks.containsKey(it.id) } ||
+                            (a.id == agentId && (waiting || sending))
                         val rt = runtimes.firstOrNull { it.id == a.runtimeId }
                         val rtDot = when {
                             !a.runtimeBound || a.runtimeId.isEmpty() -> Brand.Danger
@@ -2865,7 +2876,12 @@ fun ChatHome(
                                 .padding(start = 10.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Avatar(name = a.name, avatarUrl = a.avatarUrl, size = 38.dp)
+                            AgentAvatar(
+                                agent = a,
+                                fallbackName = a.name,
+                                size = 38.dp,
+                                badgeSurfaceColor = if (sel) Brand.LavenderSoft else Color.White
+                            )
                             Spacer(Modifier.width(11.dp))
                             Column(Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2895,9 +2911,9 @@ fun ChatHome(
                                 when {
                                     agentTyping -> {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
-                                            CircularProgressIndicator(Modifier.size(10.dp), strokeWidth = 1.5.dp, color = Brand.Success)
+                                            MiniIndigoSpinner(10.dp)
                                             Spacer(Modifier.width(5.dp))
-                                            Text("正在输入…", fontSize = 12.sp, color = Brand.Success)
+                                            Text("正在输入…", fontSize = 12.sp, color = Color(0xFF3B5BFF), fontWeight = FontWeight.Medium)
                                         }
                                     }
                                     else -> {

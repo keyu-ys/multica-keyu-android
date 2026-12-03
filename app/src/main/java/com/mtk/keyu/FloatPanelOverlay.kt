@@ -413,7 +413,7 @@ private fun FloatHubContent(
                                                 .padding(horizontal = 10.dp, vertical = 8.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Avatar(a.name, a.avatarUrl, size = 32.dp, darkSurface = true)
+                                            AgentAvatar(a, fallbackName = a.name, size = 32.dp, darkSurface = true)
                                             Spacer(Modifier.width(9.dp))
                                             Column(Modifier.weight(1f)) {
                                                 Text(a.name, color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -493,9 +493,9 @@ private fun FloatHubContent(
                                                     Text(timeLabel(s.updatedAt), color = Color(0xFF7F8696), fontSize = 11.sp)
                                                     if (typing) {
                                                         Text(" · ", color = Color(0xFF7F8696), fontSize = 11.sp)
-                                                        CircularProgressIndicator(Modifier.size(9.dp), strokeWidth = 1.4.dp, color = Color(0xFF28C76F))
+                                                        MiniIndigoSpinner(9.dp)
                                                         Spacer(Modifier.width(4.dp))
-                                                        Text("正在输入…", color = Color(0xFF28C76F), fontSize = 11.sp)
+                                                        Text("正在输入…", color = Brand.Lavender, fontSize = 11.sp)
                                                     }
                                                 }
                                             }
@@ -520,7 +520,7 @@ private fun FloatHubContent(
                                             .padding(vertical = 2.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Avatar(currentAgent?.name ?: "M", currentAgent?.avatarUrl, size = 32.dp, darkSurface = true)
+                                        AgentAvatar(currentAgent, fallbackName = currentAgent?.name ?: "M", size = 32.dp, darkSurface = true)
                                         Spacer(Modifier.width(9.dp))
                                         Text(
                                             currentAgent?.name ?: "选择智能体",
@@ -842,7 +842,7 @@ private fun SendConfirmSheet(
                             .padding(vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Avatar(agentName, agent?.avatarUrl, size = 34.dp)
+                        AgentAvatar(agent, fallbackName = agentName, size = 34.dp)
                         Spacer(Modifier.width(10.dp))
                         Text(
                             agentName,
@@ -902,7 +902,7 @@ private fun SendConfirmSheet(
                                         .padding(horizontal = 10.dp, vertical = 7.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Avatar(a.name, a.avatarUrl, size = 26.dp)
+                                    AgentAvatar(a, fallbackName = a.name, size = 26.dp, badgeSurfaceColor = if (sel) Brand.LavenderSoft else Brand.SurfaceAlt)
                                     Spacer(Modifier.width(9.dp))
                                     Text(
                                         a.name,

@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
@@ -84,6 +85,8 @@ fun Avatar(
     darkSurface: Boolean = false,
     showOnlineDot: Boolean = false,
     onlineDotBorder: Color = if (darkSurface) Color(0xFF171920) else Color.White,
+    brainKind: ModelBrainKind? = null,
+    badgeSurfaceColor: Color = if (darkSurface) Color(0xFF171920) else Color.White,
     modifier: Modifier = Modifier
 ) {
     val ctx = LocalContext.current
@@ -147,6 +150,88 @@ fun Avatar(
                     .background(Color(0xFF28C76F))
                     .border(1.5.dp, onlineDotBorder, CircleShape)
             )
+        } else if (brainKind != null) {
+            val badgeSize = (size.value * 0.41f).coerceIn(9.8f, 16f).dp
+            val badgeOffset = if (size >= 30.dp) 1.5.dp else 1.dp
+            ModelBrainIcon(
+                kind = brainKind,
+                size = badgeSize,
+                withCeramicRing = true,
+                ringBorderColor = badgeSurfaceColor,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .offset(x = badgeOffset, y = badgeOffset)
+            )
         }
     }
+}
+
+fun resolveAgentBrainKind(agent: Agent?): ModelBrainKind? {
+    if (agent == null) return null
+    val rt = agent.runtimeId.takeIf { it.isNotEmpty() }?.let { AppState.runtime(it) }
+    return resolveModelBrain(agent.model, rt?.provider.orEmpty(), isSquad = false)
+}
+
+fun resolveActorBrainKind(actorType: String, actorId: String): ModelBrainKind? = when (actorType) {
+    "agent" -> AppState.agent(actorId)?.let(::resolveAgentBrainKind) ?: ModelBrainKind.GENERIC
+    "squad" -> {
+        val sq = AppState.squad(actorId)
+        val leader = sq?.leaderId?.takeIf { it.isNotEmpty() }?.let { AppState.agent(it) }
+        val rt = leader?.runtimeId?.takeIf { it.isNotEmpty() }?.let { AppState.runtime(it) }
+        resolveModelBrain(leader?.model.orEmpty(), rt?.provider.orEmpty(), isSquad = true)
+    }
+    else -> null
+}
+
+@Composable
+fun AgentAvatar(
+    agent: Agent?,
+    fallbackName: String = "M",
+    size: Dp = 36.dp,
+    darkSurface: Boolean = false,
+    badgeSurfaceColor: Color = if (darkSurface) Color(0xFF171920) else Color.White,
+    modifier: Modifier = Modifier,
+) {
+    val agentsVer = AppState.agentsVersion.intValue
+    val runtimesVer = AppState.runtimesVersion.intValue
+    val kind = remember(agent?.id, agent?.model, agent?.runtimeId, agentsVer, runtimesVer) {
+        resolveAgentBrainKind(agent)
+    }
+    Avatar(
+        name = agent?.name?.takeIf { it.isNotEmpty() } ?: fallbackName,
+        avatarUrl = agent?.avatarUrl,
+        size = size,
+        darkSurface = darkSurface,
+        brainKind = kind,
+        badgeSurfaceColor = badgeSurfaceColor,
+        modifier = modifier
+    )
+}
+
+@Composable
+fun ActorAvatar(
+    actorType: String,
+    actorId: String,
+    name: String,
+    avatarUrl: String?,
+    size: Dp = 36.dp,
+    darkSurface: Boolean = false,
+    badgeSurfaceColor: Color = if (darkSurface) Color(0xFF171920) else Color.White,
+    modifier: Modifier = Modifier,
+) {
+    val agentsVer = AppState.agentsVersion.intValue
+    val runtimesVer = AppState.runtimesVersion.intValue
+    val squadsVer = AppState.squadsVersion.intValue
+    val kind = remember(actorType, actorId, agentsVer, runtimesVer, squadsVer) {
+        resolveActorBrainKind(actorType, actorId)
+    }
+    Avatar(
+        name = name,
+        avatarUrl = avatarUrl,
+        size = size,
+        darkSurface = darkSurface,
+        brainKind = kind,
+        badgeSurfaceColor = badgeSurfaceColor,
+        modifier = modifier
+    )
 }

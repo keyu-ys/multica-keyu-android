@@ -1132,6 +1132,45 @@ object WorkCache {
         LocalStore.saveIssue(scope, iss)
     }
 
+    fun applyStatusChangeLocally(
+        prefs: android.content.SharedPreferences?,
+        scope: String,
+        targetIds: Collection<String>,
+        newStatus: String,
+    ) {
+        if (targetIds.isEmpty()) return
+        val idSet = targetIds.filter { it.isNotEmpty() }.toSet()
+        if (idSet.isEmpty()) return
+        val patchedRefs = ArrayList<InProgressRef>()
+        for (tid in idSet) {
+            issues["$scope|$tid"]?.let { cur ->
+                val next = cur.copy(status = newStatus, statusName = "")
+                issues["$scope|$tid"] = next
+                LocalStore.saveIssue(scope, next)
+            }
+            topologyRefs[tid]?.let { ref ->
+                patchedRefs += ref.copy(status = newStatus)
+            }
+            setInProgress(tid, newStatus == "in_progress")
+            if (newStatus == "done" || newStatus == "cancelled") {
+                setActiveTasks(tid, emptyList())
+            }
+        }
+        if (patchedRefs.isNotEmpty()) {
+            mergeTopology(prefs, scope, patchedRefs)
+        } else {
+            topologyVersion.intValue++
+        }
+        val curInbox = items
+        if (curInbox.any { it.issueId in idSet }) {
+            setInbox(
+                scope,
+                curInbox.map { if (it.issueId in idSet) it.copy(issueStatus = newStatus) else it }
+            )
+        }
+        mutateCachedMissionStatus(idSet, newStatus)
+    }
+
     fun getTimeline(scope: String, issueId: String): List<TimelineEntry> {
         val k = "$scope|$issueId"
         timelines[k]?.let { return it }
@@ -1419,10 +1458,12 @@ internal fun InboxCard(
             ) {
                 val avatarName = if (agentWorking && workingAgentObj != null) workingAgentObj.name else actor
                 val avatarUrl = if (agentWorking && workingAgentObj != null) workingAgentObj.avatarUrl else WorkText.actorAvatar(i.actorType, i.actorId)
+                val avaActorType = if (agentWorking && workingAgentObj != null) "agent" else i.actorType
+                val avaActorId = if (agentWorking && workingAgentObj != null) workingAgentObj.id else i.actorId
                 val avaSize = if (cardStyle) 42.dp else 44.dp
                 Box(Modifier.size(avaSize)) {
-                    Avatar(avatarName, avatarUrl, size = avaSize)
                     if (g.isMultiBranch) {
+                        Avatar(avatarName, avatarUrl, size = avaSize)
                         Box(
                             Modifier
                                 .align(Alignment.BottomEnd)
@@ -1440,6 +1481,14 @@ internal fun InboxCard(
                                 modifier = Modifier.size(10.dp)
                             )
                         }
+                    } else {
+                        ActorAvatar(
+                            actorType = avaActorType,
+                            actorId = avaActorId,
+                            name = avatarName,
+                            avatarUrl = avatarUrl,
+                            size = avaSize
+                        )
                     }
                 }
                 Spacer(Modifier.width(if (cardStyle) 11.dp else 12.dp))
@@ -1815,6 +1864,8 @@ fun IssueScreen(
     var originChain by remember(issueId) { mutableStateOf<List<IssueBrief>>(emptyList()) }
     var rootChildren by remember(issueId) { mutableStateOf<List<ChildIssueBrief>>(emptyList()) }
     var drawerOverFlow by remember(issueId) { mutableStateOf(false) }
+    var drawerAutoCascade by remember(issueId) { mutableStateOf(false) }
+    var statusUpdatingIds by remember(issueId) { mutableStateOf(setOf<String>()) }
     var flowDrawerBrief by remember(issueId) { mutableStateOf<IssueBrief?>(null) }
     var flowDrawerTimeline by remember(issueId) { mutableStateOf<List<TimelineEntry>>(emptyList()) }
     var flowDrawerChildren by remember(issueId) { mutableStateOf<List<ChildIssueBrief>>(emptyList()) }
@@ -1858,6 +1909,73 @@ fun IssueScreen(
     fun triggerReload() {
         timelineTrigger.tryEmit(Unit)
         activeTrigger.tryEmit(Unit)
+    }
+
+    fun mutateIssueStatusWithSync(
+        targetId: String,
+        newStatus: String,
+        cascadeChildIds: List<String> = emptyList(),
+        suppressRun: Boolean = false,
+        customToast: String? = null,
+    ) {
+        if (targetId.isEmpty()) return
+        val allAffected = (listOf(targetId) + cascadeChildIds).distinct().filter { it.isNotEmpty() }
+        val prevIssue = issue
+        val prevOriginChain = originChain
+        val prevChildren = children
+        val prevRootChildren = rootChildren
+        val prevFlowBrief = flowDrawerBrief
+        val prevFlowChildren = flowDrawerChildren
+
+        fun patchBrief(b: IssueBrief?): IssueBrief? =
+            if (b != null && b.id in allAffected) b.copy(status = newStatus, statusName = "") else b
+
+        fun patchChildList(list: List<ChildIssueBrief>): List<ChildIssueBrief> =
+            list.map { c -> if (c.id in allAffected) c.copy(status = newStatus) else c }
+
+        issue = patchBrief(issue)
+        originChain = originChain.map { b -> patchBrief(b) ?: b }
+        children = patchChildList(children)
+        rootChildren = patchChildList(rootChildren)
+        flowDrawerBrief = patchBrief(flowDrawerBrief)
+        flowDrawerChildren = patchChildList(flowDrawerChildren)
+        mutateCachedMissionStatus(allAffected, newStatus)
+        scope.launch { io { WorkCache.applyStatusChangeLocally(prefs, scopeKey, allAffected, newStatus) } }
+
+        statusUpdatingIds = statusUpdatingIds + allAffected
+        scope.launch {
+            val res = io {
+                cascadeChildIds.forEach { cid ->
+                    api.updateIssueStatus(cid, newStatus, suppressRun = true)
+                }
+                api.updateIssueStatus(targetId, newStatus, suppressRun = suppressRun)
+            }
+            statusUpdatingIds = statusUpdatingIds - allAffected.toSet()
+            res.onSuccess { updated ->
+                if (updated.id == issueId) issue = updated
+                if (flowDrawerBrief?.id == updated.id) flowDrawerBrief = updated
+                io { WorkCache.setIssue(scopeKey, updated) }
+                triggerReload()
+                val msg = customToast ?: when {
+                    cascadeChildIds.isNotEmpty() && newStatus == "done" ->
+                        "总单及 ${cascadeChildIds.size} 个子任务已全部结清"
+                    newStatus == "done" -> "已结单"
+                    newStatus == "cancelled" -> "已取消任务"
+                    suppressRun && newStatus == "in_progress" -> "已重新打开"
+                    else -> "状态已改为「${WorkText.statusLabel(newStatus)}」"
+                }
+                AppState.showToast(msg)
+            }.onFailure { e ->
+                issue = prevIssue
+                originChain = prevOriginChain
+                children = prevChildren
+                rootChildren = prevRootChildren
+                flowDrawerBrief = prevFlowBrief
+                flowDrawerChildren = prevFlowChildren
+                if (e is AuthExpired) onAuthExpired()
+                else AppState.showToast("修改状态失败：${e.message}", MicroToastIcon.INFO, danger = true)
+            }
+        }
     }
     val listState = remember(issueId) { androidx.compose.foundation.lazy.LazyListState() }
 
@@ -2662,7 +2780,11 @@ fun IssueScreen(
                                         shape = CircleShape
                                     )
                                 ) {
-                                    Avatar(p.name, p.avatarUrl, size = 23.dp)
+                                    if (idx == stack.lastIndex && hasMultiFlow) {
+                                        Avatar(p.name, p.avatarUrl, size = 23.dp)
+                                    } else {
+                                        ActorAvatar(p.type, p.id, p.name, p.avatarUrl, size = 23.dp)
+                                    }
                                 }
                                 if (idx == stack.lastIndex && hasMultiFlow) {
                                     Box(
@@ -2809,7 +2931,13 @@ fun IssueScreen(
                                             pendingTask = t,
                                             digest = digest,
                                             leadingAvatar = {
-                                                Avatar(taskAgentName, taskAgent?.avatarUrl, size = 19.dp)
+                                                if (taskAgent != null) {
+                                                    AgentAvatar(taskAgent, fallbackName = taskAgentName, size = 19.dp)
+                                                } else if (assigneeSquad != null) {
+                                                    ActorAvatar("squad", assigneeSquad.id, taskAgentName, assigneeSquad.avatarUrl, size = 19.dp)
+                                                } else {
+                                                    Avatar(taskAgentName, null, size = 19.dp)
+                                                }
                                             },
                                             showStreamingPreview = true
                                         )
@@ -3356,7 +3484,12 @@ fun IssueScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Box(Modifier.alpha(if (skipped) 0.45f else 1f)) {
-                                    Avatar(ag.name, ag.avatarUrl.ifEmpty { AppState.agent(ag.id)?.avatarUrl }, size = 16.dp)
+                                    AgentAvatar(
+                                        agent = AppState.agent(ag.id),
+                                        fallbackName = ag.name,
+                                        size = 16.dp,
+                                        badgeSurfaceColor = if (skipped) Brand.Surface else Color(0xFFEDF3FF)
+                                    )
                                 }
                                 Spacer(Modifier.width(4.dp))
                                 Text(
@@ -3738,7 +3871,48 @@ fun IssueScreen(
                 attachments = drawerAttachments,
                 children = drawerChildren,
                 inFlowMap = showRoundtable,
-                onDismiss = { showDrawer = false },
+                autoExpandCascade = drawerAutoCascade,
+                onConsumedAutoCascade = { drawerAutoCascade = false },
+                statusUpdatingIds = statusUpdatingIds,
+                onChangeIssueStatus = { targetSt, cascadeKids, suppress ->
+                    val targetIssue = drawerIss ?: return@IssueRightDrawer
+                    rootView.tickHaptic(strong = targetSt == "done")
+                    val toastText = when {
+                        cascadeKids.isNotEmpty() && targetSt == "done" ->
+                            "总单及 ${cascadeKids.size} 个子任务已全部结清"
+                        targetSt == "done" && targetIssue.status == "in_review" -> "已验收结单"
+                        else -> null
+                    }
+                    mutateIssueStatusWithSync(
+                        targetId = targetIssue.id,
+                        newStatus = targetSt,
+                        cascadeChildIds = cascadeKids,
+                        suppressRun = suppress,
+                        customToast = toastText,
+                    )
+                },
+                onQuickCloseChild = { child ->
+                    rootView.tickHaptic(strong = true)
+                    val remainingOpen = drawerChildren.count {
+                        it.id != child.id && it.status != "done" && it.status != "cancelled"
+                    }
+                    val parentOpen = drawerIss?.status !in setOf("done", "cancelled")
+                    val toastText = if (remainingOpen == 0 && parentOpen) {
+                        "子任务已全结 · 已通知总单收口"
+                    } else {
+                        "子任务已结单"
+                    }
+                    mutateIssueStatusWithSync(
+                        targetId = child.id,
+                        newStatus = "done",
+                        suppressRun = false,
+                        customToast = toastText,
+                    )
+                },
+                onDismiss = {
+                    drawerAutoCascade = false
+                    showDrawer = false
+                },
                 onOpenFlowMap = {
                     showDrawer = false
                     showRoundtable = true
@@ -3824,12 +3998,21 @@ fun IssueScreen(
                     unreadIssueIds = sessionUnreadIssueIds,
                 )
             },
-            onOpenTaskInfoDrawer = { rBrief, rTimeline, rKids ->
+            onOpenTaskInfoDrawer = { rBrief, rTimeline, rKids, autoCascade ->
                 flowDrawerBrief = rBrief
                 flowDrawerTimeline = rTimeline
                 flowDrawerChildren = rKids
                 drawerOverFlow = true
+                drawerAutoCascade = autoCascade
                 showDrawer = true
+            },
+            onQuickCloseNodeIssue = { targetNodeIssueId ->
+                mutateIssueStatusWithSync(
+                    targetId = targetNodeIssueId,
+                    newStatus = "done",
+                    suppressRun = false,
+                    customToast = "已验收结单",
+                )
             },
             onExitDirectRoot = { onBack() },
             onDismiss = { showRoundtable = false },
@@ -4039,8 +4222,8 @@ private fun MentionPickerPanel(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Box(Modifier.alpha(if (t.offline) 0.55f else 1f)) {
-                            Avatar(t.name, t.avatarUrl, size = 36.dp)
                             if (t.offline) {
+                                Avatar(t.name, t.avatarUrl, size = 36.dp)
                                 Box(
                                     Modifier
                                         .align(Alignment.BottomEnd)
@@ -4051,6 +4234,8 @@ private fun MentionPickerPanel(
                                 ) {
                                     Box(Modifier.fillMaxSize().clip(CircleShape).background(Color(0xFFB4B9C5)))
                                 }
+                            } else {
+                                ActorAvatar("agent", t.id, t.name, t.avatarUrl, size = 36.dp)
                             }
                         }
                         Spacer(Modifier.height(4.dp))
@@ -4083,7 +4268,7 @@ private fun MentionPickerPanel(
                             .padding(vertical = 4.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Avatar(t.name, t.avatarUrl, size = 34.dp)
+                        ActorAvatar("squad", t.id, t.name, t.avatarUrl, size = 34.dp)
                         Spacer(Modifier.height(4.dp))
                         Text(
                             t.name,
@@ -4143,7 +4328,7 @@ private fun MentionPickerPanel(
                             .padding(vertical = 4.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Avatar(t.name, t.avatarUrl, size = 34.dp)
+                        ActorAvatar("squad", t.id, t.name, t.avatarUrl, size = 34.dp)
                         Spacer(Modifier.height(4.dp))
                         Text(
                             t.name,
@@ -4173,6 +4358,11 @@ private fun IssueRightDrawer(
     attachments: List<Att>,
     children: List<ChildIssueBrief>,
     inFlowMap: Boolean = false,
+    autoExpandCascade: Boolean = false,
+    onConsumedAutoCascade: () -> Unit = {},
+    statusUpdatingIds: Set<String> = emptySet(),
+    onChangeIssueStatus: (targetStatus: String, cascadeChildIds: List<String>, suppressRun: Boolean) -> Unit = { _, _, _ -> },
+    onQuickCloseChild: (ChildIssueBrief) -> Unit = {},
     onDismiss: () -> Unit,
     onOpenFlowMap: () -> Unit,
     onEnterOriginChat: () -> Unit = {},
@@ -4250,6 +4440,279 @@ private fun IssueRightDrawer(
                     verticalArrangement = Arrangement.spacedBy(18.dp)
                 ) {
                     if (iss != null) {
+                        // 状态胶囊 + 一键结单舱（支持 6 态切换、验收秒结与总单未结子单连带收口）
+                        val curStatus = iss.status.ifEmpty { "todo" }
+                        val isTerminal = curStatus == "done" || curStatus == "cancelled"
+                        val openChildren = remember(children) {
+                            children.filter { it.status != "done" && it.status != "cancelled" }
+                        }
+                        val isUpdatingSelf = iss.id in statusUpdatingIds
+                        var pickerOpen by remember(iss.id) { mutableStateOf(false) }
+                        var cascadeOpen by remember(iss.id) { mutableStateOf(false) }
+
+                        LaunchedEffect(autoExpandCascade, visible, iss.id, openChildren.size) {
+                            if (visible && autoExpandCascade) {
+                                if (openChildren.isNotEmpty() && !isTerminal) {
+                                    pickerOpen = false
+                                    cascadeOpen = true
+                                }
+                                onConsumedAutoCascade()
+                            }
+                        }
+
+                        fun statusDotColor(st: String): Color = when (st) {
+                            "todo", "backlog" -> Color(0xFF9AA1B2)
+                            "in_progress" -> Brand.Navy
+                            "in_review" -> Color(0xFF3B5BFF)
+                            "blocked" -> Color(0xFFD97706)
+                            "done" -> Brand.Success
+                            "cancelled" -> Color(0xFFB4B9C6)
+                            else -> Brand.Muted
+                        }
+
+                        Column(Modifier.fillMaxWidth()) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    Modifier
+                                        .clip(CircleShape)
+                                        .background(Brand.SurfaceAlt)
+                                        .border(0.75.dp, Color(0xFFE1E5F0), CircleShape)
+                                        .clickable(enabled = !isUpdatingSelf) {
+                                            pickerOpen = !pickerOpen
+                                            cascadeOpen = false
+                                        }
+                                        .padding(start = 10.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(statusDotColor(curStatus))
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        WorkText.statusLabel(curStatus, iss.statusName),
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Brand.Ink,
+                                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                                    )
+                                    Spacer(Modifier.width(2.dp))
+                                    Icon(
+                                        Icons.Default.KeyboardArrowDown,
+                                        contentDescription = "切换状态",
+                                        tint = Brand.Subtle,
+                                        modifier = Modifier
+                                            .size(14.5.dp)
+                                            .graphicsLayer { rotationZ = if (pickerOpen) 180f else 0f }
+                                    )
+                                }
+
+                                Spacer(Modifier.width(6.dp))
+
+                                when {
+                                    isUpdatingSelf -> {
+                                        Box(
+                                            Modifier
+                                                .clip(CircleShape)
+                                                .background(Brand.SurfaceAlt)
+                                                .padding(horizontal = 13.dp, vertical = 6.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            MiniIndigoSpinner(12.5.dp)
+                                        }
+                                    }
+                                    !isTerminal && cascadeOpen && openChildren.isNotEmpty() -> {
+                                        // 零增高、零弹窗、零废话：同一行内丝滑展开「仅本单 / 含N子单」双短胶囊
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Box(
+                                                Modifier
+                                                    .clip(CircleShape)
+                                                    .background(Brand.Surface)
+                                                    .clickable {
+                                                        cascadeOpen = false
+                                                        onChangeIssueStatus("done", emptyList(), false)
+                                                    }
+                                                    .padding(horizontal = 9.5.dp, vertical = 6.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    "仅本单",
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = Brand.InkSoft,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                                                )
+                                            }
+                                            Row(
+                                                Modifier
+                                                    .clip(CircleShape)
+                                                    .background(Brand.Navy)
+                                                    .clickable {
+                                                        val kids = openChildren.map { it.id }
+                                                        cascadeOpen = false
+                                                        onChangeIssueStatus("done", kids, false)
+                                                    }
+                                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                            ) {
+                                                AppIcons.Check(Color.White, 11.5.dp)
+                                                Text(
+                                                    "含${openChildren.size}子单",
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = Color.White,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                                                )
+                                            }
+                                            Box(
+                                                Modifier
+                                                    .size(24.dp)
+                                                    .clip(CircleShape)
+                                                    .clickable { cascadeOpen = false },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(Icons.Default.Close, "取消", tint = Brand.Subtle, modifier = Modifier.size(13.5.dp))
+                                            }
+                                        }
+                                    }
+                                    !isTerminal -> {
+                                        Row(
+                                            Modifier
+                                                .clip(CircleShape)
+                                                .background(Brand.Navy)
+                                                .clickable {
+                                                    pickerOpen = false
+                                                    if (openChildren.isNotEmpty()) {
+                                                        cascadeOpen = true
+                                                    } else {
+                                                        onChangeIssueStatus("done", emptyList(), false)
+                                                    }
+                                                }
+                                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(3.5.dp)
+                                        ) {
+                                            AppIcons.Check(Color.White, 12.dp)
+                                            Text(
+                                                if (curStatus == "in_review") "验收结单" else "结单",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = Color.White,
+                                                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                                            )
+                                        }
+                                    }
+                                    else -> {
+                                        Box(
+                                            Modifier
+                                                .clip(CircleShape)
+                                                .background(Brand.Surface)
+                                                .clickable {
+                                                    pickerOpen = false
+                                                    cascadeOpen = false
+                                                    onChangeIssueStatus("in_progress", emptyList(), true)
+                                                }
+                                                .padding(horizontal = 11.dp, vertical = 6.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                "重新打开",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = Brand.InkSoft,
+                                                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            AnimatedVisibility(visible = pickerOpen) {
+                                val options = remember {
+                                    listOf(
+                                        "todo" to "待办",
+                                        "in_progress" to "进行中",
+                                        "in_review" to "待验收",
+                                        "blocked" to "已阻塞",
+                                        "done" to "已完成",
+                                        "cancelled" to "已取消",
+                                    )
+                                }
+                                Column(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    options.chunked(3).forEach { rowOpts ->
+                                        Row(
+                                            Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            rowOpts.forEach { (stKey, stLabel) ->
+                                                val sel = curStatus == stKey
+                                                Row(
+                                                    Modifier
+                                                        .weight(1f)
+                                                        .clip(RoundedCornerShape(9.dp))
+                                                        .background(if (sel) Color(0xFFEEF2FF) else Brand.SurfaceAlt)
+                                                        .border(
+                                                            width = if (sel) 1.dp else 0.6.dp,
+                                                            color = if (sel) Color(0xFF3B5BFF) else Color(0xFFE4E8F2),
+                                                            shape = RoundedCornerShape(9.dp)
+                                                        )
+                                                        .clickable {
+                                                            pickerOpen = false
+                                                            if (stKey != curStatus) {
+                                                                if (stKey == "done" && openChildren.isNotEmpty()) {
+                                                                    cascadeOpen = true
+                                                                } else {
+                                                                    val suppress = isTerminal && stKey !in setOf("done", "cancelled")
+                                                                    onChangeIssueStatus(stKey, emptyList(), suppress)
+                                                                }
+                                                            }
+                                                        }
+                                                        .padding(vertical = 6.5.dp, horizontal = 4.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.Center
+                                                ) {
+                                                    Box(
+                                                        Modifier
+                                                            .size(6.dp)
+                                                            .clip(CircleShape)
+                                                            .background(statusDotColor(stKey))
+                                                    )
+                                                    Spacer(Modifier.width(5.dp))
+                                                    Text(
+                                                        stLabel,
+                                                        fontSize = 11.5.sp,
+                                                        fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
+                                                        color = if (sel) Brand.Navy else Brand.InkSoft,
+                                                        maxLines = 1,
+                                                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         // 任务链接
                         val ctx = LocalContext.current
                         val issueUrl = remember(iss.id, iss.identifier) {
@@ -4337,7 +4800,7 @@ private fun IssueRightDrawer(
                                 ) {
                                     participants.forEach { p ->
                                         Column(Modifier.width(52.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                            Avatar(p.name, p.avatarUrl, size = 34.dp)
+                                            ActorAvatar(p.type, p.id, p.name, p.avatarUrl, size = 34.dp)
                                             Spacer(Modifier.height(4.dp))
                                             Text(
                                                 p.name,
@@ -4433,9 +4896,17 @@ private fun IssueRightDrawer(
                             }
                         }
 
-                        // 子任务（超过 5 项默认折叠，支持一键展开/收起）
+                        // 子任务（超过 5 项默认折叠，支持行内速结与一键展开/收起）
                         Column {
-                            Text("子任务（${children.size}）", fontSize = 11.5.sp, color = Brand.Subtle, fontWeight = FontWeight.Medium)
+                            val doneChildCount = remember(children) {
+                                children.count { it.status == "done" || it.status == "cancelled" }
+                            }
+                            Text(
+                                if (children.isEmpty()) "子任务（0）" else "子任务（$doneChildCount/${children.size} 已完结）",
+                                fontSize = 11.5.sp,
+                                color = Brand.Subtle,
+                                fontWeight = FontWeight.Medium
+                            )
                             Spacer(Modifier.height(6.dp))
                             if (children.isEmpty()) {
                                 Text("暂无子任务", fontSize = 12.sp, color = Brand.Subtle)
@@ -4446,28 +4917,75 @@ private fun IssueRightDrawer(
                                     shownChildren.forEach { c ->
                                         val cActor = if (c.assigneeId.isNotEmpty()) WorkText.actorName(c.assigneeType, c.assigneeId) else ""
                                         val cAvatar = if (c.assigneeId.isNotEmpty()) WorkText.actorAvatar(c.assigneeType, c.assigneeId) else null
+                                        val cClosed = c.status == "done" || c.status == "cancelled"
+                                        val cUpdating = c.id in statusUpdatingIds
                                         Row(
                                             Modifier
                                                 .fillMaxWidth()
                                                 .clip(RoundedCornerShape(10.dp))
                                                 .background(Brand.SurfaceAlt)
                                                 .clickable { onOpenChild(c) }
-                                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                                                .padding(horizontal = 10.dp, vertical = 8.5.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             if (cActor.isNotEmpty()) {
-                                                Avatar(cActor, cAvatar, size = 20.dp)
+                                                ActorAvatar(
+                                                    actorType = c.assigneeType,
+                                                    actorId = c.assigneeId,
+                                                    name = cActor,
+                                                    avatarUrl = cAvatar,
+                                                    size = 20.dp,
+                                                    badgeSurfaceColor = Brand.SurfaceAlt
+                                                )
                                                 Spacer(Modifier.width(8.dp))
                                             }
                                             Text(
                                                 c.title.ifEmpty { "（无标题）" },
                                                 fontSize = 13.sp,
-                                                color = Brand.Ink,
+                                                color = if (cClosed) Brand.Muted else Brand.Ink,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.weight(1f)
                                             )
                                             Spacer(Modifier.width(6.dp))
+                                            when {
+                                                cUpdating -> {
+                                                    MiniIndigoSpinner(12.dp)
+                                                    Spacer(Modifier.width(6.dp))
+                                                }
+                                                cClosed -> {
+                                                    Text(
+                                                        if (c.status == "cancelled") "已取消" else "已完成",
+                                                        fontSize = 10.8.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = Brand.Subtle,
+                                                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                                                    )
+                                                    Spacer(Modifier.width(4.dp))
+                                                }
+                                                else -> {
+                                                    Row(
+                                                        Modifier
+                                                            .clip(CircleShape)
+                                                            .background(Color(0xFFEEF2FF))
+                                                            .border(0.7.dp, Color(0xFF3B5BFF).copy(alpha = 0.25f), CircleShape)
+                                                            .clickable { onQuickCloseChild(c) }
+                                                            .padding(horizontal = 8.dp, vertical = 3.5.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(2.5.dp)
+                                                    ) {
+                                                        AppIcons.Check(Color(0xFF3B5BFF), 10.5.dp)
+                                                        Text(
+                                                            "结单",
+                                                            fontSize = 10.8.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = Color(0xFF3B5BFF),
+                                                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                                                        )
+                                                    }
+                                                    Spacer(Modifier.width(4.dp))
+                                                }
+                                            }
                                             AppIcons.ChevronRight(Brand.Subtle, 15.dp)
                                         }
                                     }
@@ -4633,13 +5151,12 @@ private fun CommentItem(
                     val canMentionThisAgent = AppState.canInvokeAgent(e.actorId)
                     Box(
                         Modifier
-                            .clip(CircleShape)
                             .then(
                                 if (canMentionThisAgent) Modifier.clickable { onQuickMention(MentionTarget("agent", e.actorId, name, avatarUrl)) }
                                 else Modifier
                             )
                     ) {
-                        Avatar(name, avatarUrl, size = 22.dp)
+                        ActorAvatar("agent", e.actorId, name, avatarUrl, size = 22.dp)
                     }
                     Spacer(Modifier.width(7.dp))
                     Text(

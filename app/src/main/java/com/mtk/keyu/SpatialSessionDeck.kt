@@ -673,9 +673,9 @@ private fun SwipeableFeedSessionCard(
                     .padding(horizontal = 14.dp, vertical = 13.dp),
                 verticalAlignment = Alignment.Top
             ) {
-                // 40dp 干净圆形大头像（已读不降透明度）
+                // 40dp 干净圆形大头像 + 习惯性陶瓷模型标识微章（已读不降透明度）
                 Box(Modifier.padding(top = 1.dp)) {
-                    Avatar(name = agentName, avatarUrl = agent?.avatarUrl, size = 40.dp)
+                    AgentAvatar(agent = agent, fallbackName = agentName, size = 40.dp)
                 }
 
                 Spacer(Modifier.width(12.dp))
@@ -730,14 +730,15 @@ private fun SwipeableFeedSessionCard(
 
                     Spacer(Modifier.height(2.dp))
 
-                    // 第二行：智能体名（当前会话仅轻缀「· 当前」）
+                    // 第二行：智能体名（当前会话缀「· 当前」，运行中紧贴右侧展示冷靛微环 +「正在输入…」，视线顺读零横跳）
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             agentName,
                             fontSize = 12.sp,
                             color = Color(0xFF848A97),
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         if (isCurrent) {
                             Spacer(Modifier.width(5.dp))
@@ -745,7 +746,22 @@ private fun SwipeableFeedSessionCard(
                                 "· 当前",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
-                                color = Color(0xFF596582)
+                                color = Color(0xFF596582),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        if (isRunning) {
+                            Spacer(Modifier.width(7.dp))
+                            MiniIndigoSpinner(11.dp)
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                "正在输入…",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF3B5BFF),
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
