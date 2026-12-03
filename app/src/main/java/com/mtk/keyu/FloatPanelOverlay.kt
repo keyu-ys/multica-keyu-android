@@ -96,8 +96,8 @@ object FloatPanelOverlay {
                             showHub(ctx, anchorRight, anchorYRatio, onCapture, onRecordFrames, onStopBubble)
                         })
                     },
-                    onOpenApp = { sid, iid ->
-                        openMainApp(ctx, sessionId = sid, issueId = iid)
+                    onOpenApp = { sid ->
+                        openMainApp(ctx, sessionId = sid)
                         mainHandler.postDelayed({ close() }, 120)
                     },
                     onStopBubble = { close(); onStopBubble() }
@@ -278,7 +278,7 @@ object FloatPanelOverlay {
     }
 }
 
-private enum class HubPage { MAIN, PICK_AGENT, PICK_SESSION, PICK_ISSUE }
+private enum class HubPage { MAIN, PICK_AGENT, PICK_SESSION }
 
 // ==================== 1. 极简深色玻璃悬浮控制小面板 ====================
 @Composable
@@ -290,32 +290,19 @@ private fun FloatHubContent(
     onRecordFrames: () -> Unit,
     onWriteNote: () -> Unit,
     onOpenSendSheet: () -> Unit,
-    onOpenApp: (sessionId: String?, issueId: String?) -> Unit,
+    onOpenApp: (sessionId: String?) -> Unit,
     onStopBubble: () -> Unit
 ) {
     val ctx = LocalContext.current
     val prefs = remember { ctx.getSharedPreferences("settings", Context.MODE_PRIVATE) }
     val api = remember { Api(prefs) }
-    val scopeKey = remember(api.server, api.slug) { LocalStore.scopeOf(api, prefs) }
     val scope = rememberCoroutineScope()
 
     var visible by remember { mutableStateOf(false) }
-    var channel by remember { mutableStateOf(FloatTargetStore.initialChannel(prefs)) }
     var agentId by remember { mutableStateOf(prefs.getString("agent", "")!!) }
     var sessionId by remember { mutableStateOf(prefs.getString("current_session", "")!!) }
-    var targetIssueId by remember { mutableStateOf(FloatTargetStore.initialIssueId(prefs)) }
     var agents by remember { mutableStateOf(AppState.invocableAgents()) }
-    var workGroups by remember { mutableStateOf(buildFloatWorkGroups(prefs, scopeKey, targetIssueId)) }
-    var workDataTick by remember { mutableIntStateOf(0) }
-    var page by remember {
-        mutableStateOf(
-            if (channel == FloatChannel.CHAT && (agentId.isEmpty() || !AppState.canInvokeAgent(agentId))) {
-                HubPage.PICK_AGENT
-            } else {
-                HubPage.MAIN
-            }
-        )
-    }
+    var page by remember { mutableStateOf(if (agentId.isEmpty() || !AppState.canInvokeAgent(agentId)) HubPage.PICK_AGENT else HubPage.MAIN) }
     var stopping by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
@@ -327,7 +314,7 @@ private fun FloatHubContent(
                 api.pendingTasks()
             }.onSuccess {
                 agents = AppState.invocableAgents()
-                if (channel == FloatChannel.CHAT && agentId.isNotEmpty() && !AppState.canInvokeAgent(agentId)) {
+                if (agentId.isNotEmpty() && !AppState.canInvokeAgent(agentId)) {
                     page = HubPage.PICK_AGENT
                 }
                 if (sessionId.isEmpty() && agentId.isNotEmpty()) {
@@ -338,38 +325,13 @@ private fun FloatHubContent(
                     }
                 }
             }
-            refreshFloatWorkData(api, prefs, scopeKey, targetIssueId)
-            val refreshedGroups = buildFloatWorkGroups(prefs, scopeKey, targetIssueId)
-            workGroups = refreshedGroups
-            if (targetIssueId.isEmpty() && refreshedGroups.isNotEmpty()) {
-                val first = refreshedGroups.first()
-                targetIssueId = first.rootId
-                FloatTargetStore.rememberIssue(prefs, first.rootId, first.rootTitle, first.rootTitle)
-            }
-            workDataTick++
         }
     }
 
-    LaunchedEffect(channel, targetIssueId) {
-        if (channel == FloatChannel.WORK && targetIssueId.isNotEmpty() && api.loggedIn) {
-            io { api.activeIssueTasks(targetIssueId) }.onSuccess { tasks ->
-                WorkCache.setActiveTasks(targetIssueId, tasks)
-                workDataTick++
-            }
-        }
-    }
-
-    val topoVer = WorkCache.topologyVersion.intValue
     val currentAgent = agents.firstOrNull { it.id == agentId }
     val agentSessions = AppState.sessions.filter { it.agentId == agentId }
     val currentSession = agentSessions.firstOrNull { it.id == sessionId }
     val runningTaskId = if (sessionId.isNotEmpty()) AppState.runningTasks[sessionId] else null
-    val workSelection = remember(targetIssueId, workGroups, topoVer, workDataTick) {
-        resolveFloatWorkSelection(prefs, scopeKey, targetIssueId, workGroups)
-    }
-    val issueRunningTask = remember(targetIssueId, workDataTick) {
-        if (targetIssueId.isNotEmpty()) WorkCache.activeTasks[targetIssueId] else null
-    }
     val queued = Outbox.items.size
     val unread = AppState.unreadCount.intValue
 
@@ -544,275 +506,92 @@ private fun FloatHubContent(
                             }
                         }
 
-                        HubPage.PICK_ISSUE -> {
-                            Column {
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                    IconButton(onClick = { page = HubPage.MAIN }, modifier = Modifier.size(28.dp)) {
-                                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Color.White, modifier = Modifier.size(17.dp))
-                                    }
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("选择工作任务", color = Color.White, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                                }
-                                Spacer(Modifier.height(10.dp))
-                                FloatWorkPickerDark(
-                                    groups = workGroups,
-                                    selectedIssueId = targetIssueId,
-                                    onSelect = { id, title, rootTitle ->
-                                        targetIssueId = id
-                                        FloatTargetStore.rememberChannel(prefs, FloatChannel.WORK)
-                                        FloatTargetStore.rememberIssue(prefs, id, title, rootTitle)
-                                        page = HubPage.MAIN
-                                    }
-                                )
-                            }
-                        }
-
                         HubPage.MAIN -> {
                             Column {
-                                // 顶部极简实色分段：聊天 / 工作
+                                // 顶行：真实头像 + 智能体名 + 切换智能体
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        Modifier
+                                            .weight(1f)
+                                            .pressOutset(6.dp, 4.dp, RoundedCornerShape(12.dp)) { page = HubPage.PICK_AGENT }
+                                            .padding(vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        AgentAvatar(currentAgent, fallbackName = currentAgent?.name ?: "M", size = 32.dp, darkSurface = true)
+                                        Spacer(Modifier.width(9.dp))
+                                        Text(
+                                            currentAgent?.name ?: "选择智能体",
+                                            color = Color.White,
+                                            fontSize = 14.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        Icon(Icons.Default.KeyboardArrowDown, null, tint = Color(0xFF8C94A6), modifier = Modifier.size(16.dp))
+                                    }
+                                }
+
+                                Spacer(Modifier.height(8.dp))
+
+                                // 会话续聊条（点一下直接切已有会话或新建会话；若正在输入可直接一键停止）
                                 Row(
                                     Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(10.dp))
-                                        .background(Color(0xFF1A1D26))
-                                        .padding(2.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                        .background(Color(0xFF1B1E27))
+                                        .clickable { page = HubPage.PICK_SESSION }
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    listOf(FloatChannel.CHAT to "聊天", FloatChannel.WORK to "工作").forEach { (ch, label) ->
-                                        val sel = channel == ch
-                                        Box(
-                                            Modifier
-                                                .weight(1f)
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(if (sel) Color(0xFF2B3040) else Color.Transparent)
-                                                .clickable {
-                                                    if (channel != ch) {
-                                                        channel = ch
-                                                        FloatTargetStore.rememberChannel(prefs, ch)
-                                                        if (ch == FloatChannel.WORK && targetIssueId.isEmpty() && workGroups.isNotEmpty()) {
-                                                            val first = workGroups.first()
-                                                            targetIssueId = first.rootId
-                                                            FloatTargetStore.rememberIssue(prefs, first.rootId, first.rootTitle, first.rootTitle)
+                                    if (runningTaskId != null) {
+                                        MiniIndigoSpinner(11.dp)
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            currentSession?.title?.ifEmpty { "正在输入…" } ?: "正在输入…",
+                                            color = Brand.Lavender,
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            if (stopping) "…" else "停止",
+                                            color = Color.White,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(7.dp))
+                                                .background(Color(0xFF313644))
+                                                .clickable(enabled = !stopping) {
+                                                    stopping = true
+                                                    scope.launch {
+                                                        io { api.cancelTask(runningTaskId) }.onSuccess {
+                                                            AppState.setSessionTask(sessionId, null)
+                                                            Toast.makeText(ctx, "已停止", Toast.LENGTH_SHORT).show()
+                                                        }.onFailure {
+                                                            Toast.makeText(ctx, it.message ?: "停止失败", Toast.LENGTH_SHORT).show()
                                                         }
+                                                        stopping = false
                                                     }
                                                 }
-                                                .padding(vertical = 5.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text(
-                                                label,
-                                                color = if (sel) Color.White else Color(0xFF8A92A5),
-                                                fontSize = 12.sp,
-                                                fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium
-                                            )
-                                        }
-                                    }
-                                }
-
-                                Spacer(Modifier.height(9.dp))
-
-                                if (channel == FloatChannel.CHAT) {
-                                    // 聊天目标：真实头像 + 智能体名 + 切换智能体
-                                    Row(
-                                        Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Row(
-                                            Modifier
-                                                .weight(1f)
-                                                .pressOutset(6.dp, 4.dp, RoundedCornerShape(12.dp)) { page = HubPage.PICK_AGENT }
-                                                .padding(vertical = 2.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            AgentAvatar(currentAgent, fallbackName = currentAgent?.name ?: "M", size = 30.dp, darkSurface = true)
-                                            Spacer(Modifier.width(9.dp))
-                                            Text(
-                                                currentAgent?.name ?: "选择智能体",
-                                                color = Color.White,
-                                                fontSize = 14.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false)
-                                            )
-                                            Icon(Icons.Default.KeyboardArrowDown, null, tint = Color(0xFF8C94A6), modifier = Modifier.size(16.dp))
-                                        }
-                                    }
-
-                                    Spacer(Modifier.height(7.dp))
-
-                                    // 会话续聊条（冷靛运行态 + 一键停止）
-                                    Row(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(Color(0xFF1B1E27))
-                                            .clickable { page = HubPage.PICK_SESSION }
-                                            .padding(horizontal = 10.dp, vertical = 7.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        if (runningTaskId != null) {
-                                            MiniIndigoSpinner(11.dp)
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(
-                                                currentSession?.title?.ifEmpty { "正在输入…" } ?: "正在输入…",
-                                                color = Brand.Lavender,
-                                                fontSize = 12.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(
-                                                if (stopping) "…" else "停止",
-                                                color = Color.White,
-                                                fontSize = 11.5.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(7.dp))
-                                                    .background(Color(0xFF313644))
-                                                    .clickable(enabled = !stopping) {
-                                                        stopping = true
-                                                        scope.launch {
-                                                            io { api.cancelTask(runningTaskId) }.onSuccess {
-                                                                AppState.setSessionTask(sessionId, null)
-                                                                Toast.makeText(ctx, "已停止", Toast.LENGTH_SHORT).show()
-                                                            }.onFailure {
-                                                                Toast.makeText(ctx, it.message ?: "停止失败", Toast.LENGTH_SHORT).show()
-                                                            }
-                                                            stopping = false
-                                                        }
-                                                    }
-                                                    .padding(horizontal = 8.dp, vertical = 3.dp)
-                                            )
-                                        } else {
-                                            Text(
-                                                if (currentSession != null) "续聊 · ${currentSession.title.ifEmpty { "最近会话" }}" else "新建会话",
-                                                color = Color(0xFFB5BCCB),
-                                                fontSize = 12.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("切换", color = Color(0xFF7D8599), fontSize = 11.5.sp)
-                                        }
-                                    }
-                                } else {
-                                    // 工作目标：主任务标题 + 点击切任务/子单
-                                    Row(
-                                        Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Row(
-                                            Modifier
-                                                .weight(1f)
-                                                .pressOutset(6.dp, 4.dp, RoundedCornerShape(12.dp)) { page = HubPage.PICK_ISSUE }
-                                                .padding(vertical = 2.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            if (workSelection != null && workSelection.assigneeId.isNotEmpty()) {
-                                                ActorAvatar(
-                                                    actorType = workSelection.assigneeType,
-                                                    actorId = workSelection.assigneeId,
-                                                    name = WorkText.actorName(workSelection.assigneeType, workSelection.assigneeId),
-                                                    avatarUrl = WorkText.actorAvatar(workSelection.assigneeType, workSelection.assigneeId),
-                                                    size = 30.dp,
-                                                    darkSurface = true
-                                                )
-                                            } else {
-                                                Box(
-                                                    Modifier
-                                                        .size(30.dp)
-                                                        .clip(CircleShape)
-                                                        .background(Color(0xFF232838)),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    AppIcons.Layers(Brand.Lavender, 15.dp)
-                                                }
-                                            }
-                                            Spacer(Modifier.width(9.dp))
-                                            Text(
-                                                workSelection?.rootTitle ?: "选择工作任务",
-                                                color = Color.White,
-                                                fontSize = 14.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false)
-                                            )
-                                            Icon(Icons.Default.KeyboardArrowDown, null, tint = Color(0xFF8C94A6), modifier = Modifier.size(16.dp))
-                                        }
-                                    }
-
-                                    Spacer(Modifier.height(7.dp))
-
-                                    // 工作子状态条（运行中显冷靛微环 + 停止，否则显支线/当前任务 + 切换）
-                                    Row(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(Color(0xFF1B1E27))
-                                            .clickable { page = HubPage.PICK_ISSUE }
-                                            .padding(horizontal = 10.dp, vertical = 7.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        if (issueRunningTask != null) {
-                                            MiniIndigoSpinner(11.dp)
-                                            Spacer(Modifier.width(6.dp))
-                                            val who = WorkText.actorName("agent", issueRunningTask.chatSessionId)
-                                            Text(
-                                                "$who 处理中",
-                                                color = Brand.Lavender,
-                                                fontSize = 12.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(
-                                                if (stopping) "…" else "停止",
-                                                color = Color.White,
-                                                fontSize = 11.5.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(7.dp))
-                                                    .background(Color(0xFF313644))
-                                                    .clickable(enabled = !stopping) {
-                                                        stopping = true
-                                                        scope.launch {
-                                                            io { api.cancelTask(issueRunningTask.taskId) }.onSuccess {
-                                                                WorkCache.setActiveTask(targetIssueId, null)
-                                                                workDataTick++
-                                                                Toast.makeText(ctx, "已停止", Toast.LENGTH_SHORT).show()
-                                                            }.onFailure {
-                                                                Toast.makeText(ctx, it.message ?: "停止失败", Toast.LENGTH_SHORT).show()
-                                                            }
-                                                            stopping = false
-                                                        }
-                                                    }
-                                                    .padding(horizontal = 8.dp, vertical = 3.dp)
-                                            )
-                                        } else {
-                                            val subDesc = when {
-                                                workSelection == null -> "未指定工作"
-                                                workSelection.isCurrentForeground && workSelection.subLabel.isNotEmpty() -> "当前 · ${workSelection.subLabel}"
-                                                workSelection.isCurrentForeground -> "当前任务"
-                                                workSelection.subLabel.isNotEmpty() -> workSelection.subLabel
-                                                workSelection.status.isNotEmpty() -> WorkText.statusLabel(workSelection.status)
-                                                else -> "已选工作"
-                                            }
-                                            Text(
-                                                subDesc,
-                                                color = Color(0xFFB5BCCB),
-                                                fontSize = 12.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("切换", color = Color(0xFF7D8599), fontSize = 11.5.sp)
-                                        }
+                                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    } else {
+                                        Text(
+                                            if (currentSession != null) "续聊 · ${currentSession.title.ifEmpty { "最近会话" }}" else "新建会话",
+                                            color = Color(0xFFB5BCCB),
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("切换", color = Color(0xFF7D8599), fontSize = 11.5.sp)
                                     }
                                 }
 
@@ -864,20 +643,17 @@ private fun FloatHubContent(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     val totalUnread = unread + AppState.workUnread.intValue
-                                    val openWorkDirect = channel == FloatChannel.WORK && targetIssueId.isNotEmpty()
+                                    // 已经在 App 里时不需要「打开 Multica」
                                     if (!AppState.appInForeground) Row(
                                         Modifier
                                             .clip(RoundedCornerShape(10.dp))
                                             .background(Color(0xFF232734))
-                                            .clickable {
-                                                if (openWorkDirect) onOpenApp(null, targetIssueId)
-                                                else onOpenApp(sessionId.ifEmpty { null }, null)
-                                            }
+                                            .clickable { onOpenApp(sessionId.ifEmpty { null }) }
                                             .padding(horizontal = 10.dp, vertical = 5.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        Text(if (openWorkDirect) "打开该工作" else "打开 Multica", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                        Text("打开 Multica", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                                         if (totalUnread > 0) {
                                             Text(
                                                 if (totalUnread > 99) "99+" else "$totalUnread",
@@ -983,7 +759,7 @@ private fun SendConfirmSheet(
         )
     }
     var targetIssueId by remember { mutableStateOf(FloatTargetStore.initialIssueId(prefs)) }
-    var workGroups by remember { mutableStateOf(buildFloatWorkGroups(prefs, scopeKey, targetIssueId)) }
+    var workGroups by remember { mutableStateOf(buildFloatWorkGroups(prefs, scopeKey)) }
     var workDataTick by remember { mutableIntStateOf(0) }
 
     var pickingAgent by remember { mutableStateOf(false) }
@@ -1011,12 +787,14 @@ private fun SendConfirmSheet(
                 }
             }
             refreshFloatWorkData(api, prefs, scopeKey, targetIssueId)
-            val refreshed = buildFloatWorkGroups(prefs, scopeKey, targetIssueId)
+            val refreshed = buildFloatWorkGroups(prefs, scopeKey)
             workGroups = refreshed
-            if (targetIssueId.isEmpty() && refreshed.isNotEmpty()) {
-                val first = refreshed.first()
-                targetIssueId = first.rootId
-                FloatTargetStore.rememberIssue(prefs, first.rootId, first.rootTitle, first.rootTitle)
+            if (targetIssueId.isEmpty() || !floatGroupsContainIssue(refreshed, targetIssueId)) {
+                val first = refreshed.firstOrNull()
+                targetIssueId = first?.rootId.orEmpty()
+                if (first != null) {
+                    FloatTargetStore.rememberIssue(prefs, first.rootId, first.rootTitle, first.rootTitle)
+                }
             }
             workDataTick++
         }
@@ -1164,7 +942,7 @@ private fun SendConfirmSheet(
                                             pickingSession = false
                                             errorMsg = ""
                                             FloatTargetStore.rememberChannel(prefs, FloatChannel.WORK)
-                                            if (targetIssueId.isEmpty() && workGroups.isNotEmpty()) {
+                                            if ((targetIssueId.isEmpty() || !floatGroupsContainIssue(workGroups, targetIssueId)) && workGroups.isNotEmpty()) {
                                                 val first = workGroups.first()
                                                 targetIssueId = first.rootId
                                                 FloatTargetStore.rememberIssue(prefs, first.rootId, first.rootTitle, first.rootTitle)

@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 
@@ -151,8 +152,11 @@ suspend fun refreshFloatWorkData(
     if (WorkCache.items.isEmpty()) {
         WorkCache.getInbox(scopeKey)
     }
+    val myUserId = prefs.getString("user_id", "").orEmpty()
+    val hiddenShares = prefs.getStringSet("hidden_my_shares", emptySet()).orEmpty()
     coroutineScope {
         val inboxDef = async { runCatching { api.inbox() }.getOrNull() }
+        val sharesDef = async { runCatching { api.myChatShares() }.getOrNull() }
         val topoDef = async { runCatching { api.recentIssueRefs(160) }.getOrNull() }
         val agentsDef = async {
             if (AppState.allAgents().isEmpty()) runCatching { api.agents() }.getOrNull() else null
@@ -163,9 +167,6 @@ suspend fun refreshFloatWorkData(
         val membersDef = async {
             if (AppState.members.isEmpty()) runCatching { api.members() }.getOrNull() else null
         }
-        val activeDef = async {
-            if (selectedIssueId.isNotEmpty()) runCatching { api.activeIssueTasks(selectedIssueId) }.getOrNull() else null
-        }
         val issueDef = async {
             if (selectedIssueId.isNotEmpty() && WorkCache.getIssue(scopeKey, selectedIssueId) == null) {
                 runCatching { api.issue(selectedIssueId) }.getOrNull()
@@ -175,8 +176,53 @@ suspend fun refreshFloatWorkData(
         topoDef.await()?.let { refs ->
             if (refs.isNotEmpty()) WorkCache.mergeTopology(prefs, scopeKey, refs)
         }
-        inboxDef.await()?.let { list ->
-            val adjusted = WorkCache.applyRecentReads(list)
+        val shares = sharesDef.await()?.also { WorkCache.myShares = it } ?: WorkCache.myShares
+        inboxDef.await()?.let { rawInbox ->
+            val merged = mergeMyShares(rawInbox, shares, myUserId, hiddenShares)
+            // 与工作列表保持同一套父节点溯源补齐，确保深层子/孙单归拢到同一个开端总目标
+            val inboxDistinctIds = merged.mapNotNull { it.issueId.takeIf { id -> id.isNotEmpty() } }.distinct()
+            val fetchedMissing = mutableListOf<InProgressRef>()
+            var frontier = inboxDistinctIds.filter { !WorkCache.topologyRefs.containsKey(it) }.take(12)
+            var hop = 0
+            while (frontier.isNotEmpty() && hop++ < 4) {
+                val briefs = frontier.map { mid ->
+                    async { runCatching { api.issue(mid) }.getOrNull() }
+                }.awaitAll().filterNotNull()
+                val refs = briefs.map { b ->
+                    InProgressRef(
+                        id = b.id,
+                        parentId = b.parentIssueId,
+                        identifier = b.identifier,
+                        title = b.title,
+                        status = b.status,
+                        assigneeType = b.assigneeType,
+                        assigneeId = b.assigneeId,
+                    )
+                }
+                if (refs.isEmpty()) break
+                fetchedMissing += refs
+                refs.forEach { WorkCache.topologyRefs[it.id] = it }
+                val nextParents = buildSet {
+                    inboxDistinctIds.forEach { cid ->
+                        var cur = cid
+                        var d = 0
+                        while (d++ < 4) {
+                            val pid = WorkCache.topologyRefs[cur]?.parentId.orEmpty()
+                            if (pid.isEmpty()) break
+                            if (!WorkCache.topologyRefs.containsKey(pid)) {
+                                add(pid)
+                                break
+                            }
+                            cur = pid
+                        }
+                    }
+                }
+                frontier = nextParents.take(10)
+            }
+            if (fetchedMissing.isNotEmpty()) {
+                WorkCache.mergeTopology(prefs, scopeKey, fetchedMissing)
+            }
+            val adjusted = WorkCache.applyRecentReads(merged)
             WorkCache.setInbox(scopeKey, adjusted)
             AppState.workUnread.intValue = workUnreadOf(adjusted)
         }
@@ -184,20 +230,19 @@ suspend fun refreshFloatWorkData(
         squadsDef.await()
         membersDef.await()?.let { m -> if (m.isNotEmpty()) LocalStore.saveMembers(scopeKey, m) }
         issueDef.await()?.let { iss -> WorkCache.setIssue(scopeKey, iss) }
-        activeDef.await()?.let { tasks -> WorkCache.setActiveTasks(selectedIssueId, tasks) }
     }
 }
 
 /**
- * 构建悬浮工作选择器列表：
- * - 优先沿用与主工作列表「全部」完全同源的「开端总目标」单行归拢顺序；
- * - 补充近期活跃但尚未落入收件箱的未关闭根任务，确保能精准定位到任意在办任务；
+ * 构建悬浮发送工作选择器列表：
+ * - 严格与工作列表「全部」栏 100% 同源、同序（仅来自 `WorkCache.getInbox(scopeKey)` 经 `groupInbox(..., relevantOnly = false)` 按开端总目标归拢）；
+ * - 绝不混入工作区其他人的任务或收件箱之外的无关任务（仅当用户此刻正在 App 前台查看某条任务且它不在收件箱时，额外置顶该当前任务以便顺手发送）；
  * - 多分支任务支持行内展开选总单或任意子单；不包含「新建工作任务」。
  */
 fun buildFloatWorkGroups(
     prefs: SharedPreferences,
     scopeKey: String,
-    pinnedIssueId: String,
+    foregroundIssueId: String = if (AppState.appInForeground) AppState.foregroundIssueId.orEmpty() else "",
 ): List<FloatWorkGroup> {
     val inboxItems = WorkCache.getInbox(scopeKey)
     val inboxGroups = groupInbox(inboxItems, relevantOnly = false).filter { it.rootIssueId.isNotEmpty() }
@@ -263,33 +308,29 @@ fun buildFloatWorkGroups(
         )
     }
 
-    // 1. 当前正在查看或上次选中的任务优先置顶，免去翻找
-    if (pinnedIssueId.isNotEmpty()) {
-        val pinnedRoot = WorkCache.resolveRootIssueId(pinnedIssueId).ifEmpty { pinnedIssueId }
-        val hitInbox = inboxGroups.firstOrNull { it.rootIssueId == pinnedRoot }
+    // 1. 仅当此刻正处于某条任务详情前台时，将该当前任务置顶方便顺手直发
+    if (foregroundIssueId.isNotEmpty()) {
+        val fgRoot = WorkCache.resolveRootIssueId(foregroundIssueId).ifEmpty { foregroundIssueId }
+        val hitInbox = inboxGroups.firstOrNull { it.rootIssueId == fgRoot }
         if (hitInbox != null) {
             addRoot(hitInbox.rootIssueId, hitInbox.rootTitle, hitInbox.rootIdentifier, hitInbox.latest.issueStatus, hitInbox.unread > 0)
         } else {
-            val savedTitle = FloatTargetStore.savedIssueRootTitle(prefs).ifEmpty { FloatTargetStore.savedIssueTitle(prefs) }
-            addRoot(pinnedRoot, savedTitle, "", "in_progress", false)
+            val brief = WorkCache.getIssue(scopeKey, fgRoot) ?: WorkCache.getIssue(scopeKey, foregroundIssueId)
+            addRoot(fgRoot, brief?.title.orEmpty(), brief?.identifier.orEmpty(), brief?.status.orEmpty(), false)
         }
     }
 
-    // 2. 与主工作列表「全部」完全同源的开端总目标
+    // 2. 严格按工作列表「全部」栏原样同源条目与顺序展示（不混入其他无关工作区任务）
     for (g in inboxGroups) {
         addRoot(g.rootIssueId, g.rootTitle, g.rootIdentifier, g.latest.issueStatus, g.unread > 0)
     }
 
-    // 3. 补充近期活跃但尚未进入收件箱的根任务（过滤已取消与已完结）
-    val extraRoots = WorkCache.topologyRefs.values
-        .filter { it.parentId.isEmpty() && it.id !in seenRoots && it.status !in setOf("cancelled", "done") }
-        .sortedByDescending { it.updatedAt }
-        .take(30)
-    for (r in extraRoots) {
-        addRoot(r.id, r.title, r.identifier, r.status, false)
-    }
-
     return result
+}
+
+fun floatGroupsContainIssue(groups: List<FloatWorkGroup>, issueId: String): Boolean {
+    if (issueId.isEmpty()) return false
+    return groups.any { g -> g.rootId == issueId || g.branches.any { it.id == issueId } }
 }
 
 fun resolveFloatWorkSelection(
@@ -702,146 +743,6 @@ fun FloatWorkPickerLight(
                                             Icon(Icons.Default.Check, null, tint = Brand.Navy, modifier = Modifier.size(14.dp))
                                         }
                                     }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-// ==================== 深色悬浮小面板：工作目标选择器（暗色高对比原生风） ====================
-
-@Composable
-fun FloatWorkPickerDark(
-    groups: List<FloatWorkGroup>,
-    selectedIssueId: String,
-    onSelect: (issueId: String, title: String, rootTitle: String) -> Unit,
-) {
-    var expandedRootId by remember(selectedIssueId) {
-        mutableStateOf(
-            groups.firstOrNull { g -> g.branches.any { it.id == selectedIssueId } }?.rootId.orEmpty()
-        )
-    }
-
-    if (groups.isEmpty()) {
-        Text(
-            "暂无可选工作任务",
-            color = Color(0xFF7F8696),
-            fontSize = 12.5.sp,
-            modifier = Modifier.padding(vertical = 14.dp, horizontal = 4.dp)
-        )
-        return
-    }
-
-    LazyColumn(
-        Modifier.heightIn(max = 246.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        items(groups, key = { it.rootId }) { g ->
-            val hasBranches = g.branches.size > 1
-            val isExpanded = hasBranches && expandedRootId == g.rootId
-            val isRootSel = g.rootId == selectedIssueId && !hasBranches
-            val isGroupSel = g.rootId == selectedIssueId || g.branches.any { it.id == selectedIssueId }
-
-            Column {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (isGroupSel) Color(0xFF232733) else Color(0xFF1A1D25))
-                        .border(
-                            width = if (isGroupSel) 0.9.dp else 0.5.dp,
-                            color = if (isGroupSel) Color(0x70B2BEE2) else Color(0x14FFFFFF),
-                            shape = RoundedCornerShape(12.dp)
-                        )
-                        .clickable {
-                            if (hasBranches) {
-                                expandedRootId = if (expandedRootId == g.rootId) "" else g.rootId
-                            } else {
-                                onSelect(g.rootId, g.rootTitle, g.rootTitle)
-                            }
-                        }
-                        .padding(horizontal = 10.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (g.unread) {
-                        Box(
-                            Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(Brand.Lavender)
-                        )
-                        Spacer(Modifier.width(7.dp))
-                    }
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            g.rootTitle,
-                            color = Color.White,
-                            fontSize = 13.sp,
-                            fontWeight = if (isGroupSel) FontWeight.SemiBold else FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            if (hasBranches) "${g.branches.size - 1} 条支线 · ${WorkText.statusLabel(g.status)}" else WorkText.statusLabel(g.status),
-                            color = Color(0xFF7F8696),
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    if (hasBranches) {
-                        Icon(
-                            if (isExpanded) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = null,
-                            tint = Color(0xFF8C94A6),
-                            modifier = Modifier.size(16.dp)
-                        )
-                    } else if (isRootSel) {
-                        Icon(Icons.Default.Check, null, tint = Brand.Lavender, modifier = Modifier.size(15.dp))
-                    }
-                }
-
-                if (isExpanded) {
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(start = 10.dp, top = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        g.branches.forEach { b ->
-                            val bSel = b.id == selectedIssueId
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (bSel) Color(0xFF282E3E) else Color(0xFF161920))
-                                    .clickable { onSelect(b.id, b.title, g.rootTitle) }
-                                    .padding(horizontal = 9.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    if (b.isRoot) "总单" else "子单",
-                                    color = if (bSel) Brand.Lavender else Color(0xFF8C94A6),
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Spacer(Modifier.width(7.dp))
-                                Text(
-                                    if (b.isRoot) g.rootTitle else b.title,
-                                    color = if (bSel) Color.White else Color(0xFFD0D6E2),
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                if (bSel) {
-                                    Spacer(Modifier.width(5.dp))
-                                    Icon(Icons.Default.Check, null, tint = Brand.Lavender, modifier = Modifier.size(14.dp))
                                 }
                             }
                         }
