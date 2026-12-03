@@ -29,6 +29,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -96,6 +97,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
@@ -1279,7 +1281,7 @@ internal fun InboxCard(
 // 任务群聊页（人为主、智能体消息卡片为辅 + 头像优先 + 右侧边栏）
 // ============================================================
 
-private data class MentionTarget(
+internal data class MentionTarget(
     val type: String, // "agent" | "squad" | "member" | "all"
     val id: String,
     val name: String,
@@ -1662,12 +1664,25 @@ fun IssueScreen(
         }
     }
 
-    // 进入任务详情页即无条件向服务端同步已读（即使此前已预取缓存、tail 未变化也不漏标）
+    // 进入任务详情页即无条件向服务端同步已读；若从全局脉络跨单发起传话则自动填入 @对象 并唤起键盘
     LaunchedEffect(issueId) {
         val unreadIds = WorkCache.items.filter { !it.read && it.issueId == issueId }.map { it.id }
         val allIds = WorkCache.items.filter { it.issueId == issueId }.map { it.id }
         WorkCache.markReadLocally(scopeKey, issueId, allIds)
         io { api.markIssueInboxRead(issueId, unreadIds) }
+
+        val pendingWhisper = MissionWhisperBridge.consume(issueId)
+        if (pendingWhisper != null) {
+            val prefix = "@${pendingWhisper.name} "
+            val cur = inputField.text.trimStart()
+            val nextText = if (cur.startsWith(prefix, ignoreCase = true)) cur else "$prefix$cur"
+            inputField = TextFieldValue(nextText, TextRange(nextText.length))
+            pickedMentions = pickedMentions + (pendingWhisper.name to pendingWhisper)
+            showMentionPicker = false
+            dismissedAtInput = null
+            delay(180L)
+            focusAndShowKeyboard()
+        }
     }
 
     // 主同步循环：并行拉取任务信息、时间线与运行态，WS 信号只排队唤醒、绝不取消在途请求
@@ -2241,14 +2256,35 @@ fun IssueScreen(
                         horizontalArrangement = Arrangement.spacedBy((-6).dp)
                     ) {
                         stack.forEachIndexed { idx, p ->
-                            Box(
-                                Modifier.border(
-                                    width = 1.6.dp,
-                                    color = if (roundtableLive && idx == 0) Color(0xFF3B5BFF).copy(alpha = livePulse) else Color.White,
-                                    shape = CircleShape
-                                )
-                            ) {
-                                Avatar(p.name, p.avatarUrl, size = 23.dp)
+                            Box {
+                                Box(
+                                    Modifier.border(
+                                        width = 1.6.dp,
+                                        color = if (roundtableLive && idx == 0) Color(0xFF3B5BFF).copy(alpha = livePulse) else Color.White,
+                                        shape = CircleShape
+                                    )
+                                ) {
+                                    Avatar(p.name, p.avatarUrl, size = 23.dp)
+                                }
+                                if (idx == stack.lastIndex && (children.isNotEmpty() || !iss?.parentIssueId.isNullOrEmpty() || stack.size >= 2)) {
+                                    Box(
+                                        Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .size(12.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.White)
+                                            .padding(1.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFFEEF2FF)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Image(
+                                            painter = painterResource(R.drawable.ic_rt_flow),
+                                            contentDescription = null,
+                                            modifier = Modifier.size(8.5.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -3236,6 +3272,10 @@ fun IssueScreen(
                 attachments = allAttachments,
                 children = children,
                 onDismiss = { showDrawer = false },
+                onOpenFlowMap = {
+                    showDrawer = false
+                    showRoundtable = true
+                },
                 onOpenChild = { child ->
                     showDrawer = false
                     onOpenChild(child.id, child.title, child.identifier)
@@ -3243,9 +3283,10 @@ fun IssueScreen(
             )
         }
 
-        // 全屏光学圆桌指挥室（精雕版 A，zIndex = 20f）：轻点右上角参与者头像叠层进入
+        // 全屏双列并发脉络与联动焦点镜（zIndex = 20f）：轻点右上角参与者头像叠层或右侧抽屉「全局脉络」进入
         WorkRoundtableOverlay(
             visible = showRoundtable,
+            api = api,
             issue = iss,
             issueId = issueId,
             titleHint = titleHint,
@@ -3285,13 +3326,12 @@ fun IssueScreen(
                     onSwitchIssue(targetId, targetTitle, targetIdentifier)
                 }
             },
-            onWhisperSeat = { seat ->
-                val target = MentionTarget(seat.type, seat.id, seat.name, seat.avatarUrl)
-                val prefix = "@${seat.name} "
+            onWhisperSeat = { target ->
+                val prefix = "@${target.name} "
                 val cur = inputField.text.trimStart()
                 val nextText = if (cur.startsWith(prefix, ignoreCase = true)) cur else "$prefix$cur"
                 inputField = TextFieldValue(nextText, TextRange(nextText.length))
-                pickedMentions = pickedMentions + (seat.name to target)
+                pickedMentions = pickedMentions + (target.name to target)
                 showMentionPicker = false
                 dismissedAtInput = null
                 scope.launch {
@@ -3601,6 +3641,7 @@ private fun IssueRightDrawer(
     attachments: List<Att>,
     children: List<ChildIssueBrief>,
     onDismiss: () -> Unit,
+    onOpenFlowMap: () -> Unit,
     onOpenChild: (ChildIssueBrief) -> Unit,
 ) {
     AnimatedVisibility(visible = visible, enter = fadeIn(), exit = fadeOut()) {
@@ -3687,6 +3728,30 @@ private fun IssueRightDrawer(
                                 Modifier
                                     .weight(1f)
                                     .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0xFFEEF2FF))
+                                    .clickable { onOpenFlowMap() }
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Image(
+                                        painter = painterResource(R.drawable.ic_rt_flow),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        "全局脉络",
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Brand.Navy
+                                    )
+                                }
+                            }
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
                                     .background(if (copiedUrl) Brand.SuccessSoft else Brand.Surface)
                                     .clickable {
                                         val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -3701,7 +3766,7 @@ private fun IssueRightDrawer(
                                     if (copiedUrl) AppIcons.Check(linkTint, 14.dp) else AppIcons.LinkChain(linkTint, 15.dp)
                                     Spacer(Modifier.width(6.dp))
                                     Text(
-                                        if (copiedUrl) "已复制链接" else "复制任务链接",
+                                        if (copiedUrl) "已复制" else "复制链接",
                                         fontSize = 12.5.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = linkTint

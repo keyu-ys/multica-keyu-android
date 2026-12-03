@@ -1,5 +1,6 @@
 package com.mtk.keyu
 
+import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -13,57 +14,59 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,14 +80,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
@@ -92,25 +93,19 @@ import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
-import org.json.JSONObject
-import kotlin.math.PI
+import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
-import kotlin.math.atan2
-import kotlin.math.cos
-import kotlin.math.exp
-import kotlin.math.hypot
-import kotlin.math.min
-import kotlin.math.roundToInt
-import kotlin.math.sin
 
 // ============================================================
 // 模型大脑视觉识别系统（原生高精度 VectorDrawable 美术资源）
@@ -227,10 +222,6 @@ private fun brainTintSurface(kind: ModelBrainKind): Color = when (kind) {
     ModelBrainKind.GENERIC -> Color(0xFFF2F4FA)
 }
 
-/**
- * 原生高精度模型大脑徽章：加载 `res/drawable/ic_brain_*.xml` 矢量美术资源，
- * 支持白瓷浮雕外圈（席位角标）与无框行内模式（阅读区标题行）。
- */
 @Composable
 fun ModelBrainIcon(
     kind: ModelBrainKind,
@@ -243,10 +234,10 @@ fun ModelBrainIcon(
         Box(
             modifier = modifier
                 .size(size)
-                .shadow(2.5.dp, CircleShape, ambientColor = Color(0x221B2550), spotColor = Color(0x2C1B2550))
+                .shadow(2.dp, CircleShape, ambientColor = Color(0x221B2550), spotColor = Color(0x2A1B2550))
                 .clip(CircleShape)
                 .background(ringBorderColor)
-                .padding(1.5.dp)
+                .padding(1.3.dp)
                 .clip(CircleShape)
                 .background(brainTintSurface(kind)),
             contentAlignment = Alignment.Center
@@ -254,7 +245,7 @@ fun ModelBrainIcon(
             Image(
                 painter = painterResource(brainDrawableRes(kind)),
                 contentDescription = kind.name,
-                modifier = Modifier.fillMaxSize().padding(2.1.dp)
+                modifier = Modifier.fillMaxSize().padding(1.8.dp)
             )
         }
     } else {
@@ -267,146 +258,186 @@ fun ModelBrainIcon(
 }
 
 // ============================================================
-// 领域模型与高信噪比数据提炼（去噪、去机械词、提炼可读正文）
+// 跨单传话暂存桥（当在全局脉络对另一个子任务点「传话」时，切入目标子单并自动填入 @对象 唤起键盘）
 // ============================================================
 
-private val RT_MENTION_RE = Regex("\\[([^\\]]+)]\\(mention://(agent|squad|member|all)/([0-9a-fA-F-]+|all)\\)")
-private val RT_MD_IMG_RE = Regex("!(?:file)?\\[[^\\]]*]\\([^)]*\\)")
-private val RT_FENCE_RE = Regex("```[\\s\\S]*?```")
-private val RT_LINK_RE = Regex("\\[([^\\]]+)]\\([^)]*\\)")
-private val RT_HEADING_RE = Regex("(?m)^\\s*#{1,6}\\s+")
-private val RT_LIST_BULLET_RE = Regex("(?m)^\\s*(?:[-*+]\\s+|\\d+\\.\\s+)")
-private val RT_QUOTE_RE = Regex("(?m)^\\s*>+\\s*")
-private val RT_INLINE_MARK_RE = Regex("[*_~`]")
-private val RT_HR_RE = Regex("(?m)^\\s*---+\\s*$")
+internal object MissionWhisperBridge {
+    private val pending = ConcurrentHashMap<String, MentionTarget>()
+
+    fun stash(issueId: String, target: MentionTarget) {
+        if (issueId.isNotEmpty() && target.id.isNotEmpty()) {
+            pending[issueId] = target
+        }
+    }
+
+    fun consume(issueId: String): MentionTarget? =
+        if (issueId.isEmpty()) null else pending.remove(issueId)
+}
+
+// ============================================================
+// 双列并发泳道 + 联动焦点镜 领域模型与全树拉取引擎
+// ============================================================
 
 private val OpticalCobalt = Color(0xFF3B5BFF)
-private val OpticalCobaltGlow = Color(0xFF6B85FF)
+private val OpticalCobaltSoft = Color(0xFFEEF2FF)
 
-data class RoundtableSeat(
-    val key: String,
-    val type: String,
+private val FLOW_MENTION_RE = Regex("\\[([^\\]]+)]\\(mention://(agent|squad|member|all)/([0-9a-fA-F-]+|all)\\)")
+private val FLOW_MD_IMG_RE = Regex("!(?:file)?\\[[^\\]]*]\\([^)]*\\)")
+private val FLOW_FENCE_RE = Regex("```[\\s\\S]*?```")
+private val FLOW_LINK_RE = Regex("\\[([^\\]]+)]\\([^)]*\\)")
+private val FLOW_HEADING_RE = Regex("(?m)^\\s*#{1,6}\\s+")
+private val FLOW_LIST_RE = Regex("(?m)^\\s*(?:[-*+]\\s+|\\d+\\.\\s+)")
+private val FLOW_QUOTE_RE = Regex("(?m)^\\s*>+\\s*")
+private val FLOW_INLINE_RE = Regex("[*_~`]")
+private val FLOW_HR_RE = Regex("(?m)^\\s*---+\\s*$")
+
+enum class NodeReportState {
+    REPORTED_DONE,   // 已完成并向安排者交差汇报
+    REPORTED_REVIEW, // 已汇报结论，等待上级/人类验收拍板
+    WORKING,         // 正在并发执行或推演中
+    PENDING,         // 排队等待前置阶段接棒
+}
+
+data class MissionThreadMsg(
     val id: String,
-    val name: String,
-    val shortRoleName: String,
+    val entryId: String?,
+    val actorName: String,
     val avatarUrl: String?,
     val isHuman: Boolean,
-    val isMe: Boolean,
-    val isCreator: Boolean,
-    val isWorking: Boolean,
-    val isDone: Boolean,
+    val brainKind: ModelBrainKind,
+    val timeText: String,
+    val text: String,
+    val isDispatch: Boolean = false,
+    val isReportBack: Boolean = false,
+)
+
+data class MissionFlowNode(
+    val key: String,
+    val issueId: String,
+    val identifier: String,
+    val shortTitle: String,
+    val fullTitle: String,
+    val stage: Int?,
+    val actorType: String,
+    val actorId: String,
+    val actorName: String,
+    val shortActorName: String,
+    val avatarUrl: String?,
+    val isHuman: Boolean,
     val canWhisper: Boolean,
     val brainKind: ModelBrainKind,
     val brainLabel: String,
-    val angleDeg: Float,
+    val reportState: NodeReportState,
+    val arrangedByName: String,
+    val dispatchAsk: String,
+    val midProcess: String,
+    val reportConclusion: String,
+    val anchorEntryId: String?,
+    val isCurrentIssue: Boolean,
+    val subNodes: List<MissionFlowNode> = emptyList(),
+    val thread: List<MissionThreadMsg> = emptyList(),
 )
 
-data class RoundtableHop(
+data class MissionSwimlane(
     val id: String,
-    val entryId: String?,
-    val speakerKey: String,
-    val speakerName: String,
-    val toKey: String?,
-    val toShortName: String,
-    val summary: String,
-    val timeText: String,
-    val weight: Float, // 0.35f..1.0f 映射底部表冠波形高度
-    val isLive: Boolean = false,
+    val label: String,
+    /** 泳道内的串行节点（单元素即独立并行支线；多元素即 S1->S2->S3 串行闯关，节点内部可挂 subNodes 二级并发）。 */
+    val steps: List<MissionFlowNode>,
+) {
+    val tailState: NodeReportState
+        get() = when {
+            steps.any { it.reportState == NodeReportState.WORKING || it.subNodes.any { s -> s.reportState == NodeReportState.WORKING } } ->
+                NodeReportState.WORKING
+            steps.all { it.reportState == NodeReportState.REPORTED_DONE } ->
+                NodeReportState.REPORTED_DONE
+            steps.any { it.reportState == NodeReportState.REPORTED_REVIEW } ->
+                NodeReportState.REPORTED_REVIEW
+            else -> steps.lastOrNull()?.reportState ?: NodeReportState.PENDING
+        }
+}
+
+private data class MissionGraphSnapshot(
+    val originNode: MissionFlowNode,
+    val lanes: List<MissionSwimlane>,
+    val reportedCount: Int,
+    val totalBranchCount: Int,
+    val gateSummary: String,
+    val gateFocusKey: String,
+    val allNodesByKey: Map<String, MissionFlowNode>,
 )
 
-data class MissionRibbonNode(
-    val id: String,
-    val identifier: String,
-    val cleanLabel: String,
-    val fullTitle: String,
-    val status: String,
-    val stage: Int?,
-    val isOrigin: Boolean,
-    val isCurrent: Boolean,
-    val isRunning: Boolean,
+private data class RawTreeUnit(
+    val brief: IssueBrief,
+    val timeline: List<TimelineEntry>,
+    val activeTasks: List<PendingTask>,
+    val children: List<RawTreeUnit> = emptyList(),
 )
 
-private data class RoundtableSnapshot(
-    val seats: List<RoundtableSeat>,
-    val hops: List<RoundtableHop>,
-    val ribbon: List<MissionRibbonNode>,
-)
+private val missionTreeCache = ConcurrentHashMap<String, RawTreeUnit>()
 
-/**
- * 智能提炼圆周外侧短名：
- * 针对多段命名（如 `team-需求评审`、`team-代码审查`、`dev-peter-studio`），
- * 自动提取最具辨识度的角色尾词（如 `需求评审`、`代码审查`、`BUILD`、`peter`），告别千篇一律的前缀省略号。
- */
-private fun deriveShortSeatLabel(rawName: String): String {
-    val clean = rawName.trim()
+private fun deriveShortActor(raw: String): String {
+    val clean = raw.trim()
     if (clean.length <= 5) return clean
-    val segments = clean.split('-', '_', '·', '/').map { it.trim() }.filter { it.isNotEmpty() }
-    if (segments.size >= 2) {
-        val last = segments.last()
-        if (last.equals("studio", ignoreCase = true) && segments.size >= 2) {
-            val prev = segments[segments.size - 2]
-            if (prev.length in 2..8) return prev
+    val segs = clean.split('-', '_', '·', '/').map { it.trim() }.filter { it.isNotEmpty() }
+    if (segs.size >= 2) {
+        val last = segs.last()
+        if (last.equals("studio", ignoreCase = true) && segs.size >= 2) {
+            val prev = segs[segs.size - 2]
+            if (prev.length in 2..7) return prev
         }
         if (last.length in 2..6) return last
-        if (last.length > 6) return last.take(5)
+        return last.take(5)
     }
     return clean.take(5)
 }
 
-/**
- * 提炼顶部任务线节点的人类可读短标题：
- * 优先提取冒号前的职责角色（如 `服务端开发`、`真机验收`、`代码审查`），不再只堆叠纯任务编号。
- */
-private fun deriveMissionStageLabel(title: String, identifier: String, isOrigin: Boolean): String {
+private fun deriveCompactTaskTitle(title: String, fallback: String, maxChars: Int = 8): String {
     val t = title.trim()
-    if (t.isEmpty()) return identifier
-    if (!isOrigin) {
-        val colonIdx = t.indexOfFirst { it == '：' || it == ':' }
-        if (colonIdx in 2..11) {
-            val rolePart = t.substring(0, colonIdx)
-                .replace(Regex("（[^）]*）|\\([^)]*\\)"), "")
-                .trim()
-            if (rolePart.length in 2..9) return rolePart
+    if (t.isEmpty()) return fallback
+    val colonIdx = t.indexOfFirst { it == '：' || it == ':' }
+    if (colonIdx in 2..14) {
+        var head = t.substring(0, colonIdx)
+            .replace(Regex("（[^）]*）|\\([^)]*\\)"), "")
+            .trim()
+        if (head.length > maxChars && head.endsWith("开发")) {
+            head = head.removeSuffix("开发")
         }
+        if (head.length in 2..maxChars) return head
+        if (head.length > maxChars) return head.take(maxChars - 1) + "…"
     }
-    // 去掉开头的版本号噪声，保留核心主题词
-    val stripped = t.replace(Regex("^v?\\d+(?:\\.\\d+)+\\s*"), "").trim().ifEmpty { t }
-    return if (stripped.length <= 8) stripped else stripped.take(7) + "…"
+    var stripped = t
+        .replace(Regex("^v?\\d+(?:\\.\\d+)+[-\\s]*"), "")
+        .replace(Regex("（[^）]*）|\\([^)]*\\)"), "")
+        .trim()
+        .ifEmpty { t }
+    if (stripped.length > maxChars && stripped.endsWith("开发")) {
+        stripped = stripped.removeSuffix("开发")
+    }
+    return if (stripped.length <= maxChars) stripped else stripped.take(maxChars - 1) + "…"
 }
 
-/**
- * 为下方全宽无框精读区清洗出自然舒展的段落（保留完整句意与要点分隔，去除 Markdown 符号噪声）。
- */
-private fun cleanRoundtableExcerpt(raw: String, attCount: Int = 0, hasImage: Boolean = false): String {
-    // 优先取 `---` 之前的结论前置区，契合工作区「结论前置」规范
-    val leadPart = raw.split(RT_HR_RE).firstOrNull()?.takeIf { it.isNotBlank() } ?: raw
-    val cleaned = leadPart
-        .replace(RT_MENTION_RE) { "@${it.groupValues[1].removePrefix("@")}" }
-        .replace(RT_MD_IMG_RE, "")
-        .replace(RT_FENCE_RE, " [代码] ")
-        .replace(RT_LINK_RE, "$1")
-        .replace(RT_HEADING_RE, "")
-        .replace(RT_QUOTE_RE, "")
-        .replace(RT_LIST_BULLET_RE, " · ")
-        .replace(RT_INLINE_MARK_RE, "")
-        .replace(Regex("^(?:核心结论|结论)\\s*[：:]?\\s*"), "")
+private fun cleanProse(raw: String, maxChars: Int = 120): String {
+    val lead = raw.split(FLOW_HR_RE).firstOrNull()?.takeIf { it.isNotBlank() } ?: raw
+    val cleaned = lead
+        .replace(FLOW_MENTION_RE) { "@${it.groupValues[1].removePrefix("@")}" }
+        .replace(FLOW_MD_IMG_RE, "")
+        .replace(FLOW_FENCE_RE, " [代码] ")
+        .replace(FLOW_LINK_RE, "$1")
+        .replace(FLOW_HEADING_RE, "")
+        .replace(FLOW_QUOTE_RE, "")
+        .replace(FLOW_LIST_RE, " · ")
+        .replace(FLOW_INLINE_RE, "")
+        .replace(Regex("^(?:核心结论|结论|审查结论)\\s*[-：:]?\\s*"), "")
         .replace(Regex("\\s*\\n+\\s*"), " ")
         .replace(Regex("(?:\\s*·\\s*)+"), " · ")
         .replace(Regex("^\\s*·\\s*"), "")
         .replace(Regex("\\s+"), " ")
         .trim()
-    if (cleaned.isNotEmpty()) {
-        return if (cleaned.length <= 136) cleaned else cleaned.take(135).trimEnd() + "…"
-    }
-    return when {
-        hasImage && attCount > 1 -> "提交了图片等 $attCount 份视觉产物"
-        hasImage -> "提交了截图产物"
-        attCount > 0 -> "交付了 $attCount 份附件产物"
-        else -> "同步了最新进展"
-    }
+    if (cleaned.isEmpty()) return ""
+    return if (cleaned.length <= maxChars) cleaned else cleaned.take(maxChars - 1).trimEnd() + "…"
 }
 
-private fun rtShortTime(iso: String): String {
+private fun fmtHm(iso: String): String {
     if (iso.length < 16) return ""
     return runCatching {
         val inst = java.time.OffsetDateTime.parse(iso).atZoneSameInstant(java.time.ZoneId.systemDefault())
@@ -414,365 +445,493 @@ private fun rtShortTime(iso: String): String {
     }.getOrDefault("")
 }
 
-private fun rtDetail(json: String, key: String): String =
-    runCatching { JSONObject(json).optString(key) }.getOrDefault("")
-
-private fun buildRoundtableSnapshot(
-    issue: IssueBrief?,
-    issueId: String,
-    titleHint: String,
-    identifierHint: String,
-    myId: String,
-    myName: String,
-    entries: List<TimelineEntry>,
-    activeTasks: List<PendingTask>,
-    liveMsgsByTask: Map<String, List<TaskMsg>>,
-    children: List<ChildIssueBrief>,
-    activeChildTasks: List<Pair<ChildIssueBrief, PendingTask>>,
-    originChain: List<IssueBrief>,
-    rootChildren: List<ChildIssueBrief>,
-): RoundtableSnapshot {
-    val activeAgentIds = buildSet {
-        activeTasks.forEach { if (it.chatSessionId.isNotEmpty()) add(it.chatSessionId) }
-        activeChildTasks.forEach { (c, t) ->
-            if (t.chatSessionId.isNotEmpty()) add(t.chatSessionId)
-            if (c.assigneeType == "agent" && c.assigneeId.isNotEmpty()) add(c.assigneeId)
+private suspend fun fetchFullMissionTree(
+    api: Api,
+    currentIssueId: String,
+    localIssue: IssueBrief?,
+    localTimeline: List<TimelineEntry>,
+    localActive: List<PendingTask>,
+): RawTreeUnit? = withContext(Dispatchers.IO) {
+    runCatching {
+        if (AppState.allRuntimes().isEmpty()) {
+            runCatching { api.runtimes() }
         }
-    }
-    val doneAgentIds = buildSet {
-        children.filter { it.status == "done" && it.assigneeType == "agent" && it.assigneeId.isNotEmpty() }
-            .forEach { add(it.assigneeId) }
-        rootChildren.filter { it.status == "done" && it.assigneeType == "agent" && it.assigneeId.isNotEmpty() }
-            .forEach { add(it.assigneeId) }
-    }
-
-    data class RawSeat(
-        val type: String,
-        val id: String,
-        val name: String,
-        val avatarUrl: String?,
-        val priority: Int,
-        val isCreator: Boolean = false,
-    )
-    val seatMap = LinkedHashMap<String, RawSeat>()
-    fun addRaw(type: String, id: String, fallbackName: String = "", fallbackAvatar: String = "", priority: Int, isCreator: Boolean = false) {
-        if (id.isEmpty() || type !in setOf("member", "agent", "squad")) return
-        val key = "$type:$id"
-        val existing = seatMap[key]
-        if (existing != null) {
-            if (priority < existing.priority || (isCreator && !existing.isCreator)) {
-                seatMap[key] = existing.copy(
-                    priority = min(existing.priority, priority),
-                    isCreator = existing.isCreator || isCreator
-                )
-            }
-            return
+        val startBrief = localIssue ?: api.issue(currentIssueId)
+        var rootBrief = startBrief
+        var depth = 0
+        while (rootBrief.parentIssueId.isNotEmpty() && depth++ < 3) {
+            val p = runCatching { api.issue(rootBrief.parentIssueId) }.getOrNull() ?: break
+            rootBrief = p
         }
-        val name = WorkText.actorName(type, id, fallbackName)
-        val avatar = WorkText.actorAvatar(type, id, fallbackAvatar)
-        seatMap[key] = RawSeat(type, id, name, avatar, priority, isCreator)
-    }
 
-    val creatorEntry = entries.firstOrNull { it.action == "created" && it.actorId.isNotEmpty() }
-    val originCreatorType = originChain.firstOrNull()?.creatorType.orEmpty().ifEmpty { issue?.creatorType.orEmpty() }
-        .ifEmpty { creatorEntry?.actorType.orEmpty() }
-    val originCreatorId = originChain.firstOrNull()?.creatorId.orEmpty().ifEmpty { issue?.creatorId.orEmpty() }
-        .ifEmpty { creatorEntry?.actorId.orEmpty() }
-    if (originCreatorType == "member" && originCreatorId.isNotEmpty()) {
-        addRaw("member", originCreatorId, priority = 0, isCreator = true)
-    } else if (myId.isNotEmpty() && entries.any { it.actorType == "member" && it.actorId == myId }) {
-        addRaw("member", myId, fallbackName = myName, priority = 0, isCreator = originCreatorId == myId)
-    }
-
-    activeAgentIds.forEach { aid -> addRaw("agent", aid, priority = 1) }
-    issue?.let { if (it.assigneeId.isNotEmpty()) addRaw(it.assigneeType, it.assigneeId, priority = 2) }
-    entries.asReversed().forEachIndexed { idx, e ->
-        if (!e.deleted && e.actorId.isNotEmpty() && e.actorType in setOf("agent", "squad", "member")) {
-            addRaw(e.actorType, e.actorId, e.actorName, e.actorAvatar, priority = 10 + idx)
+        val rootTlDef = async {
+            if (rootBrief.id == currentIssueId && localTimeline.isNotEmpty()) localTimeline
+            else runCatching { api.timeline(rootBrief.id) }.getOrDefault(emptyList())
         }
-    }
-    (children + rootChildren).forEachIndexed { idx, c ->
-        if (c.assigneeId.isNotEmpty()) addRaw(c.assigneeType, c.assigneeId, priority = 100 + idx)
-    }
-    if (seatMap.values.none { it.type == "member" } && myId.isNotEmpty()) {
-        addRaw("member", myId, fallbackName = myName, priority = 0, isCreator = false)
-    }
-
-    val orderedRaw = seatMap.values
-        .sortedWith(compareBy<RawSeat> { if (it.type == "member" && (it.isCreator || it.id == myId)) 0 else 1 }.thenBy { it.priority })
-        .take(8)
-
-    val seatCount = orderedRaw.size.coerceAtLeast(1)
-    val seats = orderedRaw.mapIndexed { idx, raw ->
-        val angleDeg = -90f + idx * (360f / seatCount)
-        val isHuman = raw.type == "member"
-        val agent = when (raw.type) {
-            "agent" -> AppState.agent(raw.id)
-            "squad" -> AppState.squad(raw.id)?.leaderId?.takeIf { it.isNotEmpty() }?.let { AppState.agent(it) }
-            else -> null
+        val rootActDef = async {
+            if (rootBrief.id == currentIssueId) localActive
+            else runCatching { api.activeIssueTasks(rootBrief.id) }.getOrDefault(emptyList())
         }
-        val runtime = agent?.runtimeId?.takeIf { it.isNotEmpty() }?.let { AppState.runtime(it) }
-        val model = agent?.model.orEmpty()
-        val provider = runtime?.provider.orEmpty()
-        val brainKind = if (isHuman) ModelBrainKind.GENERIC else resolveModelBrain(model, provider, isSquad = raw.type == "squad")
-        val brainLabel = if (isHuman) "" else modelBrainShortLabel(model, provider, isSquad = raw.type == "squad")
-        val working = raw.type == "agent" && raw.id in activeAgentIds
-        val done = !working && raw.type == "agent" && raw.id in doneAgentIds
-        val canWhisper = when (raw.type) {
-            "agent" -> AppState.canInvokeAgent(raw.id)
-            "squad" -> AppState.squad(raw.id)?.let { s -> s.leaderId.isEmpty() || AppState.canInvokeAgent(s.leaderId) } == true
-            else -> false
-        }
-        RoundtableSeat(
-            key = "${raw.type}:${raw.id}",
-            type = raw.type,
-            id = raw.id,
-            name = raw.name,
-            shortRoleName = deriveShortSeatLabel(raw.name),
-            avatarUrl = raw.avatarUrl,
-            isHuman = isHuman,
-            isMe = raw.type == "member" && raw.id == myId,
-            isCreator = raw.isCreator,
-            isWorking = working,
-            isDone = done,
-            canWhisper = canWhisper,
-            brainKind = brainKind,
-            brainLabel = brainLabel,
-            angleDeg = angleDeg,
-        )
-    }
-    val seatKeys = seats.map { it.key }.toSet()
-    val fallbackSeatKey = seats.firstOrNull()?.key.orEmpty()
+        val l1Kids = runCatching { api.childIssues(rootBrief.id) }.getOrDefault(emptyList())
 
-    // 2. 高信噪比接力棒提炼：过滤无信息量的「完成了一次执行」「状态变更」机械日志，每一格拨动都落在有价值的真实发言或关键交棒上
-    val hops = mutableListOf<RoundtableHop>()
-    val byId = entries.associateBy { it.id }
-    val validEntries = entries.filter { !it.deleted }
-    val hasAnyComments = validEntries.any { it.kind == "comment" }
+        val l1Units = coroutineScope {
+            l1Kids.take(8).map { c1 ->
+                async {
+                    val c1Brief = if (c1.id == currentIssueId && localIssue != null) localIssue else runCatching { api.issue(c1.id) }.getOrNull()
+                        ?: IssueBrief(
+                            id = c1.id, identifier = c1.identifier, title = c1.title, description = "",
+                            status = c1.status, statusName = "", assigneeType = c1.assigneeType, assigneeId = c1.assigneeId,
+                            parentIssueId = rootBrief.id, stage = c1.stage
+                        )
+                    val c1Tl = if (c1.id == currentIssueId && localTimeline.isNotEmpty()) localTimeline
+                    else runCatching { api.timeline(c1.id) }.getOrDefault(emptyList())
+                    val c1Act = if (c1.id == currentIssueId) localActive
+                    else runCatching { api.activeIssueTasks(c1.id) }.getOrDefault(emptyList())
 
-    // 源头第 1 棒：展示真实任务背景说明（而非干瘪的「xxx 创建了任务」）
-    val createdAct = validEntries.firstOrNull { it.action == "created" }
-    val issueDesc = issue?.description.orEmpty().trim()
-    if (createdAct != null && (issueDesc.isNotEmpty() || !hasAnyComments)) {
-        val spKey = "${createdAct.actorType}:${createdAct.actorId}".takeIf { it in seatKeys } ?: fallbackSeatKey
-        val spName = WorkText.actorName(createdAct.actorType, createdAct.actorId, createdAct.actorName)
-        val assigneeKey = issue?.let { "${it.assigneeType}:${it.assigneeId}" }?.takeIf { it in seatKeys && it != spKey }
-        val assigneeShort = assigneeKey?.let { ak -> seats.firstOrNull { it.key == ak }?.shortRoleName }.orEmpty()
-        val originExcerpt = cleanRoundtableExcerpt(issueDesc.ifEmpty { issue?.title ?: titleHint })
-        hops += RoundtableHop(
-            id = "origin:${createdAct.id}",
-            entryId = createdAct.id,
-            speakerKey = spKey,
-            speakerName = spName,
-            toKey = assigneeKey,
-            toShortName = assigneeShort,
-            summary = originExcerpt,
-            timeText = rtShortTime(createdAct.createdAt),
-            weight = 0.78f,
-        )
-    }
+                    val l2Kids = runCatching { api.childIssues(c1.id) }.getOrDefault(emptyList())
+                    val l2Units = l2Kids.take(6).map { c2 ->
+                        async {
+                            val c2Brief = if (c2.id == currentIssueId && localIssue != null) localIssue else runCatching { api.issue(c2.id) }.getOrNull()
+                                ?: IssueBrief(
+                                    id = c2.id, identifier = c2.identifier, title = c2.title, description = "",
+                                    status = c2.status, statusName = "", assigneeType = c2.assigneeType, assigneeId = c2.assigneeId,
+                                    parentIssueId = c1.id, stage = c2.stage
+                                )
+                            val c2Tl = if (c2.id == currentIssueId && localTimeline.isNotEmpty()) localTimeline
+                            else runCatching { api.timeline(c2.id) }.getOrDefault(emptyList())
+                            val c2Act = if (c2.id == currentIssueId) localActive
+                            else runCatching { api.activeIssueTasks(c2.id) }.getOrDefault(emptyList())
+                            RawTreeUnit(c2Brief, c2Tl, c2Act)
+                        }
+                    }.awaitAll()
 
-    validEntries.forEachIndexed { idx, e ->
-        val speakerKey = "${e.actorType}:${e.actorId}".takeIf { it in seatKeys } ?: fallbackSeatKey
-        val speakerName = WorkText.actorName(e.actorType, e.actorId, e.actorName)
-        if (e.kind == "comment") {
-            val mentionedKey = RT_MENTION_RE.findAll(e.content)
-                .map { "${it.groupValues[2]}:${it.groupValues[3]}" }
-                .firstOrNull { it in seatKeys && it != speakerKey }
-            val parentKey = e.parentId.takeIf { it.isNotEmpty() }?.let { byId[it] }
-                ?.let { "${it.actorType}:${it.actorId}" }
-                ?.takeIf { it in seatKeys && it != speakerKey }
-            val targetKey = mentionedKey ?: parentKey
-            val targetShort = targetKey?.let { tk -> seats.firstOrNull { it.key == tk }?.shortRoleName }.orEmpty()
-            val hasImg = e.atts.any { it.type.startsWith("image/", true) }
-            val excerpt = cleanRoundtableExcerpt(e.content, e.atts.size, hasImg)
-            val w = when {
-                e.atts.isNotEmpty() || e.content.length > 260 -> 0.96f
-                e.content.length > 80 -> 0.76f
-                else -> 0.54f
-            }
-            hops += RoundtableHop(
-                id = "c:${e.id}",
-                entryId = e.id,
-                speakerKey = speakerKey,
-                speakerName = speakerName,
-                toKey = targetKey,
-                toShortName = targetShort,
-                summary = excerpt,
-                timeText = rtShortTime(e.createdAt),
-                weight = w,
-            )
-        } else if (e.action in setOf("assignee_changed", "squad_handoff")) {
-            val toType = rtDetail(e.details, "to_type")
-            val toId = rtDetail(e.details, "to_id")
-            if (toId.isNotEmpty()) {
-                val toKey = "$toType:$toId".takeIf { it in seatKeys && it != speakerKey }
-                // 若紧邻前后已有同一发言人的评论（评论里已 @交棒），不再重复塞一条机械指派记录
-                val adjacentSameActorComment = validEntries.subList(
-                    (idx - 1).coerceAtLeast(0),
-                    (idx + 2).coerceAtMost(validEntries.size)
-                ).any { it.kind == "comment" && it.actorId == e.actorId }
-                if (!adjacentSameActorComment) {
-                    val toShort = toKey?.let { tk -> seats.firstOrNull { it.key == tk }?.shortRoleName }.orEmpty()
-                    hops += RoundtableHop(
-                        id = "a:${e.id}",
-                        entryId = e.id,
-                        speakerKey = speakerKey,
-                        speakerName = speakerName,
-                        toKey = toKey,
-                        toShortName = toShort,
-                        summary = WorkText.activityText(e),
-                        timeText = rtShortTime(e.createdAt),
-                        weight = 0.40f,
-                    )
+                    RawTreeUnit(c1Brief, c1Tl, c1Act, l2Units)
                 }
-            }
-        } else if (!hasAnyComments && e.action == "status_changed") {
-            hops += RoundtableHop(
-                id = "s:${e.id}",
-                entryId = e.id,
-                speakerKey = speakerKey,
-                speakerName = speakerName,
-                toKey = null,
-                toShortName = "",
-                summary = WorkText.activityText(e),
-                timeText = rtShortTime(e.createdAt),
-                weight = 0.38f,
-            )
+            }.awaitAll()
         }
-    }
 
-    val compactHops = if (hops.size > 24) {
-        val first = hops.first()
-        val tail = hops.takeLast(23)
-        if (tail.first().id == first.id) tail else listOf(first) + tail
+        RawTreeUnit(
+            brief = rootBrief,
+            timeline = rootTlDef.await(),
+            activeTasks = rootActDef.await(),
+            children = l1Units
+        ).also { tree ->
+            missionTreeCache[rootBrief.id] = tree
+            missionTreeCache[currentIssueId] = tree
+        }
+    }.getOrNull()
+}
+
+private fun resolveActorVisuals(
+    actorType: String,
+    actorId: String,
+    fallbackName: String = "",
+    fallbackAvatar: String = "",
+): Triple<String, String?, Pair<ModelBrainKind, String>> {
+    val name = WorkText.actorName(actorType, actorId, fallbackName)
+    val avatar = WorkText.actorAvatar(actorType, actorId, fallbackAvatar)
+    val isHuman = actorType == "member"
+    val agent = when (actorType) {
+        "agent" -> AppState.agent(actorId)
+        "squad" -> AppState.squad(actorId)?.leaderId?.takeIf { it.isNotEmpty() }?.let { AppState.agent(it) }
+        else -> null
+    }
+    val runtime = agent?.runtimeId?.takeIf { it.isNotEmpty() }?.let { AppState.runtime(it) }
+    val model = agent?.model.orEmpty()
+    val provider = runtime?.provider.orEmpty()
+    val kind = if (isHuman) ModelBrainKind.GENERIC else resolveModelBrain(model, provider, isSquad = actorType == "squad")
+    val label = if (isHuman) "" else modelBrainShortLabel(model, provider, isSquad = actorType == "squad")
+    return Triple(name, avatar, kind to label)
+}
+
+private fun isMeaningfulDialogueComment(e: TimelineEntry): Boolean =
+    !e.deleted &&
+        e.kind == "comment" &&
+        e.actorType != "system" &&
+        !e.content.trimStart().startsWith("These mentions did not start")
+
+private fun unitToFlowNode(
+    unit: RawTreeUnit,
+    currentIssueId: String,
+    liveMsgsByTask: Map<String, List<TaskMsg>>,
+    parentArrangerName: String,
+    isOrigin: Boolean = false,
+): MissionFlowNode {
+    val b = unit.brief
+    val validComments = unit.timeline.filter(::isMeaningfulDialogueComment)
+    val createdAct = unit.timeline.firstOrNull { it.action == "created" }
+
+    // 判定本节点主责执行角色
+    val primaryType: String
+    val primaryId: String
+    if (b.assigneeId.isNotEmpty()) {
+        primaryType = b.assigneeType
+        primaryId = b.assigneeId
     } else {
-        hops
-    }.toMutableList()
+        val lastAgentCmt = validComments.lastOrNull { it.actorType == "agent" } ?: validComments.lastOrNull()
+        primaryType = lastAgentCmt?.actorType ?: b.creatorType.ifEmpty { "member" }
+        primaryId = lastAgentCmt?.actorId ?: b.creatorId
+    }
+    val (actorName, avatarUrl, brainPair) = resolveActorVisuals(primaryType, primaryId)
+    val isHuman = primaryType == "member"
+    val canWhisper = when (primaryType) {
+        "agent" -> AppState.canInvokeAgent(primaryId)
+        "squad" -> AppState.squad(primaryId)?.let { s -> s.leaderId.isEmpty() || AppState.canInvokeAgent(s.leaderId) } == true
+        else -> false
+    }
 
-    // 当前活跃运行中的智能体：实时持棒活态节点
-    activeTasks.forEach { task ->
-        val aid = task.chatSessionId.ifEmpty { issue?.assigneeId.orEmpty() }
-        val key = "agent:$aid".takeIf { it in seatKeys } ?: fallbackSeatKey
-        val name = WorkText.actorName("agent", aid)
-        val liveMsgs = liveMsgsByTask[task.taskId].orEmpty()
-        val digest = extractThinkingDigest(task, liveMsgs)
-        val headline = liveStepHeadline(digest).ifEmpty {
-            when (task.status) {
-                "queued" -> "已入列待命，即将接棒推演…"
-                "dispatched" -> "已唤醒工作空间，正在拉取上下文…"
-                else -> "正在深度推演并处理当前任务…"
-            }
+    // 谁安排的
+    val creatorName = when {
+        b.creatorId.isNotEmpty() -> WorkText.actorName(b.creatorType, b.creatorId)
+        createdAct != null && createdAct.actorId.isNotEmpty() -> WorkText.actorName(createdAct.actorType, createdAct.actorId, createdAct.actorName)
+        parentArrangerName.isNotEmpty() -> parentArrangerName
+        else -> "发起人"
+    }
+
+    // 递归构建二级并发子任务（一人安排多人）
+    val subFlowNodes = unit.children.map { sub ->
+        unitToFlowNode(
+            unit = sub,
+            currentIssueId = currentIssueId,
+            liveMsgsByTask = liveMsgsByTask,
+            parentArrangerName = actorName,
+            isOrigin = false
+        )
+    }
+
+    // 状态与汇报判定
+    val isRunning = unit.activeTasks.isNotEmpty()
+    val reportState = when {
+        isRunning -> NodeReportState.WORKING
+        b.status == "done" -> NodeReportState.REPORTED_DONE
+        b.status == "in_review" -> NodeReportState.REPORTED_REVIEW
+        b.status == "in_progress" -> {
+            val hasExecReply = validComments.any { it.actorId == primaryId }
+            if (hasExecReply) NodeReportState.REPORTED_REVIEW else NodeReportState.WORKING
         }
-        compactHops += RoundtableHop(
-            id = "live:${task.taskId}",
-            entryId = null,
-            speakerKey = key,
-            speakerName = name,
-            toKey = null,
-            toShortName = "",
-            summary = headline,
-            timeText = "此刻",
-            weight = 1.0f,
-            isLive = true,
+        else -> NodeReportState.PENDING
+    }
+
+    // 1. 派单来由
+    val descClean = cleanProse(b.description, 95).ifEmpty { b.title }
+    val stageNote = if (b.stage != null) "（Stage ${b.stage}）" else ""
+    val dispatchAsk = if (isOrigin) {
+        descClean
+    } else {
+        "由 ${deriveShortActor(creatorName)} 安排$stageNote · $descClean"
+    }
+
+    // 2. 中间过程
+    val midProcess = when {
+        subFlowNodes.isNotEmpty() -> {
+            val doneSubs = subFlowNodes.count { it.reportState == NodeReportState.REPORTED_DONE || it.reportState == NodeReportState.REPORTED_REVIEW }
+            "向下拆解并安排了 ${subFlowNodes.size} 路协同（${subFlowNodes.joinToString("、") { it.shortTitle }}），已收齐 $doneSubs/${subFlowNodes.size} 份汇报。"
+        }
+        isRunning -> {
+            val t = unit.activeTasks.first()
+            val msgs = if (b.id == currentIssueId) liveMsgsByTask[t.taskId].orEmpty() else emptyList()
+            liveStepHeadline(extractThinkingDigest(t, msgs)).ifEmpty { "正在工作区执行分析与验证…" }
+        }
+        validComments.size >= 3 -> {
+            val midCmt = validComments[validComments.size / 2]
+            val midWho = deriveShortActor(WorkText.actorName(midCmt.actorType, midCmt.actorId, midCmt.actorName))
+            "历经 ${validComments.size} 轮交锋 · 中途 $midWho：${cleanProse(midCmt.content, 68)}"
+        }
+        validComments.size == 2 -> {
+            val firstCmt = validComments.first()
+            cleanProse(firstCmt.content, 82)
+        }
+        else -> "当前状态：${WorkText.statusLabel(b.status, b.statusName)}"
+    }
+
+    // 3. 汇报回执
+    val lastReportComment = validComments.lastOrNull { it.actorId == primaryId } ?: validComments.lastOrNull()
+    val reportConclusion = when {
+        lastReportComment != null && (reportState == NodeReportState.REPORTED_DONE || reportState == NodeReportState.REPORTED_REVIEW) -> {
+            val toWhom = if (isOrigin) "全局汇总" else "向 ${deriveShortActor(creatorName)} 汇报"
+            "$toWhom：${cleanProse(lastReportComment.content, 108)}"
+        }
+        isRunning -> "正在持续推进中，完成后将自动向上汇报结论。"
+        lastReportComment != null -> cleanProse(lastReportComment.content, 104)
+        else -> "等待前置环节交棒后启动执行。"
+    }
+
+    // 二级「点进去看细节」完整脉络对话流
+    val threadList = mutableListOf<MissionThreadMsg>()
+    if (b.description.isNotBlank()) {
+        val (_, cAvatar, cBrain) = resolveActorVisuals(b.creatorType, b.creatorId)
+        threadList += MissionThreadMsg(
+            id = "desc:${b.id}",
+            entryId = createdAct?.id,
+            actorName = creatorName,
+            avatarUrl = cAvatar,
+            isHuman = b.creatorType == "member",
+            brainKind = cBrain.first,
+            timeText = fmtHm(createdAct?.createdAt.orEmpty()),
+            text = cleanProse(b.description, 220),
+            isDispatch = true,
+        )
+    }
+    validComments.takeLast(12).forEachIndexed { idx, c ->
+        val (cName, cAva, cBr) = resolveActorVisuals(c.actorType, c.actorId, c.actorName, c.actorAvatar)
+        val isLast = idx == validComments.takeLast(12).lastIndex &&
+            (reportState == NodeReportState.REPORTED_DONE || reportState == NodeReportState.REPORTED_REVIEW)
+        threadList += MissionThreadMsg(
+            id = "cmt:${c.id}",
+            entryId = c.id,
+            actorName = cName,
+            avatarUrl = cAva,
+            isHuman = c.actorType == "member",
+            brainKind = cBr.first,
+            timeText = fmtHm(c.createdAt),
+            text = cleanProse(c.content, 240).ifEmpty { "提交了产物附件" },
+            isReportBack = isLast,
         )
     }
 
-    if (compactHops.isEmpty()) {
-        val descPreview = cleanRoundtableExcerpt(issue?.description.orEmpty().ifEmpty { issue?.title ?: titleHint })
-        compactHops += RoundtableHop(
-            id = "overview:$issueId",
-            entryId = null,
-            speakerKey = fallbackSeatKey,
-            speakerName = seats.firstOrNull()?.name ?: "发起人",
-            toKey = null,
-            toShortName = "",
-            summary = descPreview,
-            timeText = "",
-            weight = 0.72f,
-        )
+    val prefix = if (!isOrigin && b.stage != null) "S${b.stage} " else ""
+    val maxTitleChars = if (!isOrigin && b.stage != null) 7 else 8
+    val shortTitle = prefix + deriveCompactTaskTitle(b.title, b.identifier.ifEmpty { actorName }, maxChars = maxTitleChars)
+
+    return MissionFlowNode(
+        key = "issue:${b.id}",
+        issueId = b.id,
+        identifier = b.identifier,
+        shortTitle = shortTitle,
+        fullTitle = b.title,
+        stage = b.stage,
+        actorType = primaryType,
+        actorId = primaryId,
+        actorName = actorName,
+        shortActorName = deriveShortActor(actorName),
+        avatarUrl = avatarUrl,
+        isHuman = isHuman,
+        canWhisper = canWhisper,
+        brainKind = brainPair.first,
+        brainLabel = brainPair.second,
+        reportState = reportState,
+        arrangedByName = creatorName,
+        dispatchAsk = dispatchAsk,
+        midProcess = midProcess,
+        reportConclusion = reportConclusion,
+        anchorEntryId = lastReportComment?.id,
+        isCurrentIssue = b.id == currentIssueId,
+        subNodes = subFlowNodes,
+        thread = threadList,
+    )
+}
+
+/**
+ * 识别「同级挂单但实为某子分支负责人派发」的协同子任务：
+ * 例如分支 A 的执行 Agent 在跟进中新建了子工单 B（creatorId == A.assigneeId），即便 B 的 parent 指向根任务，
+ * 在脉络图上也归入 A 的二级分派（一人安排多人），真实还原谁派发给谁、谁向谁回报。
+ */
+private fun regroupDelegatedSiblings(root: RawTreeUnit): List<RawTreeUnit> {
+    val rawKids = root.children
+    if (rawKids.size < 2) return rawKids
+
+    val delegatedByHostId = LinkedHashMap<String, MutableList<RawTreeUnit>>()
+    val consumedIds = HashSet<String>()
+
+    for (cand in rawKids) {
+        val cb = cand.brief
+        if (cb.stage != null || cand.children.isNotEmpty()) continue
+        if (cb.creatorType != "agent" || cb.creatorId.isEmpty()) continue
+        if (cb.creatorId == root.brief.creatorId || cb.creatorId == root.brief.assigneeId) continue
+
+        val host = rawKids.firstOrNull { h ->
+            h.brief.id != cb.id &&
+                h.brief.id !in consumedIds &&
+                h.brief.assigneeType == "agent" &&
+                h.brief.assigneeId == cb.creatorId &&
+                cb.assigneeId != h.brief.assigneeId
+        }
+        if (host != null) {
+            consumedIds += cb.id
+            delegatedByHostId.getOrPut(host.brief.id) { mutableListOf() }.add(cand)
+        }
     }
 
-    // 3. 构建顶部「源头 → 阶段任务线」轨道（仅当存在父子关系或多阶段时才渲染）
-    val runningChildIds = activeChildTasks.map { it.first.id }.toSet()
-    val ribbon = mutableListOf<MissionRibbonNode>()
-    val seenNodeIds = HashSet<String>()
+    if (consumedIds.isEmpty()) return rawKids
+    return rawKids.filter { it.brief.id !in consumedIds }.map { u ->
+        val extra = delegatedByHostId[u.brief.id]
+        if (extra.isNullOrEmpty()) u else u.copy(children = u.children + extra)
+    }
+}
 
-    if (originChain.isNotEmpty()) {
-        originChain.forEachIndexed { idx, anc ->
-            if (seenNodeIds.add(anc.id)) {
-                ribbon += MissionRibbonNode(
-                    id = anc.id,
-                    identifier = anc.identifier,
-                    cleanLabel = deriveMissionStageLabel(anc.title, anc.identifier, isOrigin = idx == 0),
-                    fullTitle = anc.title,
-                    status = anc.status,
-                    stage = anc.stage,
-                    isOrigin = idx == 0,
-                    isCurrent = anc.id == issueId,
-                    isRunning = anc.status == "in_progress" && anc.id in WorkCache.activeTasks,
+/**
+ * 构建完整双列/多轨并发泳道快照：
+ * 1. 若存在父子任务树：自动将串行 Stage 归为一条串行闯关泳道，其余并行子单归为并行泳道（内嵌各自二级子单）；
+ * 2. 若当前是无子任务的单工单多 AI 协作：按参与发言的智能体/角色提炼并排职责泳道，确保任何任务打开都有清晰全局结构。
+ */
+private fun buildMissionGraph(
+    tree: RawTreeUnit,
+    currentIssueId: String,
+    liveMsgsByTask: Map<String, List<TaskMsg>>,
+): MissionGraphSnapshot {
+    val originNode = unitToFlowNode(
+        unit = tree.copy(children = emptyList()),
+        currentIssueId = currentIssueId,
+        liveMsgsByTask = liveMsgsByTask,
+        parentArrangerName = "",
+        isOrigin = true,
+    )
+
+    val allMap = LinkedHashMap<String, MissionFlowNode>()
+    allMap[originNode.key] = originNode
+    fun register(n: MissionFlowNode) {
+        allMap[n.key] = n
+        n.subNodes.forEach { register(it) }
+    }
+
+    val lanes = mutableListOf<MissionSwimlane>()
+
+    if (tree.children.isNotEmpty()) {
+        val organizedChildren = regroupDelegatedSiblings(tree)
+        val childNodes = organizedChildren.map {
+            unitToFlowNode(it, currentIssueId, liveMsgsByTask, originNode.actorName, isOrigin = false)
+        }
+        childNodes.forEach { register(it) }
+
+        val staged = childNodes.filter { it.stage != null }.sortedBy { it.stage }
+        val unstaged = childNodes.filter { it.stage == null }
+
+        // 特例：只有 1 个直接子任务，且该子任务自己往下分派了多个二级子任务 -> 展开成双列让并发一目了然
+        if (staged.isEmpty() && unstaged.size == 1 && unstaged.first().subNodes.size >= 2) {
+            val lead = unstaged.first()
+            lead.subNodes.forEachIndexed { i, sub ->
+                lanes += MissionSwimlane(
+                    id = "sublane_$i",
+                    label = sub.shortTitle,
+                    steps = listOf(sub)
+                )
+            }
+        } else {
+            if (staged.isNotEmpty()) {
+                lanes += MissionSwimlane(
+                    id = "lane_staged",
+                    label = "阶段流水线",
+                    steps = staged
+                )
+            }
+            unstaged.forEachIndexed { idx, node ->
+                lanes += MissionSwimlane(
+                    id = "lane_par_$idx",
+                    label = node.shortTitle,
+                    steps = listOf(node)
                 )
             }
         }
-    } else if (seenNodeIds.add(issueId)) {
-        val curTitle = issue?.title?.ifEmpty { titleHint } ?: titleHint
-        val curId = issue?.identifier?.ifEmpty { identifierHint }.orEmpty()
-        ribbon += MissionRibbonNode(
-            id = issueId,
-            identifier = curId,
-            cleanLabel = deriveMissionStageLabel(curTitle, curId, isOrigin = true),
-            fullTitle = curTitle,
-            status = issue?.status.orEmpty(),
-            stage = issue?.stage,
-            isOrigin = true,
-            isCurrent = true,
-            isRunning = activeTasks.isNotEmpty(),
-        )
-    }
+    } else {
+        // 单工单多角色协作：从时间线提炼各参与 AI/成员的领命与汇报轨迹
+        val validCmts = tree.timeline.filter(::isMeaningfulDialogueComment)
+        val distinctActors = LinkedHashMap<String, MutableList<TimelineEntry>>()
+        validCmts.forEach { c ->
+            if (c.actorId.isNotEmpty()) {
+                distinctActors.getOrPut("${c.actorType}:${c.actorId}") { mutableListOf() }.add(c)
+            }
+        }
+        val aiEntries = distinctActors.entries.filter { it.key.startsWith("agent:") || it.key.startsWith("squad:") }
+        val targetEntries = aiEntries.ifEmpty { distinctActors.entries.toList() }.take(4)
 
-    val branchItems = (if (originChain.isNotEmpty() && rootChildren.isNotEmpty()) rootChildren else children)
-        .sortedWith(compareBy<ChildIssueBrief> { it.stage ?: Int.MAX_VALUE }.thenBy { it.identifier })
-    branchItems.forEach { c ->
-        if (seenNodeIds.add(c.id)) {
-            ribbon += MissionRibbonNode(
-                id = c.id,
-                identifier = c.identifier,
-                cleanLabel = deriveMissionStageLabel(c.title, c.identifier, isOrigin = false),
-                fullTitle = c.title,
-                status = c.status,
-                stage = c.stage,
-                isOrigin = false,
-                isCurrent = c.id == issueId,
-                isRunning = c.id in runningChildIds || (c.id == issueId && activeTasks.isNotEmpty()) || c.id in WorkCache.activeTasks,
+        targetEntries.forEachIndexed { idx, (actorKey, cmts) ->
+            val parts = actorKey.split(':')
+            val aType = parts[0]
+            val aId = parts.getOrElse(1) { "" }
+            val firstC = cmts.first()
+            val lastC = cmts.last()
+            val (aName, aAva, br) = resolveActorVisuals(aType, aId, firstC.actorName, firstC.actorAvatar)
+            val isActWorking = tree.activeTasks.any { it.chatSessionId == aId }
+            val st = when {
+                isActWorking -> NodeReportState.WORKING
+                tree.brief.status == "done" -> NodeReportState.REPORTED_DONE
+                else -> NodeReportState.REPORTED_REVIEW
+            }
+            val roleThread = cmts.takeLast(8).mapIndexed { cIdx, c ->
+                MissionThreadMsg(
+                    id = "rc:${c.id}",
+                    entryId = c.id,
+                    actorName = aName,
+                    avatarUrl = aAva,
+                    isHuman = aType == "member",
+                    brainKind = br.first,
+                    timeText = fmtHm(c.createdAt),
+                    text = cleanProse(c.content, 220),
+                    isReportBack = cIdx == cmts.takeLast(8).lastIndex
+                )
+            }
+            val roleNode = MissionFlowNode(
+                key = "role:$actorKey",
+                issueId = tree.brief.id,
+                identifier = tree.brief.identifier,
+                shortTitle = deriveShortActor(aName),
+                fullTitle = "${tree.brief.title} · $aName",
+                stage = null,
+                actorType = aType,
+                actorId = aId,
+                actorName = aName,
+                shortActorName = deriveShortActor(aName),
+                avatarUrl = aAva,
+                isHuman = aType == "member",
+                canWhisper = aType == "agent" && AppState.canInvokeAgent(aId),
+                brainKind = br.first,
+                brainLabel = br.second,
+                reportState = st,
+                arrangedByName = originNode.arrangedByName,
+                dispatchAsk = cleanProse(tree.brief.description.ifEmpty { tree.brief.title }, 90),
+                midProcess = if (cmts.size > 1) "在本任务内进行了 ${cmts.size} 次响应推进" else "参与本任务协作响应",
+                reportConclusion = cleanProse(lastC.content, 110),
+                anchorEntryId = lastC.id,
+                isCurrentIssue = true,
+                thread = roleThread,
             )
+            register(roleNode)
+            lanes += MissionSwimlane(id = "role_lane_$idx", label = roleNode.shortTitle, steps = listOf(roleNode))
         }
     }
-    if (seenNodeIds.add(issueId)) {
-        val curTitle = issue?.title?.ifEmpty { titleHint } ?: titleHint
-        val curId = issue?.identifier?.ifEmpty { identifierHint }.orEmpty()
-        ribbon += MissionRibbonNode(
-            id = issueId,
-            identifier = curId,
-            cleanLabel = deriveMissionStageLabel(curTitle, curId, isOrigin = false),
-            fullTitle = curTitle,
-            status = issue?.status.orEmpty(),
-            stage = issue?.stage,
-            isOrigin = false,
-            isCurrent = true,
-            isRunning = activeTasks.isNotEmpty(),
-        )
+
+    if (lanes.isEmpty()) {
+        lanes += MissionSwimlane(id = "origin_only", label = originNode.shortTitle, steps = listOf(originNode))
     }
 
-    return RoundtableSnapshot(seats = seats, hops = compactHops, ribbon = ribbon)
+    // 统计全部叶子/阶段节点的汇报完成度
+    val leafNodes = allMap.values.filter { it.key != originNode.key }
+        .ifEmpty { listOf(originNode) }
+    val reportedCnt = leafNodes.count {
+        it.reportState == NodeReportState.REPORTED_DONE || it.reportState == NodeReportState.REPORTED_REVIEW
+    }
+    val totalCnt = leafNodes.size.coerceAtLeast(1)
+
+    val workingNode = leafNodes.firstOrNull { it.reportState == NodeReportState.WORKING }
+    val reviewNode = leafNodes.firstOrNull { it.reportState == NodeReportState.REPORTED_REVIEW }
+    val gateFocus = workingNode ?: reviewNode ?: originNode
+
+    val gateSummary = when {
+        workingNode != null -> "正在推进 · ${workingNode.shortActorName} 执行中"
+        reviewNode != null -> "待收口拍板 · ${reviewNode.shortActorName} 已汇报"
+        leafNodes.all { it.reportState == NodeReportState.REPORTED_DONE } -> "全部支线已汇报闭环"
+        else -> "全局进度 $reportedCnt / $totalCnt 已汇报"
+    }
+
+    return MissionGraphSnapshot(
+        originNode = originNode,
+        lanes = lanes,
+        reportedCount = reportedCnt,
+        totalBranchCount = totalCnt,
+        gateSummary = gateSummary,
+        gateFocusKey = gateFocus.key,
+        allNodesByKey = allMap,
+    )
 }
 
 // ============================================================
-// 原生 3D 光学圆桌指挥室（零网页胶囊感 · 纯移动 App 器物级质感）
+// 主视图：上半屏双列并发泳道 + 下半屏联动焦点镜 + 二级滑入子单抽屉
 // ============================================================
 
 @Composable
-fun WorkRoundtableOverlay(
+internal fun WorkRoundtableOverlay(
     visible: Boolean,
+    api: Api,
     issue: IssueBrief?,
     issueId: String,
     titleHint: String,
@@ -789,7 +948,7 @@ fun WorkRoundtableOverlay(
     onDismiss: () -> Unit,
     onDiveToEntry: (entryId: String?) -> Unit,
     onSwitchIssue: (targetIssueId: String, title: String, identifier: String) -> Unit,
-    onWhisperSeat: (seat: RoundtableSeat) -> Unit,
+    onWhisperSeat: (target: MentionTarget) -> Unit,
 ) {
     val agentsVer = AppState.agentsVersion.intValue
     val runtimesVer = AppState.runtimesVersion.intValue
@@ -797,158 +956,125 @@ fun WorkRoundtableOverlay(
 
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(tween(220, easing = FastOutSlowInEasing)) +
-            scaleIn(spring(dampingRatio = 0.84f, stiffness = 380f), initialScale = 0.94f),
-        exit = fadeOut(tween(170)) +
-            scaleOut(tween(170, easing = FastOutSlowInEasing), targetScale = 0.95f),
+        enter = fadeIn(tween(200)) +
+            slideInVertically(spring(dampingRatio = 0.86f, stiffness = 380f)) { it / 10 } +
+            scaleIn(spring(dampingRatio = 0.86f, stiffness = 380f), initialScale = 0.96f),
+        exit = fadeOut(tween(160)) +
+            slideOutVertically(tween(160)) { it / 12 } +
+            scaleOut(tween(160), targetScale = 0.97f),
         modifier = Modifier.fillMaxSize().zIndex(20f)
     ) {
-        val snap = remember(
-            issue, issueId, entries, activeTasks, liveMsgsByTask,
-            children, activeChildTasks, originChain, rootChildren,
-            agentsVer, runtimesVer, squadsVer
-        ) {
-            buildRoundtableSnapshot(
-                issue = issue,
-                issueId = issueId,
-                titleHint = titleHint,
-                identifierHint = identifierHint,
-                myId = myId,
-                myName = myName,
-                entries = entries,
-                activeTasks = activeTasks,
-                liveMsgsByTask = liveMsgsByTask,
-                children = children,
-                activeChildTasks = activeChildTasks,
-                originChain = originChain,
-                rootChildren = rootChildren,
-            )
-        }
-
         val view = LocalView.current
         val density = LocalDensity.current
         val scope = rememberCoroutineScope()
 
-        // 入场径向绽放编排（席位依次向外落座 + 桌心水晶核浮起）
-        val bloomProgress = remember(issueId) { Animatable(0f) }
-        LaunchedEffect(issueId) {
-            bloomProgress.snapTo(0f)
-            bloomProgress.animateTo(1f, spring(dampingRatio = 0.78f, stiffness = 320f))
+        // 1. 先用本机已有缓存秒出初版结构，同时后台并发拉齐完整 2 层父子孙任务树
+        val fallbackLocalTree = remember(issue, issueId, entries, activeTasks, children, originChain, rootChildren) {
+            val rootB = originChain.firstOrNull() ?: issue ?: IssueBrief(
+                id = issueId, identifier = identifierHint, title = titleHint, description = "",
+                status = "in_progress", statusName = "", assigneeType = "", assigneeId = ""
+            )
+            val sourceKids = if (originChain.isNotEmpty() && rootChildren.isNotEmpty()) rootChildren else children
+            val kidUnits = sourceKids.map { c ->
+                val isCur = c.id == issueId
+                RawTreeUnit(
+                    brief = if (isCur && issue != null) issue else IssueBrief(
+                        id = c.id, identifier = c.identifier, title = c.title, description = "",
+                        status = c.status, statusName = "", assigneeType = c.assigneeType, assigneeId = c.assigneeId,
+                        parentIssueId = rootB.id, stage = c.stage
+                    ),
+                    timeline = if (isCur) entries else emptyList(),
+                    activeTasks = if (isCur) activeTasks else activeChildTasks.filter { it.first.id == c.id }.map { it.second }
+                )
+            }
+            RawTreeUnit(
+                brief = rootB,
+                timeline = if (rootB.id == issueId) entries else emptyList(),
+                activeTasks = if (rootB.id == issueId) activeTasks else emptyList(),
+                children = kidUnits
+            )
         }
 
-        // 顶部下拉关闭阻尼手势
+        var loadedTree by remember(issueId) {
+            mutableStateOf(missionTreeCache[issueId] ?: fallbackLocalTree)
+        }
+        var syncingTree by remember(issueId) { mutableStateOf(missionTreeCache[issueId] == null) }
+
+        LaunchedEffect(issueId, visible) {
+            if (!visible) return@LaunchedEffect
+            syncingTree = true
+            val full = fetchFullMissionTree(api, issueId, issue, entries, activeTasks)
+            if (full != null) {
+                loadedTree = full
+            }
+            syncingTree = false
+        }
+
+        val graph = remember(loadedTree, issueId, liveMsgsByTask, agentsVer, runtimesVer, squadsVer) {
+            buildMissionGraph(loadedTree, issueId, liveMsgsByTask)
+        }
+
+        // 默认选中：优先当前打开的子分支，其次当前需要关注的停球点
+        var selectedKey by remember(issueId) {
+            val curMatch = graph.allNodesByKey.values.firstOrNull { it.isCurrentIssue && it.key != graph.originNode.key }
+            mutableStateOf(curMatch?.key ?: graph.gateFocusKey)
+        }
+        LaunchedEffect(graph.allNodesByKey.keys) {
+            if (selectedKey !in graph.allNodesByKey) {
+                val curMatch = graph.allNodesByKey.values.firstOrNull { it.isCurrentIssue && it.key != graph.originNode.key }
+                selectedKey = curMatch?.key ?: graph.gateFocusKey
+            }
+        }
+        val selectedNode = graph.allNodesByKey[selectedKey] ?: graph.originNode
+
+        // 二级「点进去看细节」子单完整对话抽屉状态
+        var deepDiveNodeKey by remember(issueId) { mutableStateOf<String?>(null) }
+        val deepNode = deepDiveNodeKey?.let { graph.allNodesByKey[it] }
+
+        BackHandler(enabled = deepNode != null) {
+            deepDiveNodeKey = null
+        }
+
+        // 顶部手势顺滑下拉关闭
         val sheetOffsetY = remember { Animatable(0f) }
-        val dismissThresholdPx = with(density) { 96.dp.toPx() }
+        val dismissThresholdPx = with(density) { 92.dp.toPx() }
+        val dragFraction = (sheetOffsetY.value / (dismissThresholdPx * 3.2f)).coerceIn(0f, 1f)
 
-        var hopIndex by remember(issueId) { mutableIntStateOf(snap.hops.lastIndex.coerceAtLeast(0)) }
-        if (hopIndex > snap.hops.lastIndex) hopIndex = snap.hops.lastIndex.coerceAtLeast(0)
-        var stepDirection by remember { mutableIntStateOf(1) }
-
-        var autoCruise by remember(issueId) { mutableStateOf(false) }
-        val cruiseProgress = remember { Animatable(0f) }
-        var manualFocusSeatKey by remember(issueId) { mutableStateOf<String?>(null) }
-        var showTargetDock by remember(issueId) { mutableStateOf(false) }
-
-        // 每次切换棒次时，驱动一道柔和的交棒流光脉冲从发言席飞向被提及席
-        val handoffPulse = remember { Animatable(1f) }
-        LaunchedEffect(hopIndex) {
-            handoffPulse.snapTo(0f)
-            handoffPulse.animateTo(1f, tween(460, easing = FastOutSlowInEasing))
-        }
-
-        // 隔空传话沿轨光束
-        var beamActive by remember { mutableStateOf(false) }
-        var beamFromDeg by remember { mutableFloatStateOf(-90f) }
-        var beamToDeg by remember { mutableFloatStateOf(90f) }
-        var beamTargetKey by remember { mutableStateOf<String?>(null) }
-        val beamProgress = remember { Animatable(0f) }
-
-        val currentHop = snap.hops.getOrNull(hopIndex) ?: snap.hops.first()
-        val activeSeatKey = manualFocusSeatKey ?: currentHop.speakerKey
-        val activeSeat = snap.seats.firstOrNull { it.key == activeSeatKey } ?: snap.seats.firstOrNull()
-        val receiverSeat = if (manualFocusSeatKey == null && currentHop.toKey != null) {
-            snap.seats.firstOrNull { it.key == currentHop.toKey }
-        } else null
-
-        // 智能锁定底部传话对象
-        val whisperCandidates = remember(snap.seats) {
-            snap.seats.filter { !it.isHuman && it.canWhisper }.ifEmpty { snap.seats.filter { !it.isHuman } }
-        }
-        var whisperSeatKey by remember(issueId) { mutableStateOf<String?>(null) }
-        LaunchedEffect(activeSeatKey, whisperCandidates) {
-            val focused = snap.seats.firstOrNull { it.key == activeSeatKey }
-            if (focused != null && !focused.isHuman && focused.canWhisper) {
-                whisperSeatKey = focused.key
-            } else if (whisperSeatKey == null || whisperCandidates.none { it.key == whisperSeatKey }) {
-                whisperSeatKey = whisperCandidates.firstOrNull()?.key
-            }
-        }
-        val whisperTarget = whisperCandidates.firstOrNull { it.key == whisperSeatKey } ?: whisperCandidates.firstOrNull()
-
-        // 自动巡航（隐藏于桌心 3D 水晶球：轻点球心即可启停，外沿进度弧直观走表）
-        LaunchedEffect(autoCruise, snap.hops.size) {
-            if (!autoCruise || snap.hops.size <= 1) {
-                cruiseProgress.snapTo(0f)
-                return@LaunchedEffect
-            }
-            while (autoCruise) {
-                cruiseProgress.snapTo(0f)
-                cruiseProgress.animateTo(1f, tween(2600, easing = LinearEasing))
-                if (!autoCruise) break
-                manualFocusSeatKey = null
-                stepDirection = 1
-                hopIndex = if (hopIndex >= snap.hops.lastIndex) 0 else hopIndex + 1
-                view.tickHaptic()
-            }
-        }
-
-        // 最短弧角平滑弹簧旋转
-        val targetAngleDeg = activeSeat?.angleDeg ?: -90f
-        var continuousAngleDeg by remember(issueId) { mutableFloatStateOf(targetAngleDeg) }
-        LaunchedEffect(targetAngleDeg) {
-            val curMod = ((continuousAngleDeg % 360f) + 360f) % 360f
-            val tgtMod = ((targetAngleDeg % 360f) + 360f) % 360f
-            var diff = tgtMod - curMod
-            if (diff > 180f) diff -= 360f
-            if (diff < -180f) diff += 360f
-            continuousAngleDeg += diff
-        }
-        val smoothAngleDeg by animateFloatAsState(
-            targetValue = continuousAngleDeg,
-            animationSpec = spring(dampingRatio = 0.78f, stiffness = 250f),
-            label = "rt_smooth_angle"
-        )
-
-        val inf = rememberInfiniteTransition(label = "rt_ambient")
-        val wavePhase by inf.animateFloat(
+        val inf = rememberInfiniteTransition(label = "flow_pulse")
+        val pulsePhase by inf.animateFloat(
             initialValue = 0f,
             targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(2400, easing = FastOutSlowInEasing), RepeatMode.Restart),
-            label = "wave"
+            animationSpec = infiniteRepeatable(tween(2000, easing = FastOutSlowInEasing), RepeatMode.Restart),
+            label = "pulse"
         )
         val spinAngle by inf.animateFloat(
             initialValue = 0f,
             targetValue = 360f,
-            animationSpec = infiniteRepeatable(tween(3800, easing = LinearEasing), RepeatMode.Restart),
+            animationSpec = infiniteRepeatable(tween(2400, easing = LinearEasing), RepeatMode.Restart),
             label = "spin"
         )
-        val breathe by inf.animateFloat(
-            initialValue = 0.965f,
-            targetValue = 1.035f,
-            animationSpec = infiniteRepeatable(tween(1700, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-            label = "breathe"
-        )
 
-        val anyLive = activeTasks.isNotEmpty() || activeChildTasks.isNotEmpty()
-        val dragFraction = (sheetOffsetY.value / (dismissThresholdPx * 3.2f)).coerceIn(0f, 1f)
+        fun triggerWhisperFor(node: MissionFlowNode) {
+            view.tickHaptic(strong = true)
+            val target = MentionTarget(node.actorType, node.actorId, node.actorName, node.avatarUrl)
+            onDismiss()
+            if (node.issueId == issueId || node.issueId.isEmpty()) {
+                if (!node.isHuman) onWhisperSeat(target)
+            } else {
+                if (!node.isHuman) {
+                    MissionWhisperBridge.stash(node.issueId, target)
+                }
+                onSwitchIssue(node.issueId, node.fullTitle, node.identifier)
+            }
+        }
 
-        fun stepToHop(nextIdx: Int) {
-            val clamped = nextIdx.coerceIn(0, snap.hops.lastIndex)
-            if (clamped != hopIndex || manualFocusSeatKey != null) {
-                stepDirection = if (clamped >= hopIndex) 1 else -1
-                manualFocusSeatKey = null
-                hopIndex = clamped
-                view.tickHaptic()
+        fun diveIntoRealIssue(node: MissionFlowNode, entryId: String? = node.anchorEntryId) {
+            view.tickHaptic()
+            onDismiss()
+            if (node.issueId == issueId || node.issueId.isEmpty()) {
+                onDiveToEntry(entryId)
+            } else {
+                onSwitchIssue(node.issueId, node.fullTitle, node.identifier)
             }
         }
 
@@ -956,12 +1082,9 @@ fun WorkRoundtableOverlay(
             Modifier
                 .fillMaxSize()
                 .background(Color(0xFF0E121B).copy(alpha = (0.36f * (1f - dragFraction)).coerceIn(0f, 0.36f)))
-                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                    if (showTargetDock) showTargetDock = false
-                }
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { }
         ) {
-            // 整块纯白陶瓷空间面板（支持顶部手势顺滑下拉收起）
-            Column(
+            Box(
                 Modifier
                     .fillMaxSize()
                     .graphicsLayer {
@@ -969,587 +1092,197 @@ fun WorkRoundtableOverlay(
                         val sc = 1f - dragFraction * 0.045f
                         scaleX = sc
                         scaleY = sc
-                        val cornerR = if (sheetOffsetY.value > 2f) 28.dp.toPx() else 0f
-                        if (cornerR > 0f) {
-                            shape = RoundedCornerShape(topStart = cornerR, topEnd = cornerR)
+                        if (sheetOffsetY.value > 2f) {
+                            shape = RoundedCornerShape(topStart = 28.dp.toPx(), topEnd = 28.dp.toPx())
                             clip = true
                         }
                     }
-                    .background(
-                        Brush.verticalGradient(
-                            0.0f to Color(0xFFFFFFFF),
-                            0.55f to Color(0xFFFAFBFD),
-                            1.0f to Color(0xFFFFFFFF)
-                        )
-                    )
+                    .background(Color.White)
                     .systemBarsPadding()
             ) {
-                // ---- 1. 原生感极简顶栏（含隐藏下拉关闭热区，彻底去除「圆桌指挥室 / 巡航胶囊」等多余文字框） ----
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .pointerInput(Unit) {
-                            detectVerticalDragGestures(
-                                onVerticalDrag = { change, dragAmount ->
-                                    val next = (sheetOffsetY.value + dragAmount).coerceAtLeast(0f)
-                                    if (next > 0f) change.consume()
-                                    scope.launch { sheetOffsetY.snapTo(next) }
-                                },
-                                onDragEnd = {
-                                    if (sheetOffsetY.value >= dismissThresholdPx) {
-                                        view.tickHaptic()
-                                        autoCruise = false
-                                        onDismiss()
-                                    } else {
-                                        scope.launch {
-                                            sheetOffsetY.animateTo(0f, spring(dampingRatio = 0.80f, stiffness = 460f))
+                Column(Modifier.fillMaxSize()) {
+                    // ---- 1. 顶部下拉把手 + 唯一开端工作目标锚点（支持点击切回查看源头说明） ----
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .pointerInput(Unit) {
+                                detectVerticalDragGestures(
+                                    onVerticalDrag = { change, dragAmount ->
+                                        val next = (sheetOffsetY.value + dragAmount).coerceAtLeast(0f)
+                                        if (next > 0f) change.consume()
+                                        scope.launch { sheetOffsetY.snapTo(next) }
+                                    },
+                                    onDragEnd = {
+                                        if (sheetOffsetY.value >= dismissThresholdPx) {
+                                            view.tickHaptic()
+                                            onDismiss()
+                                        } else {
+                                            scope.launch { sheetOffsetY.animateTo(0f, spring(dampingRatio = 0.82f, stiffness = 460f)) }
                                         }
+                                    },
+                                    onDragCancel = {
+                                        scope.launch { sheetOffsetY.animateTo(0f, spring()) }
                                     }
-                                },
-                                onDragCancel = {
-                                    scope.launch { sheetOffsetY.animateTo(0f, spring()) }
-                                }
-                            )
-                        }
-                ) {
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(top = 7.dp, bottom = 3.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Box(
-                            Modifier
-                                .width(34.dp)
-                                .height(3.8.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFFDCE1EE))
-                        )
-                    }
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(start = 22.dp, end = 16.dp, top = 4.dp, bottom = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (anyLive) {
-                            Box(Modifier.size(12.dp), contentAlignment = Alignment.Center) {
-                                Box(
-                                    Modifier
-                                        .size((7f + wavePhase * 5f).dp)
-                                        .clip(CircleShape)
-                                        .background(OpticalCobalt.copy(alpha = (1f - wavePhase) * 0.35f))
-                                )
-                                Box(
-                                    Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(OpticalCobalt)
                                 )
                             }
-                            Spacer(Modifier.width(8.dp))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) {
+                                view.tickHaptic()
+                                selectedKey = graph.originNode.key
+                            }
+                            .padding(start = 20.dp, end = 16.dp, top = 7.dp, bottom = 10.dp)
+                    ) {
+                        Box(Modifier.fillMaxWidth().padding(bottom = 8.dp), contentAlignment = Alignment.Center) {
+                            Box(
+                                Modifier
+                                    .width(34.dp)
+                                    .height(3.8.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFFDCE1EE))
+                            )
                         }
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(if (selectedKey == graph.originNode.key) OpticalCobalt else Brand.Navy)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                buildString {
+                                    append("开端目标")
+                                    if (graph.originNode.identifier.isNotEmpty()) {
+                                        append(" · ")
+                                        append(graph.originNode.identifier)
+                                    }
+                                    if (graph.lanes.size > 1) {
+                                        append(" · ${graph.lanes.size} 路并发")
+                                    }
+                                },
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (selectedKey == graph.originNode.key) OpticalCobalt else Brand.Muted,
+                                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                            )
+                            Spacer(Modifier.weight(1f))
+                            if (syncingTree) {
+                                Canvas(Modifier.size(11.dp)) {
+                                    rotate(spinAngle) {
+                                        drawArc(
+                                            color = OpticalCobalt,
+                                            startAngle = 0f,
+                                            sweepAngle = 240f,
+                                            useCenter = false,
+                                            style = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round)
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.width(6.dp))
+                            }
+                            Text(
+                                "${graph.reportedCount}/${graph.totalBranchCount} 已汇报",
+                                fontSize = 11.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Brand.Navy,
+                                style = TextStyle(
+                                    platformStyle = PlatformTextStyle(includeFontPadding = false),
+                                    fontFeatureSettings = "tnum"
+                                )
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = "收起",
+                                tint = Brand.Muted,
+                                modifier = Modifier
+                                    .pressOutset(8.dp, 8.dp, CircleShape, onClick = onDismiss)
+                                    .size(19.dp)
+                            )
+                        }
+                        Spacer(Modifier.height(5.dp))
                         Text(
-                            issue?.title?.ifEmpty { titleHint } ?: titleHint,
+                            graph.originNode.fullTitle,
                             fontSize = 16.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = Brand.Ink,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
                             style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
                         )
-                        Spacer(Modifier.width(12.dp))
-                        Icon(
-                            Icons.Default.Close,
-                            contentDescription = "收起",
-                            tint = Brand.Muted,
-                            modifier = Modifier
-                                .pressOutset(8.dp, 8.dp, CircleShape) {
-                                    autoCruise = false
-                                    onDismiss()
-                                }
-                                .size(20.dp)
-                        )
                     }
-                }
 
-                // ---- 2. 源头 → 阶段连线轨道（仅多节点任务线按需显现，无外框胶囊感） ----
-                if (snap.ribbon.size > 1) {
-                    MissionPipelineTrack(
-                        nodes = snap.ribbon,
-                        spinAngle = spinAngle,
-                        onPickNode = { node ->
-                            if (!node.isCurrent) {
-                                view.tickHaptic()
-                                autoCruise = false
-                                onDismiss()
-                                onSwitchIssue(node.id, node.fullTitle, node.identifier)
-                            }
-                        }
-                    )
-                }
+                    HorizontalDivider(color = Color(0xFFEDF0F7), thickness = 0.6.dp)
 
-                // ---- 3. 中央 3D 光学圆桌罗盘（纯空间与光影律动，不往圆心硬塞正文段落） ----
-                BoxWithConstraints(
-                    Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp)
-                ) {
-                    val wPx = with(density) { maxWidth.toPx() }
-                    val hPx = with(density) { maxHeight.toPx() }
-                    val arenaMinPx = min(wPx, hPx)
-                    val cx = wPx / 2f
-                    val cy = hPx / 2f
-
-                    val seatPodDp = 46.dp
-                    val seatPodPx = with(density) { seatPodDp.toPx() }
-                    val maxSafeSeatR = (arenaMinPx * 0.5f - with(density) { 36.dp.toPx() }).coerceAtLeast(with(density) { 98.dp.toPx() })
-                    val targetSeatRadiusPx = (arenaMinPx * 0.395f).coerceIn(with(density) { 106.dp.toPx() }, maxSafeSeatR)
-                    val bloom = bloomProgress.value.coerceIn(0f, 1f)
-                    val rimRadiusPx = targetSeatRadiusPx - with(density) { 7.dp.toPx() }
-                    // 中心收缩为精致的 104dp 3D 光学水晶球核，彻底释放圆桌内部通透视野
-                    val coreDiamDp = 104.dp
-                    val coreDiamPx = with(density) { coreDiamDp.toPx() }
-
-                    val latestHopsSize by rememberUpdatedState(snap.hops.size)
-                    val latestHopIndex by rememberUpdatedState(hopIndex)
-
-                    Canvas(
-                        Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                val s = 0.88f + 0.12f * bloom
-                                scaleX = s
-                                scaleY = s
-                                alpha = bloom
-                            }
-                            .pointerInput(issueId, wPx, hPx) {
-                                val minRingR = coreDiamPx * 0.48f
-                                val maxRingR = targetSeatRadiusPx + with(density) { 48.dp.toPx() }
-                                val stepDeg = 22f
-                                awaitEachGesture {
-                                    val down = awaitFirstDown(requireUnconsumed = false)
-                                    val dx0 = down.position.x - cx
-                                    val dy0 = down.position.y - cy
-                                    val dist0 = hypot(dx0.toDouble(), dy0.toDouble()).toFloat()
-                                    if (dist0 !in minRingR..maxRingR || latestHopsSize <= 1) return@awaitEachGesture
-                                    var prevRad = atan2(dy0, dx0)
-                                    var accumDeg = 0f
-                                    var draggingDial = false
-                                    while (true) {
-                                        val ev = awaitPointerEvent()
-                                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                        if (!ch.pressed) break
-                                        val dx = ch.position.x - cx
-                                        val dy = ch.position.y - cy
-                                        val rad = atan2(dy, dx)
-                                        var dRad = rad - prevRad
-                                        if (dRad > PI) dRad -= (2.0 * PI).toFloat()
-                                        if (dRad < -PI) dRad += (2.0 * PI).toFloat()
-                                        prevRad = rad
-                                        accumDeg += dRad * (180f / PI.toFloat())
-                                        if (!draggingDial && abs(accumDeg) > 5.5f) {
-                                            draggingDial = true
-                                            autoCruise = false
-                                            showTargetDock = false
-                                        }
-                                        if (draggingDial) {
-                                            ch.consume()
-                                            while (accumDeg >= stepDeg) {
-                                                accumDeg -= stepDeg
-                                                stepToHop(latestHopIndex + 1)
-                                            }
-                                            while (accumDeg <= -stepDeg) {
-                                                accumDeg += stepDeg
-                                                stepToHop(latestHopIndex - 1)
-                                            }
-                                        }
+                    BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                        val maxRunwayH = maxHeight * 0.55f
+                        Column(Modifier.fillMaxSize()) {
+                            // ---- 2. 上半屏：自适应高度双列并发泳道全景图（紧凑任务零留白，长链路顺滑内滚） ----
+                            DualLaneRunwaySection(
+                                graph = graph,
+                                selectedKey = selectedKey,
+                                pulsePhase = pulsePhase,
+                                spinAngle = spinAngle,
+                                onSelectNode = { key ->
+                                    if (selectedKey != key) {
+                                        view.tickHaptic()
+                                        selectedKey = key
+                                    } else {
+                                        // 已选中节点再次轻点 -> 直接「点进去看细节」打开子单交锋抽屉！
+                                        view.tickHaptic(strong = true)
+                                        deepDiveNodeKey = key
                                     }
-                                }
-                            }
-                    ) {
-                        val center = Offset(cx, cy)
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = maxRunwayH)
+                            )
 
-                        // (a) Soft-3D 温润白瓷圆盘托底与悬浮柔影
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(Color(0x141B2550), Color(0x061B2550), Color.Transparent),
-                                center = Offset(cx, cy + 8.dp.toPx()),
-                                radius = rimRadiusPx + 26.dp.toPx()
-                            ),
-                            radius = rimRadiusPx + 26.dp.toPx(),
-                            center = Offset(cx, cy + 8.dp.toPx())
-                        )
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(Color(0xFFFFFFFF), Color(0xFFF6F8FE), Color(0xFFEEF2FB)),
-                                center = Offset(cx - rimRadiusPx * 0.18f, cy - rimRadiusPx * 0.22f),
-                                radius = rimRadiusPx * 1.15f
-                            ),
-                            radius = rimRadiusPx + 2.dp.toPx(),
-                            center = center
-                        )
-                        drawCircle(
-                            color = Color(0xFFE3E8F5),
-                            radius = rimRadiusPx,
-                            center = center,
-                            style = Stroke(width = 1.dp.toPx())
-                        )
-                        drawCircle(
-                            color = Color(0xFFEDF1FA),
-                            radius = rimRadiusPx - 16.dp.toPx(),
-                            center = center,
-                            style = Stroke(width = 0.7.dp.toPx())
-                        )
+                            HorizontalDivider(color = Color(0xFFE8ECF5), thickness = 0.8.dp)
 
-                        // (b) 60 道表盘精密光学刻度（随持棒席位平滑点亮）
-                        val activeMod = ((smoothAngleDeg % 360f) + 360f) % 360f
-                        for (i in 0 until 60) {
-                            val deg = i * 6f
-                            val rad = deg * (PI / 180.0)
-                            val angDist = abs(((deg - activeMod + 540f) % 360f) - 180f)
-                            val glow = (1f - (angDist / 34f)).coerceIn(0f, 1f)
-                            val major = i % 5 == 0
-                            val tickLen = (if (major) 6.5.dp else 3.2.dp).toPx() + glow * 2.2.dp.toPx()
-                            val rOuter = rimRadiusPx - 3.dp.toPx()
-                            val rInner = rOuter - tickLen
-                            val col = if (glow > 0.04f) {
-                                OpticalCobalt.copy(alpha = 0.22f + glow * 0.72f)
-                            } else {
-                                if (major) Color(0xFFC8D1E6) else Color(0xFFE2E7F4)
-                            }
-                            drawLine(
-                                color = col,
-                                start = Offset(cx + (cos(rad) * rInner).toFloat(), cy + (sin(rad) * rInner).toFloat()),
-                                end = Offset(cx + (cos(rad) * rOuter).toFloat(), cy + (sin(rad) * rOuter).toFloat()),
-                                strokeWidth = (if (major) 1.3.dp else 0.85.dp).toPx(),
-                                cap = StrokeCap.Round
+                            // ---- 3. 下半屏：联动因果焦点镜（「点过去」即刻展示派单→过程→汇报，「点进去」滑入子单对话） ----
+                            CausalityFocusLensSection(
+                                node = selectedNode,
+                                onOpenDeepThread = {
+                                    view.tickHaptic()
+                                    deepDiveNodeKey = selectedNode.key
+                                },
+                                onJumpToIssue = { diveIntoRealIssue(selectedNode) },
+                                onTriggerWhisper = { triggerWhisperFor(selectedNode) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
                             )
                         }
-
-                        // (c) 体积聚光光扇（从持棒席位柔和汇聚至 3D 水晶球核）
-                        val coneHalfDeg = 21f
-                        val startRad = (smoothAngleDeg - coneHalfDeg) * (PI / 180.0)
-                        val endRad = (smoothAngleDeg + coneHalfDeg) * (PI / 180.0)
-                        val coneOuterR = rimRadiusPx - 2.dp.toPx()
-                        val coneInnerR = coreDiamPx * 0.46f
-                        val conePath = Path().apply {
-                            moveTo(cx + (cos(startRad) * coneInnerR).toFloat(), cy + (sin(startRad) * coneInnerR).toFloat())
-                            lineTo(cx + (cos(startRad) * coneOuterR).toFloat(), cy + (sin(startRad) * coneOuterR).toFloat())
-                            arcTo(
-                                rect = androidx.compose.ui.geometry.Rect(
-                                    cx - coneOuterR, cy - coneOuterR, cx + coneOuterR, cy + coneOuterR
-                                ),
-                                startAngleDegrees = smoothAngleDeg - coneHalfDeg,
-                                sweepAngleDegrees = coneHalfDeg * 2f,
-                                forceMoveTo = false
-                            )
-                            lineTo(cx + (cos(endRad) * coneInnerR).toFloat(), cy + (sin(endRad) * coneInnerR).toFloat())
-                            close()
-                        }
-                        val activeRad = smoothAngleDeg * (PI / 180.0)
-                        val activeRimPt = Offset(cx + (cos(activeRad) * coneOuterR).toFloat(), cy + (sin(activeRad) * coneOuterR).toFloat())
-                        drawPath(
-                            path = conePath,
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    OpticalCobalt.copy(alpha = 0.20f),
-                                    OpticalCobaltGlow.copy(alpha = 0.07f),
-                                    Color.Transparent
-                                ),
-                                center = activeRimPt,
-                                radius = coneOuterR - coneInnerR + 30.dp.toPx()
-                            )
-                        )
-
-                        // (d) 定向交棒流光弧：当本轮提及/回复了另一席位时，沿圆轨画出单条优雅交棒弧 + 流动光粒
-                        val arcTopLeft = Offset(cx - rimRadiusPx, cy - rimRadiusPx)
-                        val arcSize = Size(rimRadiusPx * 2f, rimRadiusPx * 2f)
-                        if (receiverSeat != null && activeSeat != null && receiverSeat.key != activeSeat.key) {
-                            val fromDeg = activeSeat.angleDeg
-                            var sweep = ((receiverSeat.angleDeg - fromDeg + 540f) % 360f) - 180f
-                            val hp = handoffPulse.value.coerceIn(0f, 1f)
-                            drawArc(
-                                color = OpticalCobalt.copy(alpha = 0.16f),
-                                startAngle = fromDeg,
-                                sweepAngle = sweep * hp,
-                                useCenter = false,
-                                topLeft = arcTopLeft,
-                                size = arcSize,
-                                style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
-                            )
-                            if (hp < 0.99f) {
-                                val pRad = (fromDeg + sweep * hp) * (PI / 180.0)
-                                val pPt = Offset(cx + (cos(pRad) * rimRadiusPx).toFloat(), cy + (sin(pRad) * rimRadiusPx).toFloat())
-                                drawCircle(OpticalCobalt.copy(alpha = 0.35f), radius = 6.dp.toPx(), center = pPt)
-                                drawCircle(Color.White, radius = 2.4.dp.toPx(), center = pPt)
-                            }
-                        }
-
-                        // (e) 持棒席位沿轨彗星亮珠 + 声波涟漪
-                        drawArc(
-                            color = OpticalCobalt.copy(alpha = 0.42f),
-                            startAngle = smoothAngleDeg - 18f,
-                            sweepAngle = 18f,
-                            useCenter = false,
-                            topLeft = arcTopLeft,
-                            size = arcSize,
-                            style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round)
-                        )
-                        val batonPt = Offset(
-                            cx + (cos(activeRad) * rimRadiusPx).toFloat(),
-                            cy + (sin(activeRad) * rimRadiusPx).toFloat()
-                        )
-                        drawCircle(OpticalCobalt.copy(alpha = 0.24f), radius = 7.5.dp.toPx(), center = batonPt)
-                        drawCircle(OpticalCobalt, radius = 4.dp.toPx(), center = batonPt)
-                        drawCircle(Color.White, radius = 1.9.dp.toPx(), center = batonPt)
-
-                        val speakerPt = Offset(
-                            cx + (cos(activeRad) * targetSeatRadiusPx).toFloat(),
-                            cy + (sin(activeRad) * targetSeatRadiusPx).toFloat()
-                        )
-                        drawCircle(
-                            color = OpticalCobalt.copy(alpha = (1f - wavePhase) * 0.30f),
-                            radius = seatPodPx * 0.54f + wavePhase * 16.dp.toPx(),
-                            center = speakerPt,
-                            style = Stroke(width = 1.3.dp.toPx())
-                        )
-
-                        // (f) 隔空传话高能沿轨光束
-                        if (beamActive) {
-                            val p = beamProgress.value.coerceIn(0f, 1f)
-                            var span = ((beamToDeg - beamFromDeg + 540f) % 360f) - 180f
-                            if (abs(span) < 1f) span = 180f
-                            val curDeg = beamFromDeg + span * p
-                            val tailSpan = span * min(p, 0.35f)
-                            drawArc(
-                                color = OpticalCobalt.copy(alpha = (1f - p * 0.3f) * 0.88f),
-                                startAngle = curDeg - tailSpan,
-                                sweepAngle = tailSpan,
-                                useCenter = false,
-                                topLeft = arcTopLeft,
-                                size = arcSize,
-                                style = Stroke(width = 3.6.dp.toPx(), cap = StrokeCap.Round)
-                            )
-                            val bRad = curDeg * (PI / 180.0)
-                            val bPt = Offset(cx + (cos(bRad) * rimRadiusPx).toFloat(), cy + (sin(bRad) * rimRadiusPx).toFloat())
-                            drawCircle(OpticalCobalt.copy(alpha = 0.38f), radius = 11.dp.toPx(), center = bPt)
-                            drawCircle(Color.White, radius = 3.8.dp.toPx(), center = bPt)
-                        }
-                    }
-
-                    // ---- 中心 Soft-3D 光学水晶球核（轻点球体即可隐藏式开启/暂停巡航回放） ----
-                    OpticalCrystalCore(
-                        diameter = coreDiamDp,
-                        stepIndex = hopIndex + 1,
-                        totalSteps = snap.hops.size,
-                        isLive = currentHop.isLive || anyLive,
-                        autoCruise = autoCruise,
-                        cruiseProgress = cruiseProgress.value,
-                        speakerAngleDeg = smoothAngleDeg,
-                        wavePhase = wavePhase,
-                        spinAngle = spinAngle,
-                        onToggleCruise = {
-                            if (snap.hops.size > 1) {
-                                view.tickHaptic(strong = true)
-                                autoCruise = !autoCruise
-                            } else {
-                                view.tickHaptic()
-                            }
-                        },
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .graphicsLayer {
-                                val s = 0.76f + 0.24f * bloom
-                                scaleX = s
-                                scaleY = s
-                                alpha = bloom
-                            }
-                    )
-
-                    // ---- 围坐 3D 白瓷席位（径向错峰绽放 + 无框轻名牌 + 真实模型大脑徽章） ----
-                    val seatBoxWidthPx = with(density) { 80.dp.toPx() }
-                    val podHalfPx = with(density) { (seatPodDp + 6.dp).toPx() / 2f }
-                    val labelAboveExtraPx = with(density) { 18.dp.toPx() }
-
-                    snap.seats.forEachIndexed { idx, seat ->
-                        val staggeredBloom = ((bloom * (1f + snap.seats.size * 0.08f)) - idx * 0.08f).coerceIn(0f, 1f)
-                        val seatR = targetSeatRadiusPx * (0.70f + 0.30f * staggeredBloom)
-                        val rad = seat.angleDeg * (PI / 180.0)
-                        val sx = cx + (cos(rad) * seatR).toFloat()
-                        val sy = cy + (sin(rad) * seatR).toFloat()
-                        val isActive = seat.key == activeSeatKey
-                        val isReceiver = receiverSeat?.key == seat.key
-                        val isBeamTarget = beamActive && seat.key == beamTargetKey
-                        val labelAbove = sin(rad) < -0.22
-                        val podCenterY = if (labelAbove) labelAboveExtraPx + podHalfPx else podHalfPx
-
-                        RoundtableSeatNode(
-                            seat = seat,
-                            podSize = seatPodDp,
-                            labelAbove = labelAbove,
-                            isActive = isActive,
-                            isReceiver = isReceiver,
-                            isPinged = isBeamTarget,
-                            spinAngle = spinAngle,
-                            breathe = breathe,
-                            onClick = {
-                                view.tickHaptic()
-                                autoCruise = false
-                                showTargetDock = false
-                                val latestIdx = snap.hops.indexOfLast { it.speakerKey == seat.key }
-                                if (latestIdx >= 0) {
-                                    stepDirection = if (latestIdx >= hopIndex) 1 else -1
-                                    manualFocusSeatKey = null
-                                    hopIndex = latestIdx
-                                } else {
-                                    manualFocusSeatKey = seat.key
-                                }
-                                if (!seat.isHuman && seat.canWhisper) {
-                                    whisperSeatKey = seat.key
-                                }
-                            },
-                            modifier = Modifier
-                                .width(80.dp)
-                                .graphicsLayer { alpha = staggeredBloom }
-                                .offset {
-                                    IntOffset(
-                                        x = (sx - seatBoxWidthPx / 2f).roundToInt(),
-                                        y = (sy - podCenterY).roundToInt()
-                                    )
-                                }
-                        )
                     }
                 }
 
-                // ---- 4. 全宽无框杂志精读区（完整人名 + 模型标识 + 舒展 3 行正文 + 左右滑动切换/点击潜入） ----
-                EditorialReadingStage(
-                    hop = currentHop,
-                    seat = activeSeat,
-                    isManualSeatPreview = manualFocusSeatKey != null,
-                    stepDirection = stepDirection,
-                    onSwipeStep = { delta ->
-                        autoCruise = false
-                        stepToHop(hopIndex + delta)
-                    },
-                    onDive = {
-                        view.tickHaptic()
-                        autoCruise = false
-                        onDismiss()
-                        onDiveToEntry(currentHop.entryId)
-                    }
-                )
-
-                // ---- 5. 表冠式鱼眼波形刻度尺 + 按需浮现的 AI 选择坞 + 原生底栏传话胶囊 ----
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 12.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                // ---- 4. 二级「点进去看细节」子任务完整交锋滑入页（支持右滑/返回键秒退回全局图） ----
+                AnimatedVisibility(
+                    visible = deepNode != null,
+                    enter = slideInHorizontally(spring(dampingRatio = 0.86f, stiffness = 400f)) { it } + fadeIn(tween(150)),
+                    exit = slideOutHorizontally(tween(190, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(140)),
+                    modifier = Modifier.fillMaxSize().zIndex(10f)
                 ) {
-                    if (snap.hops.size > 1) {
-                        OpticalWaveformScrubber(
-                            hops = snap.hops,
-                            currentIndex = hopIndex,
-                            onScrubTo = { idx ->
-                                autoCruise = false
-                                stepToHop(idx)
-                            }
-                        )
-                        Spacer(Modifier.height(8.dp))
-                    }
-
-                    // 隐藏式 AI 切换浮坞（仅在点按底栏目标头像时优雅弹出）
-                    AnimatedVisibility(
-                        visible = showTargetDock && whisperCandidates.size > 1,
-                        enter = fadeIn(tween(150)) + expandVertically(spring(dampingRatio = 0.82f, stiffness = 460f)),
-                        exit = fadeOut(tween(120)) + shrinkVertically(tween(140))
-                    ) {
-                        Row(
-                            Modifier
-                                .padding(bottom = 8.dp)
-                                .shadow(8.dp, CircleShape, ambientColor = Color(0x181B2550), spotColor = Color(0x221B2550))
-                                .clip(CircleShape)
-                                .background(Color.White)
-                                .border(0.6.dp, Color(0xFFE4E8F4), CircleShape)
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            whisperCandidates.forEach { cand ->
-                                val selected = cand.key == whisperTarget?.key
-                                Row(
-                                    Modifier
-                                        .clip(CircleShape)
-                                        .background(if (selected) Color(0xFFEEF2FF) else Color.Transparent)
-                                        .clickable {
-                                            view.tickHaptic()
-                                            whisperSeatKey = cand.key
-                                            showTargetDock = false
-                                            val idx = snap.hops.indexOfLast { it.speakerKey == cand.key }
-                                            if (idx >= 0) stepToHop(idx) else manualFocusSeatKey = cand.key
-                                        }
-                                        .padding(start = 3.dp, end = 8.dp, top = 3.dp, bottom = 3.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Box {
-                                        Avatar(cand.name, cand.avatarUrl, size = 26.dp)
-                                        ModelBrainIcon(
-                                            kind = cand.brainKind,
-                                            size = 13.dp,
-                                            withCeramicRing = true,
-                                            modifier = Modifier.align(Alignment.BottomEnd)
-                                        )
-                                    }
-                                    Text(
-                                        cand.shortRoleName,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = if (selected) Brand.Navy else Brand.InkSoft,
-                                        maxLines = 1,
-                                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    DirectWhisperCapsule(
-                        target = whisperTarget,
-                        canSwitchTarget = whisperCandidates.size > 1,
-                        sendingBeam = beamActive,
-                        onTapTargetAvatar = {
-                            if (whisperCandidates.size > 1) {
-                                view.tickHaptic()
-                                showTargetDock = !showTargetDock
-                            }
+                    val targetNode = deepNode ?: return@AnimatedVisibility
+                    DeepSubThreadSheet(
+                        node = targetNode,
+                        isSameIssue = targetNode.issueId == issueId,
+                        onBackToMap = {
+                            view.tickHaptic()
+                            deepDiveNodeKey = null
                         },
-                        onTriggerWhisper = {
-                            if (beamActive) return@DirectWhisperCapsule
-                            view.tickHaptic(strong = true)
-                            autoCruise = false
-                            showTargetDock = false
-                            val target = whisperTarget
-                            if (target == null) {
-                                onDismiss()
-                                return@DirectWhisperCapsule
-                            }
-                            val originSeat = snap.seats.firstOrNull { it.isMe || it.isHuman } ?: snap.seats.firstOrNull()
-                            beamFromDeg = originSeat?.angleDeg ?: -90f
-                            beamToDeg = target.angleDeg
-                            beamTargetKey = target.key
-                            beamActive = true
-                            scope.launch {
-                                beamProgress.snapTo(0f)
-                                beamProgress.animateTo(1f, tween(270, easing = FastOutSlowInEasing))
-                                beamActive = false
-                                onDismiss()
-                                onWhisperSeat(target)
-                            }
+                        onOpenRealIssue = { entryId ->
+                            diveIntoRealIssue(targetNode, entryId ?: targetNode.anchorEntryId)
+                        },
+                        onWhisperHere = {
+                            triggerWhisperFor(targetNode)
                         }
                     )
                 }
@@ -1559,153 +1292,253 @@ fun WorkRoundtableOverlay(
 }
 
 // ============================================================
-// 顶部：无框连线式「源头 → 阶段」轨道（彻底告别网页胶囊堆叠）
+// 上半屏组件：双列/多列并发分合泳道全景画布
 // ============================================================
 
-@Composable
-private fun MissionPipelineTrack(
-    nodes: List<MissionRibbonNode>,
-    spinAngle: Float,
-    onPickNode: (MissionRibbonNode) -> Unit,
-) {
-    val scroll = rememberScrollState()
-    var viewportWidthPx by remember { mutableIntStateOf(0) }
-    var currentCenterPx by remember { mutableIntStateOf(-1) }
+private fun partitionIntoTwoColumns(lanes: List<MissionSwimlane>): Pair<List<MissionSwimlane>, List<MissionSwimlane>> {
+    if (lanes.size <= 1) return lanes to emptyList()
+    val left = mutableListOf<MissionSwimlane>()
+    val right = mutableListOf<MissionSwimlane>()
+    var leftW = 0
+    var rightW = 0
 
-    LaunchedEffect(currentCenterPx, viewportWidthPx, scroll.maxValue) {
-        if (currentCenterPx >= 0 && viewportWidthPx > 0 && scroll.maxValue > 0) {
-            val target = (currentCenterPx - viewportWidthPx / 2).coerceIn(0, scroll.maxValue)
-            scroll.animateScrollTo(target)
+    fun estimateWeight(lane: MissionSwimlane): Int =
+        lane.steps.sumOf { s -> 2 + if (s.subNodes.isEmpty()) 0 else 2 * ((s.subNodes.size + 1) / 2) }.coerceAtLeast(2)
+
+    lanes.forEachIndexed { idx, lane ->
+        val w = estimateWeight(lane)
+        when {
+            idx == 0 -> {
+                left += lane
+                leftW += w
+            }
+            idx == 1 -> {
+                right += lane
+                rightW += w
+            }
+            leftW <= rightW -> {
+                left += lane
+                leftW += w
+            }
+            else -> {
+                right += lane
+                rightW += w
+            }
         }
     }
+    return left to right
+}
 
-    val canFadeLeft = scroll.value > 6
-    val canFadeRight = scroll.value < scroll.maxValue - 6
+private fun aggregateColumnState(colLanes: List<MissionSwimlane>): NodeReportState = when {
+    colLanes.any { it.tailState == NodeReportState.WORKING } -> NodeReportState.WORKING
+    colLanes.any { it.tailState == NodeReportState.REPORTED_REVIEW } -> NodeReportState.REPORTED_REVIEW
+    colLanes.all { it.tailState == NodeReportState.REPORTED_DONE } -> NodeReportState.REPORTED_DONE
+    else -> colLanes.lastOrNull()?.tailState ?: NodeReportState.PENDING
+}
 
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .onSizeChanged { viewportWidthPx = it.width }
+@Composable
+private fun DualLaneRunwaySection(
+    graph: MissionGraphSnapshot,
+    selectedKey: String,
+    pulsePhase: Float,
+    spinAngle: Float,
+    onSelectNode: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val vScroll = rememberScrollState()
+    val canFadeTop = vScroll.value > 6
+    val canFadeBot = vScroll.value < vScroll.maxValue - 6
+
+    Box(
+        modifier = modifier
+            .background(
+                Brush.verticalGradient(
+                    0.0f to Color(0xFFFAFBFD),
+                    1.0f to Color(0xFFF3F6FC)
+                )
+            )
             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
             .drawWithContent {
                 drawContent()
-                val fadeW = 24.dp.toPx()
-                if (canFadeLeft) {
+                val fadeH = 16.dp.toPx()
+                if (canFadeTop) {
                     drawRect(
-                        brush = Brush.horizontalGradient(
+                        brush = Brush.verticalGradient(
                             colors = listOf(Color.Transparent, Color.Black),
-                            startX = 0f,
-                            endX = fadeW
+                            startY = 0f,
+                            endY = fadeH
                         ),
-                        size = Size(fadeW, size.height),
+                        size = Size(size.width, fadeH),
                         blendMode = BlendMode.DstIn
                     )
                 }
-                if (canFadeRight) {
+                if (canFadeBot) {
                     drawRect(
-                        brush = Brush.horizontalGradient(
+                        brush = Brush.verticalGradient(
                             colors = listOf(Color.Black, Color.Transparent),
-                            startX = size.width - fadeW,
-                            endX = size.width
+                            startY = size.height - fadeH,
+                            endY = size.height
                         ),
-                        topLeft = Offset(size.width - fadeW, 0f),
-                        size = Size(fadeW, size.height),
+                        topLeft = Offset(0f, size.height - fadeH),
+                        size = Size(size.width, fadeH),
                         blendMode = BlendMode.DstIn
                     )
                 }
             }
-            .claimHorizontalGestures(enabled = scroll.maxValue > 0)
-            .horizontalScroll(scroll)
-            .padding(horizontal = 22.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically
     ) {
-        nodes.forEachIndexed { idx, node ->
-            if (idx > 0) {
-                // 连贯细金属导轨线，已完成阶段加深
-                val passed = nodes[idx - 1].status == "done" || node.isCurrent
-                Box(
-                    Modifier
-                        .padding(horizontal = 6.dp)
-                        .width(18.dp)
-                        .height(1.2.dp)
-                        .background(if (passed) Brand.Navy.copy(alpha = 0.35f) else Color(0xFFE1E5F0))
-                )
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(vScroll)
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            val lanes = graph.lanes
+            val (leftCol, rightCol) = remember(lanes) { partitionIntoTwoColumns(lanes) }
+            val isDual = rightCol.isNotEmpty()
+            val colStates = remember(leftCol, rightCol) {
+                if (isDual) listOf(aggregateColumnState(leftCol), aggregateColumnState(rightCol))
+                else listOf(aggregateColumnState(leftCol))
             }
-            Row(
-                Modifier
-                    .then(
-                        if (node.isCurrent) {
-                            Modifier.onGloballyPositioned { coords ->
-                                currentCenterPx = (coords.positionInParent().x + coords.size.width / 2f).roundToInt()
-                            }
-                        } else Modifier
-                    )
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(enabled = !node.isCurrent) { onPickNode(node) }
-                    .padding(horizontal = 4.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                // 节点几何指示器（源头双环 / 运行旋转弧 / 已完成实心点 / 待办空心环）
-                Canvas(Modifier.size(12.dp)) {
-                    val c = Offset(size.width / 2f, size.height / 2f)
-                    val r = size.minDimension * 0.38f
-                    when {
-                        node.isRunning -> {
-                            rotate(spinAngle, pivot = c) {
-                                drawArc(
-                                    color = OpticalCobalt,
-                                    startAngle = 0f,
-                                    sweepAngle = 250f,
-                                    useCenter = false,
-                                    topLeft = Offset(c.x - r, c.y - r),
-                                    size = Size(r * 2f, r * 2f),
-                                    style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round)
+
+            // 1. 顶部开端分流流体管线（严格与下方左/右双列中心 100% 像素对齐）
+            if (isDual) {
+                FluidForkOrMergeCanvas(
+                    laneStates = colStates,
+                    isFork = true,
+                    pulsePhase = pulsePhase,
+                    gapDp = 10.dp,
+                    strokeWidthDp = 1.8.dp,
+                    showParticles = true,
+                    modifier = Modifier.fillMaxWidth().height(18.dp)
+                )
+            } else {
+                VerticalPinLine(solid = true, height = 10.dp)
+            }
+
+            // 2. 并行泳道主体：竖屏永远一屏尽览全部分支（双列均衡排布，零横向隐藏溢出）
+            if (!isDual) {
+                Column(
+                    Modifier.fillMaxWidth(0.84f),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    leftCol.forEach { lane ->
+                        SwimlaneColumnContent(
+                            lane = lane,
+                            selectedKey = selectedKey,
+                            pulsePhase = pulsePhase,
+                            spinAngle = spinAngle,
+                            onSelectNode = onSelectNode
+                        )
+                    }
+                }
+            } else {
+                Row(
+                    Modifier.fillMaxWidth().height(IntrinsicSize.Max),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    listOf(leftCol to colStates[0], rightCol to colStates[1]).forEach { (colLanes, colSt) ->
+                        Column(
+                            Modifier.weight(1f).fillMaxHeight(),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            colLanes.forEachIndexed { idx, lane ->
+                                if (idx > 0) Spacer(Modifier.height(8.dp))
+                                SwimlaneColumnContent(
+                                    lane = lane,
+                                    selectedKey = selectedKey,
+                                    pulsePhase = pulsePhase,
+                                    spinAngle = spinAngle,
+                                    onSelectNode = onSelectNode
                                 )
                             }
-                            drawCircle(OpticalCobalt, radius = r * 0.42f, center = c)
-                        }
-                        node.isOrigin -> {
-                            drawCircle(
-                                color = if (node.isCurrent) OpticalCobalt else Brand.Navy.copy(alpha = 0.45f),
-                                radius = r * 1.05f,
-                                center = c,
-                                style = Stroke(width = 1.3.dp.toPx())
-                            )
-                            drawCircle(
-                                color = if (node.isCurrent) OpticalCobalt else Brand.Navy,
-                                radius = r * 0.48f,
-                                center = c
-                            )
-                        }
-                        node.isCurrent -> {
-                            drawCircle(OpticalCobalt.copy(alpha = 0.22f), radius = r * 1.15f, center = c)
-                            drawCircle(Brand.Navy, radius = r * 0.72f, center = c)
-                        }
-                        node.status == "done" -> {
-                            drawCircle(Brand.Navy.copy(alpha = 0.75f), radius = r * 0.66f, center = c)
-                        }
-                        else -> {
-                            drawCircle(
-                                color = Color(0xFFBFC7DC),
-                                radius = r * 0.66f,
-                                center = c,
-                                style = Stroke(width = 1.3.dp.toPx())
-                            )
+                            // 自动补齐较短一列底部的垂直汇合延长线，与底部合流管线 100% 无缝衔接
+                            val closedOrActive = colSt == NodeReportState.REPORTED_DONE || colSt == NodeReportState.REPORTED_REVIEW
+                            Canvas(Modifier.width(4.dp).weight(1f)) {
+                                if (size.height > 1.dp.toPx()) {
+                                    val stemColor = when {
+                                        colSt == NodeReportState.REPORTED_REVIEW || colSt == NodeReportState.WORKING -> OpticalCobalt
+                                        closedOrActive -> Brand.Navy
+                                        else -> Color(0xFFD5DCEB)
+                                    }
+                                    drawLine(
+                                        color = stemColor,
+                                        start = Offset(size.width / 2f, 0f),
+                                        end = Offset(size.width / 2f, size.height),
+                                        strokeWidth = 1.8.dp.toPx(),
+                                        cap = StrokeCap.Round,
+                                        pathEffect = if (closedOrActive || colSt == NodeReportState.WORKING) null
+                                        else PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 3.dp.toPx()), 0f)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
+            }
+
+            // 3. 底部向内合流汇报管线（已汇报 = 实线汇合；未完成 = 待合拢浅轨）
+            if (isDual) {
+                FluidForkOrMergeCanvas(
+                    laneStates = colStates,
+                    isFork = false,
+                    pulsePhase = pulsePhase,
+                    gapDp = 10.dp,
+                    strokeWidthDp = 1.8.dp,
+                    showParticles = true,
+                    modifier = Modifier.fillMaxWidth().height(20.dp)
+                )
+            } else {
+                val closed = colStates.firstOrNull() == NodeReportState.REPORTED_DONE ||
+                    colStates.firstOrNull() == NodeReportState.REPORTED_REVIEW
+                VerticalPinLine(solid = closed, height = 12.dp)
+            }
+
+            // 4. 底部全局收口停球锚点
+            val gateSelected = selectedKey == graph.gateFocusKey
+            val allClosed = graph.lanes.all { it.tailState == NodeReportState.REPORTED_DONE }
+            Row(
+                Modifier
+                    .shadow(
+                        elevation = if (gateSelected) 6.dp else 2.dp,
+                        shape = CircleShape,
+                        ambientColor = if (allClosed) Color(0x181B2550) else OpticalCobalt.copy(alpha = 0.22f)
+                    )
+                    .clip(CircleShape)
+                    .background(if (allClosed) Color.White else OpticalCobaltSoft)
+                    .border(
+                        width = if (gateSelected) 1.5.dp else 0.9.dp,
+                        color = if (gateSelected || !allClosed) OpticalCobalt.copy(alpha = 0.65f) else Color(0xFFD5DCEF),
+                        shape = CircleShape
+                    )
+                    .clickable { onSelectNode(graph.gateFocusKey) }
+                    .padding(horizontal = 13.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(Modifier.size(12.dp), contentAlignment = Alignment.Center) {
+                    if (!allClosed) {
+                        Box(
+                            Modifier
+                                .size((7f + pulsePhase * 5f).dp)
+                                .clip(CircleShape)
+                                .background(OpticalCobalt.copy(alpha = (1f - pulsePhase) * 0.35f))
+                        )
+                    }
+                    Box(
+                        Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(if (allClosed) Brand.Navy else OpticalCobalt)
+                    )
+                }
                 Text(
-                    node.cleanLabel,
-                    fontSize = 12.sp,
-                    fontWeight = if (node.isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                    color = when {
-                        node.isCurrent -> Brand.Ink
-                        node.isOrigin -> Brand.InkSoft
-                        else -> Brand.Muted
-                    },
+                    graph.gateSummary,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (allClosed) Brand.Navy else OpticalCobalt,
                     maxLines = 1,
-                    softWrap = false,
                     style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
                 )
             }
@@ -1713,682 +1546,874 @@ private fun MissionPipelineTrack(
     }
 }
 
-// ============================================================
-// 中心 Soft-3D 光学水晶球核（物理玻璃折射高光 + 隐藏式巡航触控）
-// ============================================================
-
 @Composable
-private fun OpticalCrystalCore(
-    diameter: Dp,
-    stepIndex: Int,
-    totalSteps: Int,
-    isLive: Boolean,
-    autoCruise: Boolean,
-    cruiseProgress: Float,
-    speakerAngleDeg: Float,
-    wavePhase: Float,
-    spinAngle: Float,
-    onToggleCruise: () -> Unit,
+private fun FluidForkOrMergeCanvas(
+    laneStates: List<NodeReportState>,
+    isFork: Boolean,
+    pulsePhase: Float,
+    gapDp: Dp = 10.dp,
+    strokeWidthDp: Dp = 1.8.dp,
+    showParticles: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
-    var pressTick by remember { mutableIntStateOf(0) }
-    val pulseScale = remember { Animatable(1f) }
-    LaunchedEffect(pressTick) {
-        if (pressTick == 0) return@LaunchedEffect
-        pulseScale.snapTo(0.91f)
-        pulseScale.animateTo(1.04f, spring(dampingRatio = 0.52f, stiffness = 520f))
-        pulseScale.animateTo(1f, spring(dampingRatio = 0.68f, stiffness = 400f))
-    }
+    Canvas(modifier) {
+        val count = laneStates.size.coerceAtLeast(2)
+        val w = size.width
+        val h = size.height
+        val cx = w / 2f
+        val dashEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 3.dp.toPx()), 0f)
 
-    Box(
-        modifier = modifier
-            .size(diameter + 16.dp)
-            .graphicsLayer {
-                scaleX = pulseScale.value
-                scaleY = pulseScale.value
-            }
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) {
-                pressTick++
-                onToggleCruise()
-            },
-        contentAlignment = Alignment.Center
-    ) {
-        Canvas(Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            val cx = w / 2f
-            val cy = h / 2f
-            val r = diameter.toPx() * 0.48f
-            val center = Offset(cx, cy)
+        val gapPx = gapDp.toPx()
+        val colW = (w - gapPx * (count - 1)) / count
 
-            // 1. 底部悬浮冷靛投影
-            drawOval(
-                brush = Brush.radialGradient(
-                    colors = listOf(Color(0x241B2550), Color(0x083B5BFF), Color.Transparent),
-                    center = Offset(cx, cy + r * 0.92f),
-                    radius = r * 0.95f
-                ),
-                topLeft = Offset(cx - r * 0.78f, cy + r * 0.68f),
-                size = Size(r * 1.56f, r * 0.44f)
-            )
+        for (i in 0 until count) {
+            val lx = colW * i + colW / 2f + gapPx * i
+            val st = laneStates[i]
+            val startX = if (isFork) cx else lx
+            val startY = 0f
+            val endX = if (isFork) lx else cx
+            val endY = h
 
-            // 2. Soft-3D 珠光水晶球主体
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(Color(0xFFFFFFFF), Color(0xFFF2F5FD), Color(0xFFDCE4F9)),
-                    center = Offset(cx - r * 0.28f, cy - r * 0.32f),
-                    radius = r * 1.48f
-                ),
-                radius = r,
-                center = center
-            )
-
-            // 3. 朝向当前持棒席位方向的内部焦散折射柔光（球体会真实“迎光”发亮）
-            val sRad = speakerAngleDeg * (PI / 180.0)
-            val causticCenter = Offset(
-                cx + (cos(sRad) * r * 0.46f).toFloat(),
-                cy + (sin(sRad) * r * 0.46f).toFloat()
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(OpticalCobalt.copy(alpha = 0.22f), Color.Transparent),
-                    center = causticCenter,
-                    radius = r * 0.88f
-                ),
-                radius = r,
-                center = center
-            )
-
-            // 4. 左上角弧形玻璃高光反光面
-            drawOval(
-                brush = Brush.radialGradient(
-                    colors = listOf(Color(0xF2FFFFFF), Color.Transparent),
-                    center = Offset(cx - r * 0.32f, cy - r * 0.38f),
-                    radius = r * 0.50f
-                ),
-                topLeft = Offset(cx - r * 0.62f, cy - r * 0.66f),
-                size = Size(r * 0.74f, r * 0.46f)
-            )
-
-            // 5. 球体外沿精密玻璃轮廓与巡航/运行光轨
-            drawCircle(
-                color = Color(0xFFD3DCF2),
-                radius = r,
-                center = center,
-                style = Stroke(width = 1.dp.toPx())
-            )
-            if (autoCruise) {
-                val trackR = r + 3.5.dp.toPx()
-                drawCircle(
-                    color = Color(0xFFE5EAF6),
-                    radius = trackR,
-                    center = center,
-                    style = Stroke(width = 1.8.dp.toPx())
+            val path = Path().apply {
+                moveTo(startX, startY)
+                cubicTo(
+                    startX, h * 0.56f,
+                    endX, h * 0.44f,
+                    endX, endY
                 )
-                drawArc(
-                    color = OpticalCobalt,
-                    startAngle = -90f,
-                    sweepAngle = 360f * cruiseProgress.coerceIn(0f, 1f),
-                    useCenter = false,
-                    topLeft = Offset(cx - trackR, cy - trackR),
-                    size = Size(trackR * 2f, trackR * 2f),
-                    style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
-                )
-            } else if (isLive) {
-                val trackR = r + 3.5.dp.toPx()
-                rotate(spinAngle, pivot = center) {
-                    drawArc(
-                        brush = Brush.sweepGradient(
-                            0.0f to Color.Transparent,
-                            0.60f to Color.Transparent,
-                            0.88f to OpticalCobalt.copy(alpha = 0.65f),
-                            1.0f to Color.Transparent,
-                            center = center
-                        ),
-                        startAngle = 0f,
-                        sweepAngle = 360f,
-                        useCenter = false,
-                        topLeft = Offset(cx - trackR, cy - trackR),
-                        size = Size(trackR * 2f, trackR * 2f),
-                        style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round)
-                    )
-                }
             }
-        }
 
-        // 球心极简光学声波 + 棒次数码（不塞任何长文字）
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            // 5 柱灵动光学声波律动
-            Canvas(Modifier.width(28.dp).height(14.dp)) {
-                val barCount = 5
-                val gap = size.width / (barCount + 1)
-                val activeWave = autoCruise || isLive
-                for (i in 0 until barCount) {
-                    val centerBias = 1f - abs(i - 2) * 0.26f
-                    val dyn = if (activeWave) {
-                        0.42f + 0.58f * abs(sin((wavePhase * 2.0 * PI + i * 0.85)).toFloat())
-                    } else {
-                        0.48f + 0.16f * abs(sin((wavePhase * PI + i * 0.65)).toFloat())
-                    }
-                    val bh = (size.height * centerBias * dyn).coerceAtLeast(3.dp.toPx())
-                    val x = gap * (i + 1)
-                    drawLine(
-                        color = if (activeWave) OpticalCobalt else Brand.Navy.copy(alpha = 0.65f),
-                        start = Offset(x, (size.height - bh) / 2f),
-                        end = Offset(x, (size.height + bh) / 2f),
-                        strokeWidth = 2.1.dp.toPx(),
-                        cap = StrokeCap.Round
-                    )
-                }
+            val closedOrActive = if (isFork) {
+                st != NodeReportState.PENDING
+            } else {
+                st == NodeReportState.REPORTED_DONE || st == NodeReportState.REPORTED_REVIEW
             }
-            Spacer(Modifier.height(5.dp))
-            Text(
-                if (isLive && stepIndex == totalSteps) "LIVE" else String.format("%02d / %02d", stepIndex, totalSteps),
-                fontSize = 11.5.sp,
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.SemiBold,
-                color = if (isLive && stepIndex == totalSteps) OpticalCobalt else Brand.Navy,
-                style = TextStyle(
-                    platformStyle = PlatformTextStyle(includeFontPadding = false),
-                    fontFeatureSettings = "tnum"
+
+            val strokeCol = when {
+                !closedOrActive -> Color(0xFFD5DCEB)
+                !isFork && st == NodeReportState.REPORTED_REVIEW -> OpticalCobalt
+                st == NodeReportState.WORKING -> OpticalCobalt
+                else -> Brand.Navy
+            }
+
+            drawPath(
+                path = path,
+                color = strokeCol,
+                style = Stroke(
+                    width = strokeWidthDp.toPx(),
+                    cap = StrokeCap.Round,
+                    pathEffect = if (closedOrActive) null else dashEffect
                 )
             )
+
+            if (showParticles && ((!isFork && st == NodeReportState.REPORTED_REVIEW) || (isFork && st == NodeReportState.WORKING))) {
+                val t = pulsePhase.coerceIn(0f, 1f)
+                val mt = 1f - t
+                val px = mt * mt * mt * startX +
+                    3f * mt * mt * t * startX +
+                    3f * mt * t * t * endX +
+                    t * t * t * endX
+                val py = mt * mt * mt * startY +
+                    3f * mt * mt * t * (h * 0.56f) +
+                    3f * mt * t * t * (h * 0.44f) +
+                    t * t * t * endY
+                drawCircle(OpticalCobalt.copy(alpha = 0.28f), radius = 4.2.dp.toPx(), center = Offset(px, py))
+                drawCircle(OpticalCobalt, radius = 2.1.dp.toPx(), center = Offset(px, py))
+            }
         }
     }
 }
 
-// ============================================================
-// 围坐 3D 白瓷席位：无框轻名牌 + 真实模型大脑徽章
-// ============================================================
-
 @Composable
-private fun RoundtableSeatNode(
-    seat: RoundtableSeat,
-    podSize: Dp,
-    labelAbove: Boolean,
-    isActive: Boolean,
-    isReceiver: Boolean,
-    isPinged: Boolean,
-    spinAngle: Float,
-    breathe: Float,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val scale by animateFloatAsState(
-        targetValue = when {
-            isPinged -> 1.18f
-            isActive -> 1.12f
-            isReceiver -> 1.04f
-            else -> 1f
-        },
-        animationSpec = spring(dampingRatio = 0.68f, stiffness = 400f),
-        label = "seat_scale"
-    )
-    val workingScale = if (seat.isWorking && !isPinged) breathe else 1f
-
-    // 彻底去掉网页味胶囊外框：直接用通透排版小字呈现高辨识度短名
-    val nameCaption: @Composable () -> Unit = {
-        Text(
-            seat.shortRoleName,
-            fontSize = if (isActive) 10.5.sp else 10.sp,
-            fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
+private fun VerticalPinLine(solid: Boolean, height: Dp = 8.dp, highlightCobalt: Boolean = false) {
+    Canvas(Modifier.width(4.dp).height(height)) {
+        drawLine(
             color = when {
-                isActive -> Brand.Navy
-                isReceiver -> OpticalCobalt
-                else -> Color(0xFF8A92A4)
+                highlightCobalt -> OpticalCobalt
+                solid -> Brand.Navy
+                else -> Color(0xFFD6DDEC)
             },
-            maxLines = 1,
-            softWrap = false,
-            textAlign = TextAlign.Center,
-            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+            start = Offset(size.width / 2f, 0f),
+            end = Offset(size.width / 2f, size.height),
+            strokeWidth = 1.6.dp.toPx(),
+            cap = StrokeCap.Round
         )
     }
+}
 
+@Composable
+private fun SwimlaneColumnContent(
+    lane: MissionSwimlane,
+    selectedKey: String,
+    pulsePhase: Float,
+    spinAngle: Float,
+    onSelectNode: (String) -> Unit,
+) {
     Column(
-        modifier = modifier
-            .graphicsLayer {
-                scaleX = scale * workingScale
-                scaleY = scale * workingScale
-            }
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onClick
-            ),
+        Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        if (labelAbove) {
-            nameCaption()
-            Spacer(Modifier.height(3.dp))
-        }
-        Box(
-            Modifier.size(podSize + 6.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            if (seat.isWorking) {
-                Canvas(Modifier.fillMaxSize()) {
-                    rotate(spinAngle) {
-                        drawArc(
-                            brush = Brush.sweepGradient(
-                                0.0f to Color.Transparent,
-                                0.35f to Brand.Lavender.copy(alpha = 0.55f),
-                                0.88f to OpticalCobalt,
-                                1.0f to Color.Transparent
-                            ),
-                            startAngle = 0f,
-                            sweepAngle = 360f,
-                            useCenter = false,
-                            style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
-                        )
-                    }
-                }
-            } else if (isReceiver) {
-                Box(
-                    Modifier
-                        .size(podSize + 4.dp)
-                        .clip(CircleShape)
-                        .border(1.2.dp, OpticalCobalt.copy(alpha = 0.40f), CircleShape)
-                )
+        lane.steps.forEachIndexed { idx, step ->
+            if (idx > 0) {
+                val prevDone = lane.steps[idx - 1].reportState == NodeReportState.REPORTED_DONE ||
+                    lane.steps[idx - 1].reportState == NodeReportState.REPORTED_REVIEW
+                VerticalPinLine(solid = prevDone, height = 8.dp)
             }
 
-            // Soft-3D 白瓷头像底座
-            Box(
-                Modifier
-                    .size(podSize)
-                    .shadow(
-                        elevation = if (isActive) 9.dp else 3.5.dp,
-                        shape = CircleShape,
-                        ambientColor = if (isActive) OpticalCobalt.copy(alpha = 0.32f) else Color(0x181B2550),
-                        spotColor = if (isActive) OpticalCobalt.copy(alpha = 0.38f) else Color(0x221B2550)
-                    )
-                    .clip(CircleShape)
-                    .background(Color.White)
-                    .border(
-                        width = if (isActive) 2.dp else 1.dp,
-                        color = if (isActive) OpticalCobalt else Color(0xFFE6EAF4),
-                        shape = CircleShape
-                    )
-                    .padding(3.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Avatar(
-                    name = seat.name,
-                    avatarUrl = seat.avatarUrl,
-                    size = podSize - 6.dp
-                )
-            }
-
-            // 右下角：AI 挂高精度矢量模型大脑图标；人类指挥席挂无文字几何皇冠徽章
-            if (!seat.isHuman) {
-                ModelBrainIcon(
-                    kind = seat.brainKind,
-                    size = 18.5.dp,
-                    withCeramicRing = true,
-                    modifier = Modifier.align(Alignment.BottomEnd)
-                )
-            } else if (seat.isMe || seat.isCreator) {
-                Box(
-                    Modifier
-                        .align(Alignment.BottomEnd)
-                        .size(17.dp)
-                        .shadow(2.dp, CircleShape, ambientColor = Color(0x221B2550))
-                        .clip(CircleShape)
-                        .background(Color.White)
-                        .padding(1.5.dp)
-                        .clip(CircleShape)
-                        .background(Brand.Navy),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Image(
-                        painter = painterResource(R.drawable.ic_rt_commander),
-                        contentDescription = null,
-                        modifier = Modifier.size(10.dp)
-                    )
-                }
-            }
-        }
-
-        if (!labelAbove) {
-            Spacer(Modifier.height(3.dp))
-            nameCaption()
-        }
-    }
-}
-
-// ============================================================
-// 全宽无框杂志精读区（遵循 AGENTS.md 无框纯排版呼吸感，完整人名 + 舒展正文）
-// ============================================================
-
-@Composable
-private fun EditorialReadingStage(
-    hop: RoundtableHop,
-    seat: RoundtableSeat?,
-    isManualSeatPreview: Boolean,
-    stepDirection: Int,
-    onSwipeStep: (Int) -> Unit,
-    onDive: () -> Unit,
-) {
-    var swipeAccum by remember { mutableFloatStateOf(0f) }
-    val swipeThresholdPx = with(LocalDensity.current) { 42.dp.toPx() }
-
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .pointerInput(hop.id, isManualSeatPreview) {
-                detectHorizontalDragGestures(
-                    onDragStart = { swipeAccum = 0f },
-                    onHorizontalDrag = { change, dragAmount ->
-                        swipeAccum += dragAmount
-                        if (abs(swipeAccum) >= swipeThresholdPx) {
-                            change.consume()
-                            val dir = if (swipeAccum < 0f) 1 else -1
-                            swipeAccum = 0f
-                            onSwipeStep(dir)
-                        }
-                    }
-                )
-            }
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onDive
+            PorcelainSwimlanePod(
+                node = step,
+                isSelected = step.key == selectedKey,
+                spinAngle = spinAngle,
+                onClick = { onSelectNode(step.key) }
             )
-            .padding(horizontal = 24.dp, vertical = 6.dp)
-    ) {
-        AnimatedContent(
-            targetState = Triple(hop.id, seat?.key, isManualSeatPreview),
-            transitionSpec = {
-                val dir = if (stepDirection >= 0) 1 else -1
-                (fadeIn(tween(180)) + slideInHorizontally(tween(210, easing = FastOutSlowInEasing)) { dir * (it / 9) }) togetherWith
-                    (fadeOut(tween(120)) + slideOutHorizontally(tween(150)) { -dir * (it / 11) })
-            },
-            label = "editorial_stage"
-        ) { (_, _, manualPreview) ->
-            Column(Modifier.fillMaxWidth()) {
-                // 第一行：完整不截断发言者姓名 + 行内模型大脑图标与型号 + 提及流向 + 右侧时间与跳入图标
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+
+            // 下挂子任务（1 人委派 1 人 = 单线紧凑缩进卡；1 人安排多人 = 二级双轨分合胶囊）
+            if (step.subNodes.size == 1) {
+                val sub = step.subNodes.first()
+                val reported = sub.reportState == NodeReportState.REPORTED_DONE || sub.reportState == NodeReportState.REPORTED_REVIEW
+                VerticalPinLine(
+                    solid = sub.reportState != NodeReportState.PENDING,
+                    height = 8.dp,
+                    highlightCobalt = sub.reportState == NodeReportState.WORKING || sub.reportState == NodeReportState.REPORTED_REVIEW
+                )
+                SubBranchSinglePod(
+                    node = sub,
+                    isSelected = sub.key == selectedKey,
+                    spinAngle = spinAngle,
+                    onClick = { onSelectNode(sub.key) },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)
+                )
+                if (idx < lane.steps.lastIndex) {
+                    VerticalPinLine(solid = reported, height = 6.dp)
+                }
+            } else if (step.subNodes.size >= 2) {
+                val subStates = step.subNodes.map { it.reportState }
+                FluidForkOrMergeCanvas(
+                    laneStates = subStates.take(2),
+                    isFork = true,
+                    pulsePhase = pulsePhase,
+                    gapDp = 5.dp,
+                    strokeWidthDp = 1.4.dp,
+                    showParticles = false,
+                    modifier = Modifier.fillMaxWidth().height(12.dp)
+                )
+
+                val pairs = step.subNodes.chunked(2)
+                pairs.forEachIndexed { pIdx, rowItems ->
+                    if (pIdx > 0) Spacer(Modifier.height(5.dp))
                     Row(
-                        Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        Text(
-                            if (manualPreview && seat != null) seat.name else hop.speakerName,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Brand.Ink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
-                        )
-                        if (seat != null && !seat.isHuman && seat.brainLabel.isNotEmpty()) {
-                            Spacer(Modifier.width(7.dp))
-                            ModelBrainIcon(kind = seat.brainKind, size = 14.dp)
-                            Spacer(Modifier.width(3.5.dp))
-                            Text(
-                                seat.brainLabel,
-                                fontSize = 11.5.sp,
-                                color = Brand.Muted,
-                                maxLines = 1,
-                                softWrap = false,
-                                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                        rowItems.forEach { sub ->
+                            SubBranchMiniPod(
+                                node = sub,
+                                isSelected = sub.key == selectedKey,
+                                spinAngle = spinAngle,
+                                onClick = { onSelectNode(sub.key) },
+                                modifier = Modifier.weight(1f)
                             )
                         }
-                        if (!manualPreview && hop.toShortName.isNotEmpty()) {
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                "→ @${hop.toShortName}",
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = OpticalCobalt,
-                                maxLines = 1,
-                                softWrap = false,
-                                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
-                            )
+                        if (rowItems.size == 1) {
+                            Spacer(Modifier.weight(1f))
                         }
                     }
-                    Spacer(Modifier.width(10.dp))
-                    if (!manualPreview && hop.timeText.isNotEmpty()) {
-                        Text(
-                            hop.timeText,
-                            fontSize = 11.5.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = Brand.Subtle,
-                            style = TextStyle(
-                                platformStyle = PlatformTextStyle(includeFontPadding = false),
-                                fontFeatureSettings = "tnum"
-                            )
-                        )
-                        Spacer(Modifier.width(6.dp))
-                    }
-                    Image(
-                        painter = painterResource(R.drawable.ic_rt_dive),
-                        contentDescription = "定位原文",
-                        modifier = Modifier.size(13.5.dp),
-                        alpha = 0.62f
-                    )
                 }
 
-                Spacer(Modifier.height(6.dp))
-
-                // 第二区：3 行舒展左对齐正文（固定最小高度防上下跳动，阅读体验接近原生杂志）
-                val body = if (manualPreview && seat != null) {
-                    when {
-                        seat.isWorking -> "正在推演处理当前任务，可直接通过下方输入栏补充指令。"
-                        seat.isHuman -> "任务发起与关键节点拍板席位。"
-                        else -> "当前处于待命状态，轻点下方可直接唤醒并交代下一步。"
-                    }
-                } else {
-                    hop.summary
-                }
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 64.dp),
-                    contentAlignment = Alignment.TopStart
-                ) {
-                    Text(
-                        body,
-                        fontSize = 14.sp,
-                        lineHeight = 21.5.sp,
-                        color = Brand.InkSoft,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
-    }
-}
-
-// ============================================================
-// 表冠式鱼眼光学波形刻度尺（零文字、连续横滑阻尼触感）
-// ============================================================
-
-@Composable
-private fun OpticalWaveformScrubber(
-    hops: List<RoundtableHop>,
-    currentIndex: Int,
-    onScrubTo: (Int) -> Unit,
-) {
-    var widthPx by remember { mutableIntStateOf(1) }
-    val latestCount by rememberUpdatedState(hops.size)
-
-    val animIdx by animateFloatAsState(
-        targetValue = currentIndex.toFloat(),
-        animationSpec = spring(dampingRatio = 0.80f, stiffness = 460f),
-        label = "wave_scrub"
-    )
-
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .height(26.dp)
-            .padding(horizontal = 24.dp)
-            .onSizeChanged { widthPx = it.width.coerceAtLeast(1) }
-            .pointerInput(Unit) {
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    fun mapX(x: Float): Int {
-                        if (latestCount <= 1) return 0
-                        val frac = (x / widthPx.toFloat()).coerceIn(0f, 1f)
-                        return (frac * (latestCount - 1)).roundToInt().coerceIn(0, latestCount - 1)
-                    }
-                    onScrubTo(mapX(down.position.x))
-                    while (true) {
-                        val ev = awaitPointerEvent()
-                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!ch.pressed) break
-                        ch.consume()
-                        onScrubTo(mapX(ch.position.x))
-                    }
-                }
-            },
-        contentAlignment = Alignment.Center
-    ) {
-        Canvas(Modifier.fillMaxSize()) {
-            val n = hops.size
-            if (n <= 0) return@Canvas
-            val maxTicks = min(n, 28)
-            val usableW = size.width
-            val stepX = if (maxTicks > 1) usableW / (maxTicks - 1) else 0f
-            val midY = size.height / 2f
-
-            for (slot in 0 until maxTicks) {
-                val hopPos = if (n <= maxTicks) slot.toFloat() else (slot.toFloat() / (maxTicks - 1)) * (n - 1)
-                val hopIdx = hopPos.roundToInt().coerceIn(0, n - 1)
-                val dist = abs(hopPos - animIdx)
-                // 高斯鱼眼隆起曲线：靠近当前选中棒次的刻度自然平滑拱起
-                val focus = exp((-dist * dist / 1.8f).toDouble()).toFloat()
-                val baseH = (4.5.dp.toPx() + hops[hopIdx].weight * 5.5.dp.toPx())
-                val tickH = baseH + focus * 8.5.dp.toPx()
-                val x = if (maxTicks > 1) slot * stepX else usableW / 2f
-                val isCurrent = dist < 0.45f
-                val col = when {
-                    isCurrent -> OpticalCobalt
-                    focus > 0.25f -> OpticalCobalt.copy(alpha = 0.45f + focus * 0.45f)
-                    hopIdx < currentIndex -> Brand.Navy.copy(alpha = 0.34f)
-                    else -> Color(0xFFD7DEEE)
-                }
-                drawLine(
-                    color = col,
-                    start = Offset(x, midY - tickH / 2f),
-                    end = Offset(x, midY + tickH / 2f),
-                    strokeWidth = (if (isCurrent) 2.4.dp else 1.5.dp).toPx(),
-                    cap = StrokeCap.Round
+                FluidForkOrMergeCanvas(
+                    laneStates = subStates.take(2),
+                    isFork = false,
+                    pulsePhase = pulsePhase,
+                    gapDp = 5.dp,
+                    strokeWidthDp = 1.4.dp,
+                    showParticles = false,
+                    modifier = Modifier.fillMaxWidth().height(12.dp)
                 )
             }
         }
     }
 }
 
-// ============================================================
-// 原生单层传话输入胶囊（去除套娃胶囊，对齐原生输入栏一体质感）
-// ============================================================
-
 @Composable
-private fun DirectWhisperCapsule(
-    target: RoundtableSeat?,
-    canSwitchTarget: Boolean,
-    sendingBeam: Boolean,
-    onTapTargetAvatar: () -> Unit,
-    onTriggerWhisper: () -> Unit,
+private fun PorcelainSwimlanePod(
+    node: MissionFlowNode,
+    isSelected: Boolean,
+    spinAngle: Float,
+    onClick: () -> Unit,
 ) {
+    val scale by animateFloatAsState(
+        targetValue = if (isSelected) 1.02f else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 460f),
+        label = "pod_scale"
+    )
+    val shape = RoundedCornerShape(13.dp)
+
     Row(
         Modifier
             .fillMaxWidth()
-            .height(48.dp)
-            .clip(RoundedCornerShape(24.dp))
-            .background(Color(0xFFF3F5FA))
-            .padding(start = 8.dp, end = 6.dp),
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .shadow(
+                elevation = if (isSelected) 8.dp else 2.dp,
+                shape = shape,
+                ambientColor = if (isSelected) OpticalCobalt.copy(alpha = 0.25f) else Color(0x121B2550),
+                spotColor = if (isSelected) OpticalCobalt.copy(alpha = 0.30f) else Color(0x1A1B2550)
+            )
+            .clip(shape)
+            .background(Color.White)
+            .border(
+                width = if (isSelected) 1.6.dp else 0.8.dp,
+                color = when {
+                    isSelected -> OpticalCobalt
+                    node.reportState == NodeReportState.REPORTED_REVIEW -> OpticalCobalt.copy(alpha = 0.38f)
+                    else -> Color(0xFFE4E8F3)
+                },
+                shape = shape
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        if (target != null) {
-            Box(
-                Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .clickable(enabled = canSwitchTarget) { onTapTargetAvatar() },
-                contentAlignment = Alignment.Center
-            ) {
-                Avatar(target.name, target.avatarUrl, size = 28.dp)
+        Box(Modifier.size(29.dp)) {
+            Avatar(node.actorName, node.avatarUrl, size = 27.dp)
+            if (!node.isHuman) {
                 ModelBrainIcon(
-                    kind = target.brainKind,
-                    size = 13.5.dp,
+                    kind = node.brainKind,
+                    size = 12.5.dp,
                     withCeramicRing = true,
-                    ringBorderColor = Color(0xFFF3F5FA),
                     modifier = Modifier.align(Alignment.BottomEnd)
                 )
             }
-            Spacer(Modifier.width(9.dp))
-            Row(
-                Modifier
-                    .weight(1f)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = onTriggerWhisper
-                    ),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+        }
+        Spacer(Modifier.width(7.dp))
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "@${target.shortRoleName}",
-                    fontSize = 13.5.sp,
+                    node.shortTitle,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = Brand.Navy,
+                    color = Brand.Ink,
                     maxLines = 1,
-                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                     style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
                 )
-                Spacer(Modifier.width(6.dp))
+                if (node.isCurrentIssue) {
+                    Spacer(Modifier.width(4.dp))
+                    Box(Modifier.size(4.5.dp).clip(CircleShape).background(OpticalCobalt))
+                }
+            }
+            Spacer(Modifier.height(2.5.dp))
+            NodeMicroStatusRow(node = node, spinAngle = spinAngle)
+        }
+    }
+}
+
+@Composable
+private fun SubBranchSinglePod(
+    node: MissionFlowNode,
+    isSelected: Boolean,
+    spinAngle: Float,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(11.dp)
+    Row(
+        modifier = modifier
+            .shadow(
+                elevation = if (isSelected) 6.dp else 1.5.dp,
+                shape = shape,
+                ambientColor = if (isSelected) OpticalCobalt.copy(alpha = 0.24f) else Color(0x101B2550)
+            )
+            .clip(shape)
+            .background(Color.White)
+            .border(
+                width = if (isSelected) 1.5.dp else 0.8.dp,
+                color = if (isSelected) OpticalCobalt else Color(0xFFDCE2F2),
+                shape = shape
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.size(23.dp)) {
+            Avatar(node.actorName, node.avatarUrl, size = 21.dp)
+            if (!node.isHuman) {
+                ModelBrainIcon(
+                    kind = node.brainKind,
+                    size = 10.5.dp,
+                    withCeramicRing = true,
+                    modifier = Modifier.align(Alignment.BottomEnd)
+                )
+            }
+        }
+        Spacer(Modifier.width(6.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                node.shortTitle,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Brand.Ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+            )
+            Spacer(Modifier.height(1.5.dp))
+            NodeMicroStatusRow(node = node, spinAngle = spinAngle, compact = true)
+        }
+    }
+}
+
+@Composable
+private fun SubBranchMiniPod(
+    node: MissionFlowNode,
+    isSelected: Boolean,
+    spinAngle: Float,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(10.5.dp)
+    Column(
+        modifier = modifier
+            .shadow(
+                elevation = if (isSelected) 6.dp else 1.5.dp,
+                shape = shape,
+                ambientColor = if (isSelected) OpticalCobalt.copy(alpha = 0.24f) else Color(0x101B2550)
+            )
+            .clip(shape)
+            .background(Color.White)
+            .border(
+                width = if (isSelected) 1.5.dp else 0.8.dp,
+                color = if (isSelected) OpticalCobalt else Color(0xFFDCE2F2),
+                shape = shape
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 5.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(Modifier.size(24.dp)) {
+            Avatar(node.actorName, node.avatarUrl, size = 22.dp)
+            if (!node.isHuman) {
+                ModelBrainIcon(
+                    kind = node.brainKind,
+                    size = 11.dp,
+                    withCeramicRing = true,
+                    modifier = Modifier.align(Alignment.BottomEnd)
+                )
+            }
+        }
+        Spacer(Modifier.height(3.dp))
+        Text(
+            node.shortTitle,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = Brand.Ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+        )
+        Spacer(Modifier.height(1.5.dp))
+        NodeMicroStatusRow(node = node, spinAngle = spinAngle, compact = true)
+    }
+}
+
+@Composable
+private fun NodeMicroStatusRow(
+    node: MissionFlowNode,
+    spinAngle: Float,
+    compact: Boolean = false,
+) {
+    val fontSize = if (compact) 9.sp else 10.sp
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        when (node.reportState) {
+            NodeReportState.WORKING -> {
+                Canvas(Modifier.size(if (compact) 8.dp else 9.dp)) {
+                    rotate(spinAngle) {
+                        drawArc(
+                            color = OpticalCobalt,
+                            startAngle = 0f,
+                            sweepAngle = 250f,
+                            useCenter = false,
+                            style = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round)
+                        )
+                    }
+                }
                 Text(
-                    if (target.isWorking) "补充指令…" else "交代下一步…",
-                    fontSize = 13.5.sp,
-                    color = Brand.Subtle,
+                    "执行中",
+                    fontSize = fontSize,
+                    fontWeight = FontWeight.Medium,
+                    color = OpticalCobalt,
+                    maxLines = 1,
+                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                )
+            }
+            NodeReportState.REPORTED_DONE -> {
+                Text(
+                    if (compact) "↩ 已汇报" else "↩ ${node.shortActorName} · 已汇报",
+                    fontSize = fontSize,
+                    fontWeight = FontWeight.Medium,
+                    color = Brand.Navy,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
                 )
             }
-        } else {
-            Spacer(Modifier.width(10.dp))
+            NodeReportState.REPORTED_REVIEW -> {
+                Text(
+                    if (compact) "↩ 待验收" else if (node.subNodes.isNotEmpty()) "派${node.subNodes.size}人 · 待验收" else "↩ 已汇报 · 待验",
+                    fontSize = fontSize,
+                    fontWeight = FontWeight.SemiBold,
+                    color = OpticalCobalt,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                )
+            }
+            NodeReportState.PENDING -> {
+                Text(
+                    "待接棒",
+                    fontSize = fontSize,
+                    color = Brand.Subtle,
+                    maxLines = 1,
+                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                )
+            }
+        }
+    }
+}
+
+// ============================================================
+// 下半屏组件：联动因果焦点镜（无框纯排版精读 + 底部直接传话）
+// ============================================================
+
+@Composable
+private fun CausalityFocusLensSection(
+    node: MissionFlowNode,
+    onOpenDeepThread: () -> Unit,
+    onJumpToIssue: () -> Unit,
+    onTriggerWhisper: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .background(Color.White)
+            .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 12.dp)
+    ) {
+        AnimatedContent(
+            targetState = node.key,
+            transitionSpec = {
+                (fadeIn(tween(170)) + slideInVertically(tween(190, easing = FastOutSlowInEasing)) { it / 14 }) togetherWith
+                    fadeOut(tween(110))
+            },
+            modifier = Modifier.weight(1f),
+            label = "focus_lens"
+        ) { _ ->
+            Column(Modifier.fillMaxSize()) {
+                // 标题栏：完整角色姓名 + 模型大脑徽章 + 子任务锚点说明 + 右侧「点进去看细节」入口
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Avatar(node.actorName, node.avatarUrl, size = 30.dp)
+                    Spacer(Modifier.width(9.dp))
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                node.actorName,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Brand.Ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                            )
+                            if (!node.isHuman && node.brainLabel.isNotEmpty()) {
+                                Spacer(Modifier.width(6.dp))
+                                ModelBrainIcon(kind = node.brainKind, size = 13.5.dp)
+                                Spacer(Modifier.width(3.dp))
+                                Text(
+                                    node.brainLabel,
+                                    fontSize = 11.sp,
+                                    color = Brand.Muted,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            buildString {
+                                if (node.identifier.isNotEmpty()) {
+                                    append(node.identifier)
+                                    append(" · ")
+                                }
+                                append(node.fullTitle)
+                            },
+                            fontSize = 11.sp,
+                            color = Brand.Muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Row(
+                        Modifier
+                            .pressOutset(6.dp, 5.dp, RoundedCornerShape(8.dp)) {
+                                if (node.thread.isNotEmpty()) onOpenDeepThread() else onJumpToIssue()
+                            },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            if (node.thread.isNotEmpty()) "交锋 (${node.thread.size})" else "进入原单",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = OpticalCobalt,
+                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                        )
+                        Image(
+                            painter = painterResource(R.drawable.ic_rt_dive),
+                            contentDescription = "点进去看细节",
+                            modifier = Modifier.size(12.5.dp)
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                // 三段式无框纯排版因果对账（点击正文区同样触发「点进去看细节」）
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            if (node.thread.isNotEmpty()) onOpenDeepThread() else onJumpToIssue()
+                        },
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CausalityRow(label = "派单", content = node.dispatchAsk)
+                    CausalityRow(label = "过程", content = node.midProcess)
+                    CausalityRow(
+                        label = "汇报",
+                        content = node.reportConclusion,
+                        highlight = node.reportState == NodeReportState.REPORTED_REVIEW || node.reportState == NodeReportState.REPORTED_DONE
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+
+        // 底部单层原生传话胶囊
+        FocusWhisperCapsule(
+            node = node,
+            onTrigger = onTriggerWhisper
+        )
+    }
+}
+
+@Composable
+private fun CausalityRow(
+    label: String,
+    content: String,
+    highlight: Boolean = false,
+) {
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top
+    ) {
+        Text(
+            label,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = if (highlight) OpticalCobalt else Brand.Subtle,
+            modifier = Modifier.width(34.dp).padding(top = 2.dp),
+            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+        )
+        Text(
+            content,
+            fontSize = 13.5.sp,
+            lineHeight = 19.5.sp,
+            fontWeight = if (highlight) FontWeight.Medium else FontWeight.Normal,
+            color = if (highlight) Brand.Ink else Brand.InkSoft,
+            maxLines = 4,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun FocusWhisperCapsule(
+    node: MissionFlowNode,
+    onTrigger: () -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .clip(RoundedCornerShape(22.dp))
+            .background(Color(0xFFF3F5FA))
+            .clickable(onClick = onTrigger)
+            .padding(start = 12.dp, end = 5.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (!node.isHuman) {
             Text(
-                "输入消息…",
-                fontSize = 13.5.sp,
-                color = Brand.Subtle,
-                modifier = Modifier
-                    .weight(1f)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = onTriggerWhisper
-                    ),
+                "@${node.shortActorName}",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Brand.Navy,
+                maxLines = 1,
+                softWrap = false,
                 style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
             )
+            Spacer(Modifier.width(7.dp))
         }
+        Text(
+            when {
+                node.reportState == NodeReportState.REPORTED_REVIEW -> "已汇报待拍板，点此直接批复…"
+                node.reportState == NodeReportState.WORKING -> "正在执行，点此补充指令…"
+                node.isHuman -> "进入原任务讨论发言…"
+                else -> "直接向 TA 追问或交代下一步…"
+            },
+            fontSize = 13.sp,
+            color = Brand.Subtle,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+        )
         Spacer(Modifier.width(6.dp))
         Box(
             Modifier
-                .size(36.dp)
+                .size(34.dp)
                 .clip(CircleShape)
-                .background(if (sendingBeam) OpticalCobalt else Brand.Ink)
-                .clickable(enabled = !sendingBeam, onClick = onTriggerWhisper),
+                .background(Brand.Ink),
             contentAlignment = Alignment.Center
         ) {
             Image(
                 painter = painterResource(R.drawable.ic_rt_whisper),
                 contentDescription = "传话",
-                modifier = Modifier.size(16.dp)
+                modifier = Modifier.size(15.dp)
             )
+        }
+    }
+}
+
+// ============================================================
+// 二级滑入页：「点进去看细节」子单完整交锋时间线（支持右滑回全局图 & 一键进入原工单）
+// ============================================================
+
+@Composable
+private fun DeepSubThreadSheet(
+    node: MissionFlowNode,
+    isSameIssue: Boolean,
+    onBackToMap: () -> Unit,
+    onOpenRealIssue: (entryId: String?) -> Unit,
+    onWhisperHere: () -> Unit,
+) {
+    var swipeX by remember { mutableFloatStateOf(0f) }
+    val backThresholdPx = with(LocalDensity.current) { 72.dp.toPx() }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(Color.White)
+            .pointerInput(node.key) {
+                detectHorizontalDragGestures(
+                    onDragStart = { swipeX = 0f },
+                    onHorizontalDrag = { change, dragAmount ->
+                        if (dragAmount > 0f || swipeX > 0f) {
+                            swipeX = (swipeX + dragAmount).coerceAtLeast(0f)
+                            change.consume()
+                        }
+                    },
+                    onDragEnd = {
+                        if (swipeX >= backThresholdPx) onBackToMap()
+                        swipeX = 0f
+                    }
+                )
+            }
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 8.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onBackToMap)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "返回全局",
+                    tint = OpticalCobalt,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    "全局脉络",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = OpticalCobalt,
+                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                )
+            }
+            Spacer(Modifier.width(6.dp))
+            Text(
+                node.fullTitle,
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Brand.Ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+            )
+            Spacer(Modifier.width(8.dp))
+            Row(
+                Modifier
+                    .clip(CircleShape)
+                    .background(OpticalCobaltSoft)
+                    .clickable { onOpenRealIssue(node.anchorEntryId) }
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    if (isSameIssue) "定位现场" else "打开子单",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = OpticalCobalt,
+                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                )
+                Image(
+                    painter = painterResource(R.drawable.ic_rt_dive),
+                    contentDescription = null,
+                    modifier = Modifier.size(11.dp)
+                )
+            }
+        }
+
+        HorizontalDivider(color = Brand.Border, thickness = 0.5.dp)
+
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth().background(Brand.SurfaceAlt),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            items(node.thread, key = { it.id }) { msg ->
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenRealIssue(msg.entryId) },
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Box(Modifier.size(30.dp).padding(top = 2.dp)) {
+                        Avatar(msg.actorName, msg.avatarUrl, size = 28.dp)
+                        if (!msg.isHuman) {
+                            ModelBrainIcon(
+                                kind = msg.brainKind,
+                                size = 12.dp,
+                                withCeramicRing = true,
+                                modifier = Modifier.align(Alignment.BottomEnd)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(9.dp))
+                    Column(
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (msg.isReportBack) OpticalCobaltSoft else Color.White)
+                            .border(
+                                width = 0.7.dp,
+                                color = if (msg.isReportBack) OpticalCobalt.copy(alpha = 0.35f) else Color(0xFFE5E9F2),
+                                shape = RoundedCornerShape(14.dp)
+                            )
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    msg.actorName,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Brand.Ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                                )
+                                if (msg.isDispatch) {
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        "派单要求",
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = Brand.Muted,
+                                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                                    )
+                                } else if (msg.isReportBack) {
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        "↩ 向上汇报",
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = OpticalCobalt,
+                                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                                    )
+                                }
+                            }
+                            if (msg.timeText.isNotEmpty()) {
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    msg.timeText,
+                                    fontSize = 10.5.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = Brand.Subtle,
+                                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(5.dp))
+                        Text(
+                            msg.text,
+                            fontSize = 13.5.sp,
+                            lineHeight = 20.sp,
+                            color = Brand.InkSoft
+                        )
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider(color = Brand.Border, thickness = 0.5.dp)
+        Box(Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 16.dp, vertical = 10.dp)) {
+            FocusWhisperCapsule(node = node, onTrigger = onWhisperHere)
         }
     }
 }
