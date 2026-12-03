@@ -50,9 +50,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -360,6 +360,7 @@ data class MissionFlowNode(
     val brainKind: ModelBrainKind,
     val brainLabel: String,
     val reportState: NodeReportState,
+    val originMetaText: String = "",
     val routeFrom: String,
     val routeTo: String,
     val processChips: List<String>,
@@ -684,26 +685,30 @@ private fun unitToFlowNode(
         else -> NodeReportState.PENDING
     }
 
-    // 清晰单行上下游归属（正文不再堆砌「由 xxx 安排 / 向 xxx 汇报」套话）
-    val idSuffix = if (b.identifier.isNotEmpty()) " · ${b.identifier}" else ""
+    // 清晰单行上下游归属（不夹带工单编号等管理碎字，管理信息统一收归右上角「⋯」任务信息抽屉）
+    val originMeta = if (shortArranger.isNotEmpty() && shortArranger != shortActor) {
+        "$shortArranger 发起 · $shortActor 统筹"
+    } else {
+        "$shortActor 统筹"
+    }
     val routeFrom: String
     val routeTo: String
     when {
         isOrigin -> {
-            routeFrom = "开端总目标"
-            routeTo = "${b.identifier.ifEmpty { "源头" }} · 统筹收口"
+            routeFrom = "$shortArranger 发起"
+            routeTo = "$shortActor 统筹收口"
         }
         isSubDelegated -> {
             routeFrom = "$shortArranger 分派"
-            routeTo = "$shortActor 汇报$idSuffix"
+            routeTo = "$shortActor 汇报"
         }
         b.stage != null -> {
             routeFrom = "S${b.stage} · $shortArranger"
-            routeTo = "$shortActor 汇报$idSuffix"
+            routeTo = "$shortActor 汇报"
         }
         else -> {
             routeFrom = "$shortArranger 派发"
-            routeTo = "$shortActor 汇报$idSuffix"
+            routeTo = "$shortActor 汇报"
         }
     }
 
@@ -781,6 +786,7 @@ private fun unitToFlowNode(
         brainKind = brainPair.first,
         brainLabel = brainPair.second,
         reportState = reportState,
+        originMetaText = originMeta,
         routeFrom = routeFrom,
         routeTo = routeTo,
         processChips = chips.take(3),
@@ -926,7 +932,7 @@ private fun buildMissionGraph(
                 brainLabel = br.second,
                 reportState = st,
                 routeFrom = "本单协同",
-                routeTo = "$sActor 响应汇报${if (tree.brief.identifier.isNotEmpty()) " · ${tree.brief.identifier}" else ""}",
+                routeTo = "$sActor 响应汇报",
                 processChips = roleChips,
                 dispatchAsk = cleanProse(tree.brief.description.ifEmpty { tree.brief.title }, 200),
                 midProcess = pickSubstantiveMidSummary(cmts, excludeEntryId = lastC.id, maxChars = 170) ?: "参与本任务分析与方案响应",
@@ -948,7 +954,8 @@ private fun buildMissionGraph(
 
     val enrichedOrigin = if (branchNodes.isNotEmpty()) {
         baseOrigin.copy(
-            routeTo = "${baseOrigin.identifier.ifEmpty { "总单" }} · 拆解 ${lanes.size} 路共 $totalCnt 节点",
+            shortTitle = "开端目标",
+            routeTo = if (lanes.size >= 2) "拆解 ${lanes.size} 路并发共 $totalCnt 支线" else "拆解 $totalCnt 支线推进",
             processChips = buildList {
                 if (lanes.size >= 2) add("${lanes.size} 路并发")
                 if (doneCnt > 0) add("$doneCnt 已完结")
@@ -956,7 +963,7 @@ private fun buildMissionGraph(
                 if (workingCnt > 0) add("$workingCnt 执行中")
             }.take(3)
         )
-    } else baseOrigin
+    } else baseOrigin.copy(shortTitle = "开端目标")
 
     val finalMap = LinkedHashMap<String, MissionFlowNode>()
     finalMap[enrichedOrigin.key] = enrichedOrigin
@@ -964,7 +971,10 @@ private fun buildMissionGraph(
 
     if (lanes.isEmpty()) {
         lanes += MissionSwimlane(id = "origin_only", label = enrichedOrigin.shortTitle, steps = listOf(enrichedOrigin))
-        stripList += enrichedOrigin
+    }
+    val fullStripNodes = buildList {
+        add(enrichedOrigin)
+        stripList.filter { it.key != enrichedOrigin.key }.forEach { add(it) }
     }
 
     val topStatText = when {
@@ -986,7 +996,7 @@ private fun buildMissionGraph(
         lanes = lanes,
         topStatText = topStatText,
         actionableKeys = actionableNodes.map { it.key },
-        orderedStripNodes = stripList,
+        orderedStripNodes = fullStripNodes,
         allNodesByKey = finalMap,
     )
 }
@@ -1019,6 +1029,7 @@ internal fun WorkRoundtableOverlay(
     onConsumedInitialFocus: () -> Unit = {},
     onClearUnreadIssue: (String) -> Unit = {},
     onArmSameIssueReturn: (focusKey: String) -> Unit = {},
+    onOpenTaskInfoDrawer: (rootBrief: IssueBrief, rootTimeline: List<TimelineEntry>, rootChildren: List<ChildIssueBrief>) -> Unit = { _, _, _ -> },
     onExitDirectRoot: () -> Unit = {},
     onDismiss: () -> Unit,
     onDiveToEntry: (entryId: String?) -> Unit,
@@ -1212,9 +1223,8 @@ internal fun WorkRoundtableOverlay(
                     .systemBarsPadding()
             ) {
                 Column(Modifier.fillMaxSize()) {
-                    // ---- 1. 顶部栏（列表直入模式 = 原生「←」返回列表一级页质感；会话内唤出模式 = 下拉把手 + ✕） ----
-                    val originSelected = selectedKey == graph.originNode.key
-                    Column(
+                    // ---- 1. 极简原生单行顶栏：返回 + 总单标题 + 右上角「⋯」（彻底清除编号/执行等碎字，相关任务信息全部收归右上角抽屉） ----
+                    Row(
                         Modifier
                             .fillMaxWidth()
                             .then(
@@ -1241,144 +1251,60 @@ internal fun WorkRoundtableOverlay(
                                     }
                                 } else Modifier
                             )
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) {
-                                if (!originSelected) {
-                                    view.tickHaptic()
-                                    selectedKey = graph.originNode.key
-                                } else {
-                                    enterRealIssue(graph.originNode)
-                                }
-                            }
-                            .padding(
-                                start = if (directRootMode) 12.dp else 18.dp,
-                                end = 16.dp,
-                                top = if (directRootMode) 8.dp else 7.dp,
-                                bottom = 9.dp
-                            )
+                            .padding(start = 4.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (!directRootMode) {
-                            Box(Modifier.fillMaxWidth().padding(bottom = 7.dp), contentAlignment = Alignment.Center) {
-                                Box(
-                                    Modifier
-                                        .width(34.dp)
-                                        .height(3.6.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0xFFDCE1EE))
-                                )
-                            }
+                        IconButton(onClick = closeOrBackToList) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = Brand.Ink)
                         }
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            if (directRootMode) {
-                                Icon(
-                                    Icons.AutoMirrored.Filled.ArrowBack,
-                                    contentDescription = "返回工作列表",
-                                    tint = Brand.Ink,
-                                    modifier = Modifier
-                                        .pressOutset(8.dp, 8.dp, CircleShape, onClick = closeOrBackToList)
-                                        .size(21.dp)
-                                )
-                                Spacer(Modifier.width(9.dp))
-                            }
-                            Row(
-                                Modifier
-                                    .clip(CircleShape)
-                                    .background(if (originSelected) OpticalCobaltSoft else Color(0xFFF3F5FB))
-                                    .border(
-                                        width = if (originSelected) 1.2.dp else 0.7.dp,
-                                        color = if (originSelected) OpticalCobalt else Color(0xFFE3E7F2),
-                                        shape = CircleShape
-                                    )
-                                    .padding(horizontal = 8.dp, vertical = 3.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Box(
-                                    Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(if (originSelected) OpticalCobalt else Brand.Navy)
-                                )
-                                Text(
-                                    buildString {
-                                        append("总目标")
-                                        if (graph.originNode.identifier.isNotEmpty()) {
-                                            append(" · ")
-                                            append(graph.originNode.identifier)
-                                        }
-                                        if (graph.lanes.size > 1) {
-                                            append(" · ${graph.lanes.size}路并发")
-                                        }
-                                    },
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (originSelected) OpticalCobalt else Brand.Navy,
-                                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
-                                )
-                                if (originSelected) {
-                                    AppIcons.ChevronRight(OpticalCobalt, 11.dp)
-                                }
-                            }
-                            Spacer(Modifier.weight(1f))
-                            if (syncingTree) {
-                                Canvas(Modifier.size(11.dp)) {
-                                    rotate(spinAngle) {
-                                        drawArc(
-                                            color = OpticalCobalt,
-                                            startAngle = 0f,
-                                            sweepAngle = 240f,
-                                            useCenter = false,
-                                            style = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round)
-                                        )
-                                    }
-                                }
-                                Spacer(Modifier.width(6.dp))
-                            }
-                            Text(
-                                graph.topStatText,
-                                fontSize = 11.5.sp,
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Brand.Navy,
-                                style = TextStyle(
-                                    platformStyle = PlatformTextStyle(includeFontPadding = false),
-                                    fontFeatureSettings = "tnum"
-                                )
-                            )
-                            if (!directRootMode) {
-                                Spacer(Modifier.width(12.dp))
-                                Icon(
-                                    Icons.Default.Close,
-                                    contentDescription = "收起",
-                                    tint = Brand.Muted,
-                                    modifier = Modifier
-                                        .pressOutset(8.dp, 8.dp, CircleShape, onClick = onDismiss)
-                                        .size(19.dp)
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(6.dp))
                         Text(
                             graph.originNode.fullTitle,
-                            fontSize = 15.5.sp,
+                            fontSize = 16.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = Brand.Ink,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(start = if (directRootMode) 4.dp else 0.dp),
-                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                            modifier = Modifier.weight(1f)
                         )
+                        if (syncingTree) {
+                            Spacer(Modifier.width(6.dp))
+                            MiniIndigoSpinner(12.dp)
+                        }
+                        Spacer(Modifier.width(4.dp))
+                        Box(
+                            Modifier
+                                .clip(CircleShape)
+                                .clickable {
+                                    view.tickHaptic()
+                                    val childBriefs = loadedTree.children.map { u ->
+                                        ChildIssueBrief(
+                                            id = u.brief.id,
+                                            identifier = u.brief.identifier,
+                                            title = u.brief.title,
+                                            status = u.brief.status,
+                                            assigneeType = u.brief.assigneeType,
+                                            assigneeId = u.brief.assigneeId,
+                                            stage = u.brief.stage,
+                                        )
+                                    }
+                                    onOpenTaskInfoDrawer(loadedTree.brief, loadedTree.timeline, childBriefs)
+                                }
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                "⋯",
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Brand.InkSoft,
+                            )
+                        }
                     }
 
-                    HorizontalDivider(color = Color(0xFFEDF0F7), thickness = 0.6.dp)
+                    HorizontalDivider(color = Brand.Border, thickness = 0.5.dp)
 
                     BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-                        val maxRunwayH = maxHeight * 0.56f
+                        val maxRunwayH = maxHeight * 0.60f
                         Column(Modifier.fillMaxSize()) {
                             // ---- 2. 上半屏：全景双列泳道 ↔ 精读紧凑单行条 ----
                             AnimatedContent(
@@ -1730,10 +1656,11 @@ private fun DualLaneRunwaySection(
             Modifier
                 .fillMaxWidth()
                 .verticalScroll(vScroll)
-                .padding(horizontal = 13.dp, vertical = 10.dp),
+                .padding(horizontal = 13.dp, vertical = 9.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             val lanes = graph.lanes
+            val hasDistinctBranches = !(lanes.size == 1 && lanes.first().steps.size == 1 && lanes.first().steps.first().key == graph.originNode.key)
             val (leftCol, rightCol) = remember(lanes) { partitionIntoTwoColumns(lanes) }
             val isDual = rightCol.isNotEmpty()
             val colStates = remember(leftCol, rightCol) {
@@ -1741,96 +1668,108 @@ private fun DualLaneRunwaySection(
                 else listOf(aggregateColumnState(leftCol))
             }
 
-            if (isDual) {
-                FluidForkOrMergeCanvas(
-                    laneStates = colStates,
-                    isFork = true,
-                    pulsePhase = pulsePhase,
-                    gapDp = 9.dp,
-                    strokeWidthDp = 1.8.dp,
-                    showParticles = true,
-                    modifier = Modifier.fillMaxWidth().height(16.dp)
-                )
-            } else {
-                VerticalPinLine(solid = true, height = 9.dp)
-            }
+            // 1. 树冠「开端目标首卡」：一眼先看清最初定的目标要求（2 行精炼摘要），向下自然分流出并发执行过程
+            OriginGoalCrownCard(
+                origin = graph.originNode,
+                isSelected = selectedKey == graph.originNode.key,
+                hasUnread = graph.originNode.issueId in unreadIssueIds,
+                onClick = { onTapNode(graph.originNode.key) }
+            )
 
-            if (!isDual) {
-                Column(
-                    Modifier.fillMaxWidth(0.84f),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    leftCol.forEach { lane ->
-                        SwimlaneColumnContent(
-                            lane = lane,
-                            selectedKey = selectedKey,
-                            directRootMode = directRootMode,
-                            unreadIssueIds = unreadIssueIds,
-                            spinAngle = spinAngle,
-                            onTapNode = onTapNode
-                        )
-                    }
+            if (hasDistinctBranches) {
+                if (isDual) {
+                    FluidForkOrMergeCanvas(
+                        laneStates = colStates,
+                        isFork = true,
+                        pulsePhase = pulsePhase,
+                        gapDp = 9.dp,
+                        strokeWidthDp = 1.8.dp,
+                        showParticles = true,
+                        modifier = Modifier.fillMaxWidth().height(14.dp)
+                    )
+                } else {
+                    VerticalPinLine(solid = true, height = 8.dp)
                 }
-            } else {
-                Row(
-                    Modifier.fillMaxWidth().height(IntrinsicSize.Max),
-                    horizontalArrangement = Arrangement.spacedBy(9.dp),
-                    verticalAlignment = Alignment.Top
-                ) {
-                    listOf(leftCol to colStates[0], rightCol to colStates[1]).forEach { (colLanes, colSt) ->
-                        Column(
-                            Modifier.weight(1f).fillMaxHeight(),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            colLanes.forEachIndexed { idx, lane ->
-                                if (idx > 0) Spacer(Modifier.height(8.dp))
-                                SwimlaneColumnContent(
-                                    lane = lane,
-                                    selectedKey = selectedKey,
-                                    directRootMode = directRootMode,
-                                    unreadIssueIds = unreadIssueIds,
-                                    spinAngle = spinAngle,
-                                    onTapNode = onTapNode
-                                )
-                            }
-                            val closedOrActive = colSt == NodeReportState.REPORTED_DONE || colSt == NodeReportState.REPORTED_REVIEW
-                            Canvas(Modifier.width(4.dp).weight(1f)) {
-                                if (size.height > 1.dp.toPx()) {
-                                    val stemColor = when {
-                                        colSt == NodeReportState.REPORTED_REVIEW || colSt == NodeReportState.WORKING -> OpticalCobalt
-                                        closedOrActive -> Brand.Navy
-                                        else -> Color(0xFFD5DCEB)
-                                    }
-                                    drawLine(
-                                        color = stemColor,
-                                        start = Offset(size.width / 2f, 0f),
-                                        end = Offset(size.width / 2f, size.height),
-                                        strokeWidth = 1.8.dp.toPx(),
-                                        cap = StrokeCap.Round,
-                                        pathEffect = if (closedOrActive || colSt == NodeReportState.WORKING) null
-                                        else PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 3.dp.toPx()), 0f)
+
+                if (!isDual) {
+                    Column(
+                        Modifier.fillMaxWidth(0.84f),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        leftCol.forEach { lane ->
+                            SwimlaneColumnContent(
+                                lane = lane,
+                                selectedKey = selectedKey,
+                                directRootMode = directRootMode,
+                                unreadIssueIds = unreadIssueIds,
+                                spinAngle = spinAngle,
+                                onTapNode = onTapNode
+                            )
+                        }
+                    }
+                } else {
+                    Row(
+                        Modifier.fillMaxWidth().height(IntrinsicSize.Max),
+                        horizontalArrangement = Arrangement.spacedBy(9.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        listOf(leftCol to colStates[0], rightCol to colStates[1]).forEach { (colLanes, colSt) ->
+                            Column(
+                                Modifier.weight(1f).fillMaxHeight(),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                colLanes.forEachIndexed { idx, lane ->
+                                    if (idx > 0) Spacer(Modifier.height(8.dp))
+                                    SwimlaneColumnContent(
+                                        lane = lane,
+                                        selectedKey = selectedKey,
+                                        directRootMode = directRootMode,
+                                        unreadIssueIds = unreadIssueIds,
+                                        spinAngle = spinAngle,
+                                        onTapNode = onTapNode
                                     )
+                                }
+                                val closedOrActive = colSt == NodeReportState.REPORTED_DONE || colSt == NodeReportState.REPORTED_REVIEW
+                                Canvas(Modifier.width(4.dp).weight(1f)) {
+                                    if (size.height > 1.dp.toPx()) {
+                                        val stemColor = when {
+                                            colSt == NodeReportState.REPORTED_REVIEW || colSt == NodeReportState.WORKING -> OpticalCobalt
+                                            closedOrActive -> Brand.Navy
+                                            else -> Color(0xFFD5DCEB)
+                                        }
+                                        drawLine(
+                                            color = stemColor,
+                                            start = Offset(size.width / 2f, 0f),
+                                            end = Offset(size.width / 2f, size.height),
+                                            strokeWidth = 1.8.dp.toPx(),
+                                            cap = StrokeCap.Round,
+                                            pathEffect = if (closedOrActive || colSt == NodeReportState.WORKING) null
+                                            else PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 3.dp.toPx()), 0f)
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
 
-            if (isDual) {
-                FluidForkOrMergeCanvas(
-                    laneStates = colStates,
-                    isFork = false,
-                    pulsePhase = pulsePhase,
-                    gapDp = 9.dp,
-                    strokeWidthDp = 1.8.dp,
-                    showParticles = true,
-                    modifier = Modifier.fillMaxWidth().height(18.dp)
-                )
+                if (isDual) {
+                    FluidForkOrMergeCanvas(
+                        laneStates = colStates,
+                        isFork = false,
+                        pulsePhase = pulsePhase,
+                        gapDp = 9.dp,
+                        strokeWidthDp = 1.8.dp,
+                        showParticles = true,
+                        modifier = Modifier.fillMaxWidth().height(16.dp)
+                    )
+                } else {
+                    val closed = colStates.firstOrNull() == NodeReportState.REPORTED_DONE ||
+                        colStates.firstOrNull() == NodeReportState.REPORTED_REVIEW
+                    VerticalPinLine(solid = closed, height = 10.dp)
+                }
             } else {
-                val closed = colStates.firstOrNull() == NodeReportState.REPORTED_DONE ||
-                    colStates.firstOrNull() == NodeReportState.REPORTED_REVIEW
-                VerticalPinLine(solid = closed, height = 11.dp)
+                Spacer(Modifier.height(8.dp))
             }
 
             // 底部收口台：纯白克制底（绝不常驻亮蓝框抢选中焦点），支持多卡点一键轮切巡检！
@@ -1914,6 +1853,111 @@ private fun DualLaneRunwaySection(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun OriginGoalCrownCard(
+    origin: MissionFlowNode,
+    isSelected: Boolean,
+    hasUnread: Boolean,
+    onClick: () -> Unit,
+) {
+    val scale by animateFloatAsState(
+        targetValue = if (isSelected) 1.01f else 1f,
+        animationSpec = spring(dampingRatio = 0.76f, stiffness = 460f),
+        label = "origin_crown_scale"
+    )
+    val shape = RoundedCornerShape(14.dp)
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .shadow(
+                elevation = if (isSelected) 7.dp else 2.dp,
+                shape = shape,
+                ambientColor = if (isSelected) OpticalCobalt.copy(alpha = 0.22f) else Color(0x121B2550),
+                spotColor = if (isSelected) OpticalCobalt.copy(alpha = 0.26f) else Color(0x181B2550)
+            )
+            .clip(shape)
+            .background(Color.White)
+            .border(
+                width = if (isSelected) 1.6.dp else 0.85.dp,
+                color = if (isSelected) OpticalCobalt else Color(0xFFDCE3F2),
+                shape = shape
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 8.5.dp)
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(Modifier.size(23.dp)) {
+                Avatar(origin.actorName, origin.avatarUrl, size = 21.dp)
+                if (!origin.isHuman) {
+                    ModelBrainIcon(
+                        kind = origin.brainKind,
+                        size = 10.5.dp,
+                        withCeramicRing = true,
+                        modifier = Modifier.align(Alignment.BottomEnd)
+                    )
+                }
+            }
+            Spacer(Modifier.width(7.dp))
+            Text(
+                "开端目标",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Brand.Ink,
+                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+            )
+            if (origin.originMetaText.isNotEmpty()) {
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    origin.originMetaText,
+                    fontSize = 10.5.sp,
+                    color = Brand.Muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                )
+            } else {
+                Spacer(Modifier.weight(1f))
+            }
+            if (hasUnread) {
+                Spacer(Modifier.width(5.dp))
+                Box(Modifier.size(6.dp).clip(CircleShape).background(Brand.Navy))
+            }
+            Spacer(Modifier.width(5.dp))
+            if (isSelected) {
+                Text(
+                    "进入总单",
+                    fontSize = 10.8.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = OpticalCobalt,
+                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                )
+                Spacer(Modifier.width(1.dp))
+                AppIcons.ChevronRight(OpticalCobalt, 12.dp)
+            } else {
+                AppIcons.ChevronRight(Brand.Subtle, 12.dp)
+            }
+        }
+        Spacer(Modifier.height(5.dp))
+        Text(
+            origin.dispatchAsk,
+            fontSize = 12.3.sp,
+            lineHeight = 17.6.sp,
+            color = Brand.InkSoft,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -2591,7 +2635,7 @@ private fun CausalityFocusLensSection(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     CausalityRow(
-                        label = "派单",
+                        label = if (isOriginNode) "目标" else "派单",
                         content = node.dispatchAsk,
                         maxLines = rowMaxLines
                     )

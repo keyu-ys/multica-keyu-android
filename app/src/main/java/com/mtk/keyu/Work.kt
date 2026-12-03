@@ -1814,6 +1814,10 @@ fun IssueScreen(
     }
     var originChain by remember(issueId) { mutableStateOf<List<IssueBrief>>(emptyList()) }
     var rootChildren by remember(issueId) { mutableStateOf<List<ChildIssueBrief>>(emptyList()) }
+    var drawerOverFlow by remember(issueId) { mutableStateOf(false) }
+    var flowDrawerBrief by remember(issueId) { mutableStateOf<IssueBrief?>(null) }
+    var flowDrawerTimeline by remember(issueId) { mutableStateOf<List<TimelineEntry>>(emptyList()) }
+    var flowDrawerChildren by remember(issueId) { mutableStateOf<List<ChildIssueBrief>>(emptyList()) }
     var flashEntryId by remember(issueId) { mutableStateOf<String?>(null) }
     LaunchedEffect(flashEntryId) {
         if (flashEntryId != null) {
@@ -2393,15 +2397,15 @@ fun IssueScreen(
         }
     }
 
-    // 返回键优先级：三级正序闭环（子单对话 → 全局脉络 → 工作列表）
+    // 返回键优先级：三级正序闭环（右侧抽屉 → 全局脉络 → 子单对话 → 工作列表）
     BackHandler(onBack = {
         dismissKeyboard()
         when {
+            showDrawer -> showDrawer = false
             showRoundtable -> {
                 if (directRootMode) onBack() else showRoundtable = false
             }
             workDeckOpen || workDeckProgress.value > 0.05f -> closeWorkDeck()
-            showDrawer -> showDrawer = false
             mentionPanelOpen -> {
                 showMentionPicker = false
                 dismissedAtInput = input
@@ -2640,6 +2644,7 @@ fun IssueScreen(
                                     showDrawer = false
                                     showRoundtable = true
                                 } else {
+                                    drawerOverFlow = false
                                     showRoundtable = false
                                     showDrawer = true
                                 }
@@ -2687,6 +2692,7 @@ fun IssueScreen(
                         .clip(CircleShape)
                         .clickable {
                             dismissKeyboard()
+                            drawerOverFlow = false
                             showRoundtable = false
                             showDrawer = true
                         }
@@ -3682,24 +3688,109 @@ fun IssueScreen(
             )
         }
 
-        // 右侧边栏抽屉：任务链接、参与者、任务说明、产物与文件、子任务（显式置于主页面之上）
-        Box(Modifier.fillMaxSize().zIndex(10f)) {
+        // 右侧边栏抽屉：任务链接、参与者、任务说明、产物与文件、子任务（主页面为 10f；在全局脉络内唤起时置顶为 25f）
+        val inFlowDrawer = showRoundtable || drawerOverFlow
+        val drawerIss = if (inFlowDrawer) (flowDrawerBrief ?: originChain.firstOrNull() ?: iss) else iss
+        val drawerChildren = if (inFlowDrawer && flowDrawerChildren.isNotEmpty()) flowDrawerChildren else children
+        val drawerParticipants = remember(
+            inFlowDrawer, drawerIss, flowDrawerTimeline, drawerChildren, participants, agentsVer, squadsVer, allWorkspaceMembers.size
+        ) {
+            if (!inFlowDrawer || drawerIss == null) {
+                participants
+            } else {
+                val list = mutableListOf<MentionTarget>()
+                val seen = HashSet<String>()
+                fun add(type: String, id: String, fallbackName: String = "", fallbackAvatar: String = "") {
+                    if (id.isEmpty() || type !in setOf("agent", "squad", "member")) return
+                    val key = "$type:$id"
+                    if (!seen.add(key)) return
+                    val name = WorkText.actorName(type, id, fallbackName)
+                    val avatar = WorkText.actorAvatar(type, id, fallbackAvatar)
+                    list.add(MentionTarget(type, id, name, avatar))
+                }
+                if (drawerIss.creatorId.isNotEmpty()) add(drawerIss.creatorType, drawerIss.creatorId)
+                if (drawerIss.assigneeId.isNotEmpty()) add(drawerIss.assigneeType, drawerIss.assigneeId)
+                val tl = if (drawerIss.id == issueId && flowDrawerTimeline.isEmpty()) entries else flowDrawerTimeline
+                tl.asReversed().forEach { e -> add(e.actorType, e.actorId, e.actorName, e.actorAvatar) }
+                drawerChildren.forEach { c -> if (c.assigneeId.isNotEmpty()) add(c.assigneeType, c.assigneeId) }
+                list
+            }
+        }
+        val drawerAttachments = remember(inFlowDrawer, drawerIss?.id, flowDrawerTimeline, allAttachments) {
+            if (!inFlowDrawer || drawerIss == null || (drawerIss.id == issueId && flowDrawerTimeline.isEmpty())) {
+                allAttachments
+            } else {
+                val seen = HashSet<String>()
+                flowDrawerTimeline.asReversed().flatMap { it.atts }.filter { seen.add(it.id) }
+            }
+        }
+        Box(
+            Modifier
+                .fillMaxSize()
+                .then(if (inFlowDrawer) Modifier.zIndex(25f) else Modifier.zIndex(10f))
+        ) {
             IssueRightDrawer(
-                visible = showDrawer && iss != null,
+                visible = showDrawer && drawerIss != null,
                 api = api,
-                iss = iss,
+                iss = drawerIss,
                 myId = myId,
-                participants = participants,
-                attachments = allAttachments,
-                children = children,
+                participants = drawerParticipants,
+                attachments = drawerAttachments,
+                children = drawerChildren,
+                inFlowMap = showRoundtable,
                 onDismiss = { showDrawer = false },
                 onOpenFlowMap = {
                     showDrawer = false
                     showRoundtable = true
                 },
-                onOpenChild = { child ->
+                onEnterOriginChat = {
+                    val targetRoot = drawerIss ?: return@IssueRightDrawer
+                    val nextUnread = sessionUnreadIssueIds - targetRoot.id
+                    sessionUnreadIssueIds = nextUnread
                     showDrawer = false
-                    onOpenChild(child.id, child.title, child.identifier)
+                    showRoundtable = false
+                    if (targetRoot.id == issueId) {
+                        returnFlowSpecState = ReturnToFlowSpec(
+                            focusNodeKey = "issue:${targetRoot.id}",
+                            fromDirectRootMode = directRootMode,
+                            unreadIssueIds = nextUnread,
+                        )
+                        scope.launch { runCatching { listState.animateScrollToItem(0) } }
+                    } else {
+                        MissionReturnBridge.arm(
+                            targetIssueId = targetRoot.id,
+                            focusNodeKey = "issue:${targetRoot.id}",
+                            fromDirectRootMode = directRootMode,
+                            unreadIssueIds = nextUnread,
+                        )
+                        onSwitchIssue(targetRoot.id, targetRoot.title, targetRoot.identifier)
+                    }
+                },
+                onOpenChild = { child ->
+                    if (showRoundtable) {
+                        val nextUnread = sessionUnreadIssueIds - child.id
+                        sessionUnreadIssueIds = nextUnread
+                        showDrawer = false
+                        showRoundtable = false
+                        if (child.id == issueId) {
+                            returnFlowSpecState = ReturnToFlowSpec(
+                                focusNodeKey = "issue:${child.id}",
+                                fromDirectRootMode = directRootMode,
+                                unreadIssueIds = nextUnread,
+                            )
+                        } else {
+                            MissionReturnBridge.arm(
+                                targetIssueId = child.id,
+                                focusNodeKey = "issue:${child.id}",
+                                fromDirectRootMode = directRootMode,
+                                unreadIssueIds = nextUnread,
+                            )
+                            onSwitchIssue(child.id, child.title, child.identifier)
+                        }
+                    } else {
+                        showDrawer = false
+                        onOpenChild(child.id, child.title, child.identifier)
+                    }
                 }
             )
         }
@@ -3732,6 +3823,13 @@ fun IssueScreen(
                     fromDirectRootMode = directRootMode,
                     unreadIssueIds = sessionUnreadIssueIds,
                 )
+            },
+            onOpenTaskInfoDrawer = { rBrief, rTimeline, rKids ->
+                flowDrawerBrief = rBrief
+                flowDrawerTimeline = rTimeline
+                flowDrawerChildren = rKids
+                drawerOverFlow = true
+                showDrawer = true
             },
             onExitDirectRoot = { onBack() },
             onDismiss = { showRoundtable = false },
@@ -4074,8 +4172,10 @@ private fun IssueRightDrawer(
     participants: List<MentionTarget>,
     attachments: List<Att>,
     children: List<ChildIssueBrief>,
+    inFlowMap: Boolean = false,
     onDismiss: () -> Unit,
     onOpenFlowMap: () -> Unit,
+    onEnterOriginChat: () -> Unit = {},
     onOpenChild: (ChildIssueBrief) -> Unit,
 ) {
     AnimatedVisibility(visible = visible, enter = fadeIn(), exit = fadeOut()) {
@@ -4163,23 +4263,36 @@ private fun IssueRightDrawer(
                                     .weight(1f)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(Color(0xFFEEF2FF))
-                                    .clickable { onOpenFlowMap() }
+                                    .clickable { if (inFlowMap) onEnterOriginChat() else onOpenFlowMap() }
                                     .padding(vertical = 8.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Image(
-                                        painter = painterResource(R.drawable.ic_rt_flow),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        "全局脉络",
-                                        fontSize = 12.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = Brand.Navy
-                                    )
+                                if (inFlowMap) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            "进入总单对话",
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Brand.Navy
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        AppIcons.ChevronRight(Brand.Navy, 14.dp)
+                                    }
+                                } else {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Image(
+                                            painter = painterResource(R.drawable.ic_rt_flow),
+                                            contentDescription = null,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            "全局脉络",
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Brand.Navy
+                                        )
+                                    }
                                 }
                             }
                             Box(
