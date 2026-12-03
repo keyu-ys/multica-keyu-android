@@ -1488,6 +1488,8 @@ fun IssueScreen(
     var error by remember(issueId) { mutableStateOf("") }
     var showDrawer by remember(issueId) { mutableStateOf(false) }
     var showRoundtable by remember(issueId) { mutableStateOf(false) }
+    var returnFlowFocusKey by remember(issueId) { mutableStateOf(MissionReturnBridge.consume(issueId)) }
+    var initialFlowFocusKey by remember(issueId) { mutableStateOf<String?>(null) }
     var originChain by remember(issueId) { mutableStateOf<List<IssueBrief>>(emptyList()) }
     var rootChildren by remember(issueId) { mutableStateOf<List<ChildIssueBrief>>(emptyList()) }
     var flashEntryId by remember(issueId) { mutableStateOf<String?>(null) }
@@ -2069,7 +2071,7 @@ fun IssueScreen(
         }
     }
 
-    // 返回键优先级：全屏圆桌指挥室 → 活跃工作浮层 → 右侧抽屉 → @ 面板 → 回复引用条 → 退出任务页
+    // 返回键优先级：全屏全局脉络 → 活跃工作浮层 → 右侧抽屉 → @ 面板 → 回复引用条 → 返回脉络记忆点 → 退出任务页
     BackHandler(onBack = {
         dismissKeyboard()
         when {
@@ -2081,6 +2083,11 @@ fun IssueScreen(
                 dismissedAtInput = input
             }
             replyTo != null -> replyTo = null
+            returnFlowFocusKey != null -> {
+                initialFlowFocusKey = returnFlowFocusKey
+                returnFlowFocusKey = null
+                showRoundtable = true
+            }
             else -> onBack()
         }
     })
@@ -2192,8 +2199,42 @@ fun IssueScreen(
                     .padding(start = 4.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = { dismissKeyboard(); onBack() }) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Brand.Ink)
+                if (returnFlowFocusKey != null) {
+                    Row(
+                        Modifier
+                            .padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 4.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFFEEF2FF))
+                            .border(0.8.dp, Color(0xFF3B5BFF).copy(alpha = 0.28f), CircleShape)
+                            .clickable {
+                                rootView.tickHaptic()
+                                dismissKeyboard()
+                                initialFlowFocusKey = returnFlowFocusKey
+                                returnFlowFocusKey = null
+                                showRoundtable = true
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "返回脉络",
+                            tint = Color(0xFF3B5BFF),
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            "脉络",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFF3B5BFF),
+                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                        )
+                    }
+                } else {
+                    IconButton(onClick = { dismissKeyboard(); onBack() }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Brand.Ink)
+                    }
                 }
                 Row(
                     Modifier.weight(1f),
@@ -2215,6 +2256,25 @@ fun IssueScreen(
                 }
                 Spacer(Modifier.width(8.dp))
                 val stack = participants.take(3)
+                val activeAiCollaborators = remember(iss, entries) {
+                    val ids = HashSet<String>()
+                    iss?.let {
+                        if ((it.assigneeType == "agent" || it.assigneeType == "squad") && it.assigneeId.isNotEmpty()) {
+                            ids += "${it.assigneeType}:${it.assigneeId}"
+                        }
+                    }
+                    entries.forEach { e ->
+                        if (!e.deleted && e.kind == "comment" && (e.actorType == "agent" || e.actorType == "squad") && e.actorId.isNotEmpty()) {
+                            ids += "${e.actorType}:${e.actorId}"
+                        }
+                    }
+                    ids.size
+                }
+                val hasMultiFlow = children.isNotEmpty() ||
+                    !iss?.parentIssueId.isNullOrEmpty() ||
+                    originChain.isNotEmpty() ||
+                    rootChildren.isNotEmpty() ||
+                    activeAiCollaborators >= 2
                 val roundtableLive = activeTasks.isNotEmpty() || activeChildTasks.isNotEmpty()
                 if (stack.isNotEmpty()) {
                     val stackInteraction = remember { MutableInteractionSource() }
@@ -2247,9 +2307,14 @@ fun IssueScreen(
                             ) {
                                 rootView.tickHaptic()
                                 dismissKeyboard()
-                                showDrawer = false
                                 if (workDeckOpen) closeWorkDeck()
-                                showRoundtable = true
+                                if (hasMultiFlow) {
+                                    showDrawer = false
+                                    showRoundtable = true
+                                } else {
+                                    showRoundtable = false
+                                    showDrawer = true
+                                }
                             }
                             .padding(horizontal = 4.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -2266,7 +2331,7 @@ fun IssueScreen(
                                 ) {
                                     Avatar(p.name, p.avatarUrl, size = 23.dp)
                                 }
-                                if (idx == stack.lastIndex && (children.isNotEmpty() || !iss?.parentIssueId.isNullOrEmpty() || stack.size >= 2)) {
+                                if (idx == stack.lastIndex && hasMultiFlow) {
                                     Box(
                                         Modifier
                                             .align(Alignment.BottomEnd)
@@ -3300,6 +3365,9 @@ fun IssueScreen(
             activeChildTasks = activeChildTasks,
             originChain = originChain,
             rootChildren = rootChildren,
+            initialFocusKey = initialFlowFocusKey,
+            onConsumedInitialFocus = { initialFlowFocusKey = null },
+            onArmSameIssueReturn = { focusKey -> returnFlowFocusKey = focusKey },
             onDismiss = { showRoundtable = false },
             onDiveToEntry = { entryId ->
                 if (entryId.isNullOrEmpty()) {
