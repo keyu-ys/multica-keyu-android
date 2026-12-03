@@ -620,7 +620,7 @@ internal fun buildReplyDigest(raw: String): ReplyDigest? = DigestCache.getOrPut(
 
 // ───────────────────────── 极简纸张折缝主视图 ─────────────────────────
 
-private fun approxCharsLabel(totalChars: Int): String {
+internal fun approxCharsLabel(totalChars: Int): String {
     val rounded = (((totalChars + 49) / 50) * 50).coerceAtLeast(100)
     return "约 $rounded 字"
 }
@@ -629,7 +629,7 @@ private fun approxCharsLabel(totalChars: Int): String {
  * 原生极简纸张折缝：两侧渐变细折线 + 中间轻文字与自绘细线展开标记（零边框、零灰框、零网页按钮感）。
  */
 @Composable
-private fun PaperCreaseRow(
+internal fun PaperCreaseRow(
     primaryLabel: String,
     metaLabel: String,
     onClick: () -> Unit,
@@ -1232,6 +1232,266 @@ private fun ReplyDigestSheet(
                                 api = api,
                                 atts = atts,
                             )
+                        }
+                    }
+                    if (bodyScroll.value > 0) {
+                        Box(
+                            Modifier
+                                .align(Alignment.TopCenter)
+                                .fillMaxWidth()
+                                .height(16.dp)
+                                .background(
+                                    Brush.verticalGradient(
+                                        0f to Color.White,
+                                        1f to Color.White.copy(alpha = 0f)
+                                    )
+                                )
+                        )
+                    }
+                    if (bodyScroll.canScrollForward) {
+                        Box(
+                            Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .height(28.dp)
+                                .background(
+                                    Brush.verticalGradient(
+                                        0f to Color.White.copy(alpha = 0f),
+                                        0.72f to Color.White.copy(alpha = 0.94f),
+                                        1f to Color.White
+                                    )
+                                )
+                        )
+                    }
+                }
+            }
+            MicroToastHost()
+        }
+    }
+}
+
+/**
+ * 任务源头说明 78% 杂志留白精排底部抽屉：
+ * 固定源头卡高度零跳变（彻底根除 reverseLayout 列表内原地展开顶飞/抖动与 6000 字长需求淹没讨论流问题），
+ * 支持正文滑到顶继续下拉无缝跟手收起。
+ */
+@Composable
+internal fun TaskOriginDetailSheet(
+    iss: IssueBrief,
+    api: Api,
+    atts: List<Att> = emptyList(),
+    onDismiss: () -> Unit,
+) {
+    val view = LocalView.current
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val bodyScroll = rememberScrollState()
+    val desc = iss.description.trim()
+    val allBlocks = remember(desc) {
+        MarkdownCache.get(desc) ?: parseMarkdown(desc).also { MarkdownCache.put(desc, it) }
+    }
+
+    val curSt = iss.status.ifEmpty { "todo" }
+    val dotColor = when (curSt) {
+        "todo", "backlog" -> Color(0xFF9AA1B2)
+        "in_progress" -> Brand.Navy
+        "in_review" -> Color(0xFF3B5BFF)
+        "blocked" -> Color(0xFFD97706)
+        "done" -> Brand.Success
+        "cancelled" -> Color(0xFFB4B9C6)
+        else -> Brand.Muted
+    }
+    val creatorLabel = remember(iss.creatorType, iss.creatorId) {
+        if (iss.creatorId.isNotEmpty()) {
+            "${WorkText.actorName(iss.creatorType, iss.creatorId)} 发起"
+        } else ""
+    }
+
+    val enterAnim = remember { Animatable(0f) }
+    var dragOffsetPx by remember { mutableFloatStateOf(0f) }
+    var dismissing by remember { mutableStateOf(false) }
+    val dismissThresholdPx = with(density) { 96.dp.toPx() }
+    val maxSlidePx = with(density) { 460.dp.toPx() }
+
+    fun dismissSmooth() {
+        if (dismissing) return
+        dismissing = true
+        scope.launch {
+            enterAnim.animateTo(0f, tween(165))
+            onDismiss()
+        }
+    }
+
+    fun settleDrag(velocityY: Float) {
+        if (dragOffsetPx > dismissThresholdPx || (dragOffsetPx > 12f && velocityY > 900f)) {
+            view.tickHaptic()
+            dismissSmooth()
+        } else if (dragOffsetPx > 0f) {
+            scope.launch {
+                val start = dragOffsetPx
+                androidx.compose.animation.core.animate(
+                    initialValue = start,
+                    targetValue = 0f,
+                    animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMedium)
+                ) { v, _ -> dragOffsetPx = v }
+            }
+        }
+    }
+
+    val sheetNestedScroll = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && dragOffsetPx > 0f) {
+                    val prev = dragOffsetPx
+                    val next = (prev + available.y).coerceAtLeast(0f)
+                    dragOffsetPx = next
+                    return Offset(0f, next - prev)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y > 0f && bodyScroll.value == 0) {
+                    dragOffsetPx = (dragOffsetPx + available.y).coerceAtLeast(0f)
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (dragOffsetPx > 0f) {
+                    settleDrag(available.y)
+                    return available
+                }
+                return Velocity.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                if (dragOffsetPx > 0f) {
+                    settleDrag(available.y)
+                }
+                return Velocity.Zero
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        enterAnim.animateTo(1f, spring(dampingRatio = 0.88f, stiffness = 460f))
+    }
+
+    Dialog(
+        onDismissRequest = { dismissSmooth() },
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+    ) {
+        LightDialogSystemBars()
+        val dragRatio = (dragOffsetPx / maxSlidePx).coerceIn(0f, 1f)
+        val scrimAlpha = (0.36f * enterAnim.value * (1f - dragRatio)).coerceIn(0f, 0.40f)
+        val sheetTranslateY = ((1f - enterAnim.value) * maxSlidePx + dragOffsetPx).coerceAtLeast(0f)
+
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = scrimAlpha))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = { dismissSmooth() }
+                )
+        ) {
+            Column(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.78f)
+                    .offset { IntOffset(0, sheetTranslateY.roundToInt()) }
+                    .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
+                    .background(Color.White)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
+                    .nestedScroll(sheetNestedScroll)
+                    .navigationBarsPadding()
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .draggable(
+                            orientation = Orientation.Vertical,
+                            state = rememberDraggableState { delta ->
+                                dragOffsetPx = (dragOffsetPx + delta).coerceAtLeast(0f)
+                            },
+                            onDragStopped = { velocity -> settleDrag(velocity) }
+                        )
+                        .padding(top = 11.dp, bottom = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        Modifier
+                            .width(36.dp)
+                            .height(4.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFFDCE0E9))
+                    )
+                }
+
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    Column(
+                        Modifier
+                            .fillMaxSize()
+                            .verticalScroll(bodyScroll)
+                            .padding(start = 22.dp, end = 22.dp, top = 2.dp, bottom = 36.dp)
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(6.5.dp)
+                                    .clip(CircleShape)
+                                    .background(dotColor)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (iss.isChatShare) "任务源头 · 分享内容" else "任务目标",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Brand.Navy,
+                            )
+                            Text(
+                                " · ${WorkText.statusLabel(curSt, iss.statusName)}",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (curSt == "in_review") Color(0xFF3B5BFF) else Brand.Muted,
+                            )
+                            Spacer(Modifier.weight(1f))
+                            if (creatorLabel.isNotEmpty()) {
+                                Text(
+                                    creatorLabel,
+                                    fontSize = 11.sp,
+                                    color = Brand.Subtle,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        if (iss.title.isNotBlank()) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                iss.title,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Brand.Ink,
+                                lineHeight = 22.5.sp,
+                            )
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        HorizontalDivider(color = Color(0xFFEEF0F5), thickness = 0.6.dp)
+                        Spacer(Modifier.height(16.dp))
+                        SelectionContainer {
+                            EditorialBlockSequence(allBlocks, api, atts, compact = false)
                         }
                     }
                     if (bodyScroll.value > 0) {

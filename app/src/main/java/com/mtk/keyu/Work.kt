@@ -52,6 +52,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -726,21 +727,32 @@ fun WorkInbox(
         ) {
             when {
                 loading -> ChatSyncSkeleton()
-                groups.isEmpty() -> Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(top = 150.dp, start = 28.dp, end = 28.dp)) {
-                        Text(
-                            "暂无动态",
-                            fontSize = 15.sp,
-                            color = Brand.InkSoft,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            if (relevantOnly) "有人 @你、派任务给你或智能体回复时会出现在这里" else "收件箱是空的",
-                            fontSize = 12.sp,
-                            color = Brand.Subtle,
-                            textAlign = TextAlign.Center
-                        )
+                groups.isEmpty() -> BoxWithConstraints(Modifier.fillMaxSize()) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = maxHeight)
+                            .verticalScroll(rememberScrollState()),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(bottom = 104.dp, start = 28.dp, end = 28.dp)
+                        ) {
+                            Text(
+                                "暂无动态",
+                                fontSize = 15.sp,
+                                color = Brand.InkSoft,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                if (relevantOnly) "有人 @你、派任务给你或智能体回复时会出现在这里" else "收件箱是空的",
+                                fontSize = 12.sp,
+                                color = Brand.Subtle,
+                                textAlign = TextAlign.Center
+                            )
+                        }
                     }
                 }
                 else -> LazyColumn(
@@ -1975,6 +1987,8 @@ fun IssueScreen(
                 rootChildren = prevRootChildren
                 flowDrawerBrief = prevFlowBrief
                 flowDrawerChildren = prevFlowChildren
+                prevIssue?.let { mutateCachedMissionStatus(listOf(it.id), it.status) }
+                prevChildren.forEach { mutateCachedMissionStatus(listOf(it.id), it.status) }
                 if (e is AuthExpired) onAuthExpired()
                 else AppState.showToast("修改状态失败：${e.message}", MicroToastIcon.INFO, danger = true)
             }
@@ -2400,6 +2414,7 @@ fun IssueScreen(
         }
         iss?.let { if (it.assigneeId.isNotEmpty()) add(it.assigneeType, it.assigneeId) }
         entries.asReversed().forEach { e -> add(e.actorType, e.actorId, e.actorName, e.actorAvatar) }
+        iss?.let { if (it.creatorId.isNotEmpty()) add(it.creatorType, it.creatorId) }
         list
     }
 
@@ -2761,14 +2776,8 @@ fun IssueScreen(
                                 rootView.tickHaptic()
                                 dismissKeyboard()
                                 if (workDeckOpen) closeWorkDeck()
-                                if (hasMultiFlow) {
-                                    showDrawer = false
-                                    showRoundtable = true
-                                } else {
-                                    drawerOverFlow = false
-                                    showRoundtable = false
-                                    showDrawer = true
-                                }
+                                showDrawer = false
+                                showRoundtable = true
                             }
                             .padding(horizontal = 4.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -2783,13 +2792,13 @@ fun IssueScreen(
                                         shape = CircleShape
                                     )
                                 ) {
-                                    if (idx == stack.lastIndex && hasMultiFlow) {
+                                    if (idx == stack.lastIndex) {
                                         Avatar(p.name, p.avatarUrl, size = 23.dp)
                                     } else {
                                         ActorAvatar(p.type, p.id, p.name, p.avatarUrl, size = 23.dp)
                                     }
                                 }
-                                if (idx == stack.lastIndex && hasMultiFlow) {
+                                if (idx == stack.lastIndex) {
                                     Box(
                                         Modifier
                                             .align(Alignment.BottomEnd)
@@ -3056,24 +3065,20 @@ fun IssueScreen(
                                     )
                                 }
                             } else if (iss != null && iss.description.isNotBlank()) {
-                                // 方案 B：固定作为消息流最开端的第 0 条「任务源头卡」（reverseLayout 尾项即视觉最顶部）
+                                // 方案 B：固定作为消息流最开端的第 0 条「任务源头卡」（reverseLayout 尾项即视觉最顶部，展开走 78% 抽屉零高度抖动）
                                 item(key = "task_origin_card_${iss.id}") {
                                     TaskOriginStreamCard(
                                         api = api,
                                         iss = iss,
-                                        onExpandPinTop = {
-                                            scope.launch {
-                                                val startMs = System.currentTimeMillis()
-                                                while (System.currentTimeMillis() - startMs < 360L) {
-                                                    withFrameNanos { }
-                                                    if (listState.canScrollForward) {
-                                                        listState.scrollBy(24_000f)
-                                                    }
-                                                }
-                                            }
-                                        }
+                                        atts = allAttachments,
+                                        onBeforeOpenSheet = { dismissKeyboard() },
                                     )
                                 }
+                            }
+                        }
+                        if (!loading && allWithLocal.isEmpty() && activeTasks.isEmpty() && activeChildTasks.isEmpty() && (iss == null || iss.description.isBlank())) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text("暂无讨论消息", fontSize = 13.sp, color = Brand.Subtle, modifier = Modifier.padding(bottom = 48.dp))
                             }
                         }
 
@@ -3118,13 +3123,14 @@ fun IssueScreen(
 
                         // 长消息时顶部轻浮标回看「⇡ 任务目标」：仅当有任务说明且流首源头卡未在当前视口内时显现
                         val originCardKey = iss?.id?.let { "task_origin_card_$it" }
-                        val showJumpOrigin by remember(iss?.id, iss?.description, allWithLocal.size, visibleLimit, mentionPanelOpen) {
+                        val showJumpOrigin by remember(iss?.id, iss?.description, allWithLocal.size, visibleLimit, mentionPanelOpen, loading) {
                             derivedStateOf {
                                 val hasDesc = iss != null && iss.description.isNotBlank()
-                                if (!hasDesc || mentionPanelOpen || originCardKey == null) {
+                                val visItems = listState.layoutInfo.visibleItemsInfo
+                                if (loading || !hasDesc || mentionPanelOpen || originCardKey == null || visItems.isEmpty()) {
                                     false
                                 } else {
-                                    val visKeys = listState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String }
+                                    val visKeys = visItems.mapNotNull { it.key as? String }
                                     val originVisible = originCardKey in visKeys
                                     !originVisible && (allWithLocal.size > visibleLimit || listState.canScrollForward)
                                 }
@@ -3177,7 +3183,7 @@ fun IssueScreen(
                                                 listState.animateScrollToItem(originIdx, 0)
                                                 withFrameNanos { }
                                                 if (listState.canScrollForward) {
-                                                    listState.animateScrollBy(24_000f)
+                                                    listState.scrollBy(24_000f)
                                                 }
                                             }
                                         }
@@ -6367,19 +6373,36 @@ fun CountBadge(n: Int, modifier: Modifier = Modifier, bg: Color = Brand.Danger) 
 }
 
 
-/** 群聊页顶部的「分享内容」卡片：默认折叠，可展开全文。 */
+/**
+ * 群聊页流首第 0 条「任务源头卡」：
+ * 短说明完整直出；长说明（如数千字 PRD）固定 132dp 预览配极简纸张折缝，
+ * 点击打开 78% 杂志留白底部精读抽屉——流内卡片高度恒定不变，彻底杜绝 reverseLayout 顶栏圆点抖动与讨论流被顶飞。
+ */
 @Composable
 private fun TaskOriginStreamCard(
     api: Api,
     iss: IssueBrief,
-    onExpandPinTop: () -> Unit = {},
+    atts: List<Att> = emptyList(),
+    onBeforeOpenSheet: () -> Unit = {},
 ) {
     val desc = iss.description.trim()
     if (desc.isEmpty()) return
-    var expanded by remember(iss.id, desc.length) { mutableStateOf(false) }
-    val long = remember(desc) {
-        desc.length > 180 || desc.count { it == '\n' } > 4 || desc.contains("![") || desc.contains("```")
+    val view = LocalView.current
+    var showDetailSheet by remember(iss.id) { mutableStateOf(false) }
+
+    val allBlocks = remember(desc) {
+        MarkdownCache.get(desc) ?: parseMarkdown(desc).also { MarkdownCache.put(desc, it) }
     }
+    val hasHeavy = remember(desc, allBlocks) {
+        desc.contains("![") || desc.contains("```") || allBlocks.any {
+            it is MdBlock.Code || it is MdBlock.Table || it is MdBlock.Gallery || it is MdBlock.Video || it is MdBlock.RawHtml
+        }
+    }
+    val long = remember(desc, allBlocks, hasHeavy) {
+        desc.length > 200 || desc.count { it == '\n' } > 5 || allBlocks.size > 5 || hasHeavy
+    }
+    val previewBlocks = remember(allBlocks) { allBlocks.take(6) }
+
     val curSt = iss.status.ifEmpty { "todo" }
     val dotColor = when (curSt) {
         "todo", "backlog" -> Color(0xFF9AA1B2)
@@ -6396,6 +6419,11 @@ private fun TaskOriginStreamCard(
         } else ""
     }
     val cardShape = RoundedCornerShape(14.dp)
+    val openSheet = {
+        view.tickHaptic()
+        onBeforeOpenSheet()
+        showDetailSheet = true
+    }
 
     Column(
         Modifier
@@ -6404,14 +6432,14 @@ private fun TaskOriginStreamCard(
             .background(Color.White)
             .border(0.7.dp, Color(0xFFE3E7F0), cardShape)
             .then(
-                if (long && !expanded) {
-                    Modifier.clickable {
-                        expanded = true
-                        onExpandPinTop()
-                    }
-                } else Modifier
+                if (long) Modifier.clickable(onClick = openSheet) else Modifier
             )
-            .padding(horizontal = 13.dp, vertical = 11.dp)
+            .padding(
+                start = 13.dp,
+                end = 13.dp,
+                top = 11.dp,
+                bottom = if (long) 6.dp else 11.dp
+            )
     ) {
         Row(
             Modifier.fillMaxWidth(),
@@ -6449,33 +6477,49 @@ private fun TaskOriginStreamCard(
                     style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
                 )
             }
-            if (long && expanded) {
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    "收起",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = Brand.Navy,
-                    modifier = Modifier.pressOutset(6.dp, 2.dp, RoundedCornerShape(6.dp)) { expanded = false }
-                )
-            }
         }
         Spacer(Modifier.height(7.dp))
-        CollapsibleContentBox(
-            collapsible = long,
-            expanded = expanded,
-            onToggle = {
-                val next = !expanded
-                expanded = next
-                if (next) onExpandPinTop()
-            },
-            fadeColor = Color.White,
-            collapsedMaxHeight = 112.dp,
-            expandLabel = "展开全部说明",
-            collapseLabel = "收起说明"
-        ) {
-            SelectionContainer { Markdown(desc, api = api) }
+        if (!long) {
+            SelectionContainer { Markdown(desc, api = api, atts = atts) }
+        } else {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 132.dp)
+                    .clipToBounds()
+            ) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    previewBlocks.forEach { b -> MdBlockView(b, api, atts) }
+                }
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                0f to Color.White.copy(alpha = 0f),
+                                0.68f to Color.White.copy(alpha = 0.94f),
+                                1f to Color.White
+                            )
+                        )
+                )
+            }
+            PaperCreaseRow(
+                primaryLabel = "展开全部说明",
+                metaLabel = approxCharsLabel(desc.length),
+                onClick = openSheet
+            )
         }
+    }
+
+    if (showDetailSheet) {
+        TaskOriginDetailSheet(
+            iss = iss,
+            api = api,
+            atts = atts,
+            onDismiss = { showDetailSheet = false }
+        )
     }
 }
 

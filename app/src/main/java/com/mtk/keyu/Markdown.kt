@@ -660,7 +660,10 @@ internal fun inline(src: String): AnnotatedString = buildAnnotatedString {
             g[9].isNotEmpty() -> {
                 val url = g[9].trim()
                 if (url.startsWith("mention://", true)) {
-                    val label = g[8].let { if (it.startsWith("@") || url.startsWith("mention://issue/", true)) it else "@$it" }
+                    val isEntityRef = url.startsWith("mention://issue/", true) ||
+                        url.startsWith("mention://doc/", true) ||
+                        url.startsWith("mention://project/", true)
+                    val label = g[8].let { if (it.startsWith("@") || isEntityRef) it else "@$it" }
                     withStyle(
                         SpanStyle(
                             color = Color(0xFF2B5CE6),

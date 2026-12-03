@@ -363,6 +363,10 @@ data class MissionFlowNode(
     val canWhisper: Boolean,
     val brainKind: ModelBrainKind,
     val brainLabel: String,
+    val initiatorName: String = actorName,
+    val initiatorAvatarUrl: String? = avatarUrl,
+    val initiatorIsHuman: Boolean = isHuman,
+    val initiatorBrainKind: ModelBrainKind = brainKind,
     val reportState: NodeReportState,
     val rawStatus: String = "",
     val hasOpenSubIssues: Boolean = false,
@@ -400,6 +404,8 @@ private data class MissionGraphSnapshot(
     val originNode: MissionFlowNode,
     val lanes: List<MissionSwimlane>,
     val topStatText: String,
+    val bottomSummaryText: String,
+    val allSettledDone: Boolean,
     val actionableKeys: List<String>,
     val orderedStripNodes: List<MissionFlowNode>,
     val allNodesByKey: Map<String, MissionFlowNode>,
@@ -717,10 +723,24 @@ private fun unitToFlowNode(
         else -> false
     }
 
+    val initType = when {
+        b.creatorId.isNotEmpty() -> b.creatorType.ifEmpty { "member" }
+        createdAct != null && createdAct.actorId.isNotEmpty() -> createdAct.actorType.ifEmpty { "member" }
+        else -> primaryType
+    }
+    val initId = when {
+        b.creatorId.isNotEmpty() -> b.creatorId
+        createdAct != null && createdAct.actorId.isNotEmpty() -> createdAct.actorId
+        else -> primaryId
+    }
+    val (initNameResolved, initAvaResolved, initBrainPair) = if (initId.isNotEmpty()) {
+        resolveActorVisuals(initType, initId, createdAct?.actorName.orEmpty(), createdAct?.actorAvatar.orEmpty())
+    } else {
+        Triple(actorName, avatarUrl, brainPair)
+    }
     val creatorName = when {
         isSubDelegated && parentArrangerName.isNotEmpty() -> parentArrangerName
-        b.creatorId.isNotEmpty() -> WorkText.actorName(b.creatorType, b.creatorId)
-        createdAct != null && createdAct.actorId.isNotEmpty() -> WorkText.actorName(createdAct.actorType, createdAct.actorId, createdAct.actorName)
+        initNameResolved.isNotEmpty() -> initNameResolved
         parentArrangerName.isNotEmpty() -> parentArrangerName
         else -> "发起人"
     }
@@ -849,6 +869,10 @@ private fun unitToFlowNode(
         canWhisper = canWhisper,
         brainKind = brainPair.first,
         brainLabel = brainPair.second,
+        initiatorName = initNameResolved.ifEmpty { actorName },
+        initiatorAvatarUrl = initAvaResolved,
+        initiatorIsHuman = initType == "member",
+        initiatorBrainKind = initBrainPair.first,
         reportState = reportState,
         rawStatus = b.status,
         hasOpenSubIssues = unit.children.any {
@@ -961,33 +985,65 @@ private fun buildMissionGraph(
                 distinctActors.getOrPut("${c.actorType}:${c.actorId}") { mutableListOf() }.add(c)
             }
         }
-        val aiEntries = distinctActors.entries.filter { it.key.startsWith("agent:") || it.key.startsWith("squad:") }
-        val targetEntries = aiEntries.ifEmpty { distinctActors.entries.toList() }.take(4)
 
-        targetEntries.forEachIndexed { idx, (actorKey, cmts) ->
+        // 单任务脉络补齐：即使尚无子任务或评论（如新建待办单），也清晰呈现「开端目标(发起人) ➔ 负责推进/协同角色」泳道
+        val candidateActorKeys = LinkedHashSet<String>()
+        if (tree.brief.assigneeId.isNotEmpty() && tree.brief.assigneeType in setOf("agent", "squad", "member")) {
+            candidateActorKeys += "${tree.brief.assigneeType}:${tree.brief.assigneeId}"
+        }
+        distinctActors.keys
+            .filter { it.startsWith("agent:") || it.startsWith("squad:") }
+            .forEach { candidateActorKeys += it }
+        FLOW_MENTION_RE.findAll(tree.brief.description).forEach { m ->
+            val mType = m.groupValues[2].lowercase()
+            val mId = m.groupValues[3]
+            if (mType in setOf("agent", "squad", "member") && mId.isNotEmpty() && mId != "all") {
+                val creatorKey = "${tree.brief.creatorType}:${tree.brief.creatorId}"
+                val candKey = "$mType:$mId"
+                if (candKey != creatorKey || candidateActorKeys.isEmpty()) {
+                    candidateActorKeys += candKey
+                }
+            }
+        }
+        if (candidateActorKeys.isEmpty()) {
+            val creatorKey = "${tree.brief.creatorType}:${tree.brief.creatorId}"
+            val nonCreatorCmts = distinctActors.keys.filter { it != creatorKey }
+            (nonCreatorCmts.ifEmpty { distinctActors.keys.toList() }).forEach { candidateActorKeys += it }
+        }
+        val targetKeys = candidateActorKeys.toList().take(4)
+
+        targetKeys.forEachIndexed { idx, actorKey ->
             val parts = actorKey.split(':')
             val aType = parts[0]
             val aId = parts.getOrElse(1) { "" }
-            val firstC = cmts.first()
-            val lastC = cmts.last()
-            val (aName, aAva, br) = resolveActorVisuals(aType, aId, firstC.actorName, firstC.actorAvatar)
+            val cmts = distinctActors[actorKey].orEmpty()
+            val firstC = cmts.firstOrNull()
+            val lastC = cmts.lastOrNull()
+            val (aName, aAva, br) = resolveActorVisuals(aType, aId, firstC?.actorName.orEmpty(), firstC?.actorAvatar.orEmpty())
             val sActor = deriveShortActor(aName)
-            val isActWorking = tree.activeTasks.any { it.chatSessionId == aId }
+            val isPrimaryAssignee = aType == tree.brief.assigneeType && aId == tree.brief.assigneeId
+            val isActWorking = tree.activeTasks.any { it.chatSessionId == aId } ||
+                (isPrimaryAssignee && tree.activeTasks.isNotEmpty())
             val st = when {
+                tree.brief.status == "done" || tree.brief.status == "cancelled" -> NodeReportState.REPORTED_DONE
                 isActWorking -> NodeReportState.WORKING
-                tree.brief.status == "done" -> NodeReportState.REPORTED_DONE
-                else -> NodeReportState.REPORTED_REVIEW
+                tree.brief.status == "in_review" -> NodeReportState.REPORTED_REVIEW
+                tree.brief.status == "in_progress" -> if (cmts.isNotEmpty()) NodeReportState.REPORTED_REVIEW else NodeReportState.WORKING
+                else -> NodeReportState.PENDING
             }
             val attCnt = cmts.sumOf { it.atts.size }
+            val statusLabel = WorkText.statusLabel(tree.brief.status, tree.brief.statusName)
             val roleChips = buildList {
-                add("${cmts.size} 次发言")
+                if (cmts.isNotEmpty()) add("${cmts.size} 次发言") else add(statusLabel)
                 if (attCnt > 0) add("附 $attCnt 图/文件")
             }
+            val nodeShortTitle = if (targetKeys.size == 1 && isPrimaryAssignee) "负责推进" else sActor
+            val shortInit = deriveShortActor(baseOrigin.initiatorName)
             val roleNode = MissionFlowNode(
                 key = "role:$actorKey",
                 issueId = tree.brief.id,
                 identifier = tree.brief.identifier,
-                shortTitle = sActor,
+                shortTitle = nodeShortTitle,
                 fullTitle = "${tree.brief.title} · $aName",
                 stage = null,
                 actorType = aType,
@@ -1000,14 +1056,24 @@ private fun buildMissionGraph(
                 brainKind = br.first,
                 brainLabel = br.second,
                 reportState = st,
-                routeFrom = "本单协同",
-                routeTo = "$sActor 响应汇报",
+                rawStatus = tree.brief.status,
+                routeFrom = if (shortInit.isNotEmpty() && shortInit != sActor) "$shortInit 派发" else "本单目标",
+                routeTo = if (cmts.isNotEmpty()) "$sActor 响应汇报" else "$sActor 承接推进",
                 processChips = roleChips,
                 dispatchAsk = cleanProse(tree.brief.description.ifEmpty { tree.brief.title }, 200),
-                midProcess = pickSubstantiveMidSummary(cmts, excludeEntryId = lastC.id, maxChars = 170) ?: "参与本任务分析与方案响应",
-                reportConclusion = cleanProse(lastC.content, 240),
+                midProcess = when {
+                    cmts.isNotEmpty() -> pickSubstantiveMidSummary(cmts, excludeEntryId = lastC?.id, maxChars = 170) ?: "参与本任务分析与方案响应"
+                    isActWorking -> "正在工作区执行分析与验证…"
+                    else -> "当前环节状态：$statusLabel"
+                },
+                reportConclusion = when {
+                    lastC != null -> cleanProse(lastC.content, 240)
+                    tree.brief.status == "done" -> "该任务已完成结单。"
+                    tree.brief.status == "cancelled" -> "该任务已取消。"
+                    else -> "等待 $sActor 推进并提交结论。"
+                },
                 dialogueCount = cmts.size,
-                anchorEntryId = lastC.id,
+                anchorEntryId = lastC?.id,
                 isCurrentIssue = true,
             )
             register(roleNode)
@@ -1021,7 +1087,7 @@ private fun buildMissionGraph(
     val workingCnt = branchNodes.count { it.reportState == NodeReportState.WORKING }
     val totalCnt = branchNodes.size.coerceAtLeast(1)
 
-    val enrichedOrigin = if (branchNodes.isNotEmpty()) {
+    val enrichedOrigin = if (tree.children.isNotEmpty() && branchNodes.isNotEmpty()) {
         baseOrigin.copy(
             shortTitle = "开端目标",
             routeTo = if (lanes.size >= 2) "拆解 ${lanes.size} 路并发共 $totalCnt 支线" else "拆解 $totalCnt 支线推进",
@@ -1060,10 +1126,26 @@ private fun buildMissionGraph(
             branchNodes.filter { it.reportState == NodeReportState.REPORTED_REVIEW }
         ).distinctBy { it.key }
 
+    val rootClosed = tree.brief.status == "done" || tree.brief.status == "cancelled"
+    val allSettledDone = if (tree.children.isNotEmpty()) {
+        branchNodes.isNotEmpty() && doneCnt == branchNodes.size
+    } else {
+        rootClosed
+    }
+    val statusText = WorkText.statusLabel(tree.brief.status, tree.brief.statusName)
+    val bottomSummaryText = when {
+        allSettledDone -> if (tree.children.isNotEmpty()) "全部支线已完结收口" else "当前任务已完结收口"
+        tree.children.isNotEmpty() && doneCnt > 0 -> "推进中 · 已完结 $doneCnt/${branchNodes.size}"
+        branchNodes.size == 1 -> "$statusText · 等待 ${branchNodes.first().shortActorName} 推进"
+        else -> "当前状态 · $statusText"
+    }
+
     return MissionGraphSnapshot(
         originNode = enrichedOrigin,
         lanes = lanes,
         topStatText = topStatText,
+        bottomSummaryText = bottomSummaryText,
+        allSettledDone = allSettledDone,
         actionableKeys = actionableNodes.map { it.key },
         orderedStripNodes = fullStripNodes,
         allNodesByKey = finalMap,
@@ -1162,6 +1244,11 @@ internal fun WorkRoundtableOverlay(
         LaunchedEffect(treeVer, issueId) {
             missionTreeCache[issueId]?.let { cached ->
                 if (cached != loadedTree) loadedTree = cached
+            }
+        }
+        LaunchedEffect(fallbackLocalTree, issueId) {
+            if (missionTreeCache[issueId] == null && fallbackLocalTree != loadedTree) {
+                loadedTree = fallbackLocalTree
             }
         }
 
@@ -1457,13 +1544,15 @@ internal fun WorkRoundtableOverlay(
                             )
 
                             // ---- 4. 下半屏：联动因果焦点镜（去口水话精读 + 顺手结单 + 一键进真子单带返回脉络记忆） ----
-                            val canQuickCloseSelected = selectedNode.key.startsWith("issue:") &&
+                            val isRootBackedSelected = selectedNode.key == graph.originNode.key || selectedNode.key.startsWith("role:")
+                            val canQuickCloseSelected = (selectedNode.key.startsWith("issue:") || selectedNode.key.startsWith("role:")) &&
                                 selectedNode.issueId.isNotEmpty() &&
                                 selectedNode.rawStatus !in setOf("done", "cancelled", "") &&
-                                (selectedNode.reportState == NodeReportState.REPORTED_REVIEW ||
-                                    selectedNode.rawStatus == "in_review" ||
-                                    (selectedNode.key == graph.originNode.key && selectedNode.rawStatus != "in_progress") ||
-                                    selectedNode.key != graph.originNode.key && selectedNode.reportState != NodeReportState.WORKING)
+                                if (isRootBackedSelected) {
+                                    selectedNode.rawStatus != "in_progress" && selectedNode.reportState != NodeReportState.WORKING
+                                } else {
+                                    selectedNode.reportState != NodeReportState.WORKING
+                                }
                             CausalityFocusLensSection(
                                 node = selectedNode,
                                 isOriginNode = selectedNode.key == graph.originNode.key,
@@ -1472,7 +1561,7 @@ internal fun WorkRoundtableOverlay(
                                 canQuickClose = canQuickCloseSelected,
                                 onQuickClose = {
                                     view.tickHaptic(strong = true)
-                                    val isOriginSel = selectedNode.key == graph.originNode.key
+                                    val isOriginSel = selectedNode.key == graph.originNode.key || selectedNode.issueId == loadedTree.brief.id
                                     val allKids = flattenTreeChildrenBriefs(loadedTree)
                                     val hasOpenKids = allKids.any { it.status != "done" && it.status != "cancelled" }
                                     if (isOriginSel && hasOpenKids) {
@@ -1597,8 +1686,14 @@ private fun CompactBranchStrip(
         horizontalArrangement = Arrangement.spacedBy(7.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        nodes.forEach { n ->
+        nodes.forEachIndexed { idx, n ->
             val sel = n.key == selectedKey
+            val isOriginPill = idx == 0 && n.shortTitle == "开端目标"
+            val pillAvaName = if (isOriginPill) n.initiatorName else n.actorName
+            val pillAvaUrl = if (isOriginPill) n.initiatorAvatarUrl else n.avatarUrl
+            val pillIsHuman = if (isOriginPill) n.initiatorIsHuman else n.isHuman
+            val pillBrain = if (isOriginPill) n.initiatorBrainKind else n.brainKind
+            val pillWho = if (isOriginPill) deriveShortActor(n.initiatorName) else n.shortActorName
             Row(
                 Modifier
                     .shadow(
@@ -1618,9 +1713,14 @@ private fun CompactBranchStrip(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                Avatar(n.actorName, n.avatarUrl, size = 18.dp)
+                Avatar(
+                    name = pillAvaName,
+                    avatarUrl = pillAvaUrl,
+                    size = 18.dp,
+                    brainKind = if (pillIsHuman) null else pillBrain
+                )
                 Text(
-                    "${n.shortTitle} · ${n.shortActorName}",
+                    "${n.shortTitle} · $pillWho",
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = if (sel) OpticalCobalt else Brand.Ink,
@@ -1911,7 +2011,13 @@ private fun DualLaneRunwaySection(
                         Modifier
                             .size(5.5.dp)
                             .clip(CircleShape)
-                            .background(if (hasActionable) OpticalCobalt else Brand.Navy)
+                            .background(
+                                when {
+                                    hasActionable -> OpticalCobalt
+                                    graph.allSettledDone -> Brand.Navy
+                                    else -> Color(0xFF9AA1B2)
+                                }
+                            )
                     )
                 }
                 Text(
@@ -1920,11 +2026,11 @@ private fun DualLaneRunwaySection(
                             "执行中 · ${curActNode.shortActorName}"
                         curActNode != null ->
                             "待你拍板 · ${curActNode.shortActorName}"
-                        else -> "全部支线已完结收口"
+                        else -> graph.bottomSummaryText
                     },
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = Brand.Navy,
+                    color = if (hasActionable || graph.allSettledDone) Brand.Navy else Brand.InkSoft,
                     maxLines = 1,
                     style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
                 )
@@ -1994,10 +2100,10 @@ private fun OriginGoalCrownCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(Modifier.size(23.dp)) {
-                Avatar(origin.actorName, origin.avatarUrl, size = 21.dp)
-                if (!origin.isHuman) {
+                Avatar(origin.initiatorName, origin.initiatorAvatarUrl, size = 21.dp)
+                if (!origin.initiatorIsHuman) {
                     ModelBrainIcon(
-                        kind = origin.brainKind,
+                        kind = origin.initiatorBrainKind,
                         size = 10.5.dp,
                         withCeramicRing = true,
                         modifier = Modifier.align(Alignment.BottomEnd)
