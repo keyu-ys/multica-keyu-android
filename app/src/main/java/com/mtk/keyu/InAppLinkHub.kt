@@ -227,10 +227,13 @@ fun UrlApkCard(
         scope.launch {
             val res = io {
                 val f = File(ctx.cacheDir, "apks/$installKey.apk")
-                if (!f.exists() || f.length() < 1024) {
+                if (f.exists() && f.length() >= 1024) {
+                    runCatching { f.setLastModified(System.currentTimeMillis()) }
+                } else {
                     api.downloadUrl(url, f, extraHeaders) { p ->
                         AppState.updateInstall(installKey) { it.copy(progress = p) }
                     }
+                    DownloadCacheCleaner.trimQuotaIfNeeded(ctx.applicationContext)
                 }
                 AppState.updateInstall(installKey) {
                     it.copy(phase = AppState.InstallPhase.VERIFYING, message = "校验签名…")
@@ -571,8 +574,14 @@ fun UrlFileCard(
                     val key = urlStableHash(url)
                     val safe = sanitizeFileName(displayName, "file")
                     val f = File(ctx.cacheDir, "files/url_${key}_$safe")
-                    val ok = if (f.exists() && f.length() > 0) Result.success(f)
-                    else io { api.downloadUrl(url, f) { p -> progress = p }; f }
+                    val ok = if (f.exists() && f.length() > 0) {
+                        runCatching { f.setLastModified(System.currentTimeMillis()) }
+                        Result.success(f)
+                    } else io {
+                        api.downloadUrl(url, f) { p -> progress = p }
+                        DownloadCacheCleaner.trimQuotaIfNeeded(ctx.applicationContext)
+                        f
+                    }
                     downloading = false
                     ok.onSuccess { downloaded ->
                         if (canPreview) previewFile = downloaded
@@ -933,8 +942,14 @@ fun InAppLinkHost() {
                 target = ResolvedLinkTarget.FileDownload(finalUrl, safeName, mime, size, pk)
                 fileProgress = 0f
                 val dest = File(ctx.cacheDir, "files/url_${urlStableHash(finalUrl)}_${sanitizeFileName(safeName)}")
-                val ok = if (dest.exists() && dest.length() > 0) Result.success(dest)
-                else io { api.downloadUrl(finalUrl, dest) { p -> fileProgress = p }; dest }
+                val ok = if (dest.exists() && dest.length() > 0) {
+                    runCatching { dest.setLastModified(System.currentTimeMillis()) }
+                    Result.success(dest)
+                } else io {
+                    api.downloadUrl(finalUrl, dest) { p -> fileProgress = p }
+                    DownloadCacheCleaner.trimQuotaIfNeeded(ctx.applicationContext)
+                    dest
+                }
                 ok.onSuccess { f ->
                     if (pk != PreviewKind.EXTERNAL) downloadedPreview = Triple(f, safeName, pk)
                     else downloadedAction = Triple(f, safeName, mime)
@@ -1218,6 +1233,7 @@ fun InAppBrowserDialog(
                     api.downloadUrl(dlUrl, dest, headers) { p ->
                         dlState = dlState?.copy(progress = p)
                     }
+                    DownloadCacheCleaner.trimQuotaIfNeeded(ctx.applicationContext)
                 }
                 dest
             }
@@ -1781,5 +1797,130 @@ private fun BrowserDownloadDock(
                 }
             }
         }
+    }
+}
+
+// ============================================================
+// 6. 下载资源自动清理机制（启动清 24 小时前旧资源 + 300 MB LRU 容量兜底）
+// ============================================================
+
+/**
+ * 统一管理应用下载缓存（apks / ota / files / files/share / 过期临时截屏录帧）：
+ * 1. 每次冷启动后台静默清理超过 24 小时未使用的下载文件与超过 1 小时的断点残片（.part）；
+ * 2. 单日高频下载大 APK/视频时，总体积超过 300 MB 自动按最久未使用（LRU）淘汰至 200 MB，
+ *    保护正在下载或刚访问的文件，同时跳过仍在 Outbox 暂存箱中的截屏文件。
+ */
+object DownloadCacheCleaner {
+    private const val MAX_AGE_MS = 24L * 60L * 60L * 1000L // 1 天
+    private const val STALE_PART_MS = 60L * 60L * 1000L // 1 小时前的残留 .part
+    private const val ACTIVE_GRACE_MS = 60L * 1000L // 1 分钟内刚写入/访问的文件绝不误删
+    private const val MAX_TOTAL_BYTES = 300L * 1024L * 1024L // 300 MB 上限
+    private const val TARGET_BYTES = 200L * 1024L * 1024L // 触发淘汰后收敛至 200 MB
+
+    private val lock = Any()
+
+    /** 启动异步清理入口（后台单线程执行，零主线程阻塞）。 */
+    fun pruneAsync(ctx: Context) {
+        val appCtx = ctx.applicationContext
+        Thread({
+            runCatching { pruneOnStartup(appCtx) }
+        }, "download-cache-cleaner").apply { isDaemon = true }.start()
+    }
+
+    /** 每次启动清理 24 小时前下载的资源，并做一次总容量上限检查。 */
+    fun pruneOnStartup(ctx: Context): Pair<Int, Long> = synchronized(lock) {
+        val now = System.currentTimeMillis()
+        var deletedCount = 0
+        var freedBytes = 0L
+
+        val protectedPaths = Outbox.items.mapNotNull { it.shot?.absolutePath }.toSet()
+
+        // 1. 清理 apks / ota / files（含 files/share）中超过 24 小时的文件及过期 .part
+        val managedDirs = listOf("apks", "ota", "files").map { File(ctx.cacheDir, it) }
+        for (dir in managedDirs) {
+            if (!dir.exists()) continue
+            dir.walkBottomUp().forEach { f ->
+                if (f == dir) return@forEach
+                if (f.isDirectory) {
+                    if (f.listFiles().isNullOrEmpty()) runCatching { f.delete() }
+                    return@forEach
+                }
+                if (f.absolutePath in protectedPaths) return@forEach
+                val age = (now - f.lastModified()).coerceAtLeast(0L)
+                val expired = if (f.name.endsWith(".part", true)) age >= STALE_PART_MS else age >= MAX_AGE_MS
+                if (expired) {
+                    val len = f.length()
+                    if (runCatching { f.delete() }.getOrDefault(false)) {
+                        deletedCount++
+                        freedBytes += len
+                    }
+                }
+            }
+        }
+
+        // 2. 清理超过 24 小时的孤立截屏/录帧临时目录（避开 Outbox 暂存箱）
+        val shotsDir = File(ctx.cacheDir, "shots")
+        if (shotsDir.exists()) {
+            shotsDir.listFiles()?.forEach { f ->
+                if (f.isFile && f.absolutePath !in protectedPaths && (now - f.lastModified()) >= MAX_AGE_MS) {
+                    val len = f.length()
+                    if (runCatching { f.delete() }.getOrDefault(false)) {
+                        deletedCount++
+                        freedBytes += len
+                    }
+                }
+            }
+        }
+        ctx.cacheDir.listFiles()?.forEach { f ->
+            if (f.isDirectory && f.name.startsWith("rec_") && (now - f.lastModified()) >= MAX_AGE_MS) {
+                val len = f.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                if (runCatching { f.deleteRecursively() }.getOrDefault(false)) {
+                    deletedCount++
+                    freedBytes += len
+                }
+            }
+        }
+
+        // 3. 容量上限兜底（即使都在 24 小时内，超过 300 MB 按 LRU 清理到 200 MB）
+        val (lruCount, lruFreed) = trimQuotaLocked(ctx, now, protectedPaths)
+        deletedCount += lruCount
+        freedBytes += lruFreed
+
+        if (deletedCount > 0) {
+            android.util.Log.i("MFLOAT", "DownloadCacheCleaner pruned $deletedCount files (${Installer.formatSize(freedBytes)})")
+        }
+        deletedCount to freedBytes
+    }
+
+    /** 下载完成后的轻量容量兜底：超 300 MB 时按最旧文件开始淘汰到 200 MB。 */
+    fun trimQuotaIfNeeded(ctx: Context) = synchronized(lock) {
+        val now = System.currentTimeMillis()
+        val protectedPaths = Outbox.items.mapNotNull { it.shot?.absolutePath }.toSet()
+        trimQuotaLocked(ctx, now, protectedPaths)
+    }
+
+    private fun trimQuotaLocked(ctx: Context, now: Long, protectedPaths: Set<String>): Pair<Int, Long> {
+        val managedDirs = listOf("apks", "ota", "files").map { File(ctx.cacheDir, it) }
+        val allFiles = managedDirs
+            .filter { it.exists() }
+            .flatMap { dir -> dir.walkTopDown().filter { it.isFile }.toList() }
+        var total = allFiles.sumOf { it.length() }
+        if (total <= MAX_TOTAL_BYTES) return 0 to 0L
+
+        var count = 0
+        var freed = 0L
+        for (f in allFiles.sortedBy { it.lastModified() }) {
+            if (total <= TARGET_BYTES) break
+            if (f.absolutePath in protectedPaths) continue
+            if (f.name.endsWith(".part", true)) continue
+            if (now - f.lastModified() < ACTIVE_GRACE_MS) continue
+            val len = f.length()
+            if (runCatching { f.delete() }.getOrDefault(false)) {
+                total -= len
+                freed += len
+                count++
+            }
+        }
+        return count to freed
     }
 }

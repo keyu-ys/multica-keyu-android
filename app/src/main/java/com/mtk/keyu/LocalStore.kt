@@ -618,13 +618,11 @@ object LocalStore {
             if (f.exists()) total += f.length()
         }
         total += MediaCache.diskSizeBytes(ctx)
-        val avatarDir = File(ctx.cacheDir, "avatars")
-        if (avatarDir.exists()) {
-            avatarDir.walkTopDown().filter { it.isFile }.forEach { total += it.length() }
-        }
-        val filesDir = File(ctx.cacheDir, "files")
-        if (filesDir.exists()) {
-            filesDir.walkTopDown().filter { it.isFile }.forEach { total += it.length() }
+        listOf("avatars", "files", "apks", "ota").forEach { sub ->
+            val dir = File(ctx.cacheDir, sub)
+            if (dir.exists()) {
+                dir.walkTopDown().filter { it.isFile }.forEach { total += it.length() }
+            }
         }
         return total
     }

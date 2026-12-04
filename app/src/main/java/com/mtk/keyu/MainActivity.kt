@@ -215,6 +215,8 @@ class MainActivity : ComponentActivity() {
         }
         // 已下线的「上滑起飞」新手引导留下的本地记录，顺手清掉
         deleteSharedPreferences("onboarding")
+        // 每次冷启动后台静默清理超过 24 小时的下载资源（APK / 文档 / 媒体 / 临时录帧）并做容量上限兜底
+        DownloadCacheCleaner.pruneAsync(applicationContext)
         reauthCapture = { control.toggleBubble(true) }
         if (intent?.getBooleanExtra("request_capture", false) == true) {
             window.decorView.post { control.toggleBubble(true) }
@@ -3339,8 +3341,14 @@ fun FileAttachmentCard(api: Api, att: Att) {
                 downloading = true
                 scope.launch {
                     val f = File(ctx.cacheDir, "files/${att.id}_${att.name.replace(Regex("[^A-Za-z0-9._-]"), "_")}")
-                    val ok = if (f.exists() && f.length() > 0) Result.success(f)
-                    else io { api.download(att.id, f) { p -> progress = p }; f }
+                    val ok = if (f.exists() && f.length() > 0) {
+                        runCatching { f.setLastModified(System.currentTimeMillis()) }
+                        Result.success(f)
+                    } else io {
+                        api.download(att.id, f) { p -> progress = p }
+                        DownloadCacheCleaner.trimQuotaIfNeeded(ctx.applicationContext)
+                        f
+                    }
                     downloading = false
                     ok.onSuccess { downloaded ->
                         if (canPreview) {
@@ -3420,10 +3428,13 @@ fun ApkCard(api: Api, att: Att) {
         scope.launch {
             val res = io {
                 val f = File(ctx.cacheDir, "apks/${att.id}.apk")
-                if (!f.exists() || f.length() < 1024) {
+                if (f.exists() && f.length() >= 1024) {
+                    runCatching { f.setLastModified(System.currentTimeMillis()) }
+                } else {
                     api.download(att.id, f) { p ->
                         AppState.updateInstall(att.id) { it.copy(progress = p) }
                     }
+                    DownloadCacheCleaner.trimQuotaIfNeeded(ctx.applicationContext)
                 }
                 AppState.updateInstall(att.id) { it.copy(phase = AppState.InstallPhase.VERIFYING, message = "校验签名…") }
                 val info = Installer.inspect(ctx, f) ?: error("无效的 APK")

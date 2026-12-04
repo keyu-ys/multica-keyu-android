@@ -256,6 +256,8 @@ object MediaCache {
         runCatching { File(ctx.cacheDir, DISK_DIR).deleteRecursively() }
         runCatching { File(ctx.cacheDir, "avatars").deleteRecursively() }
         runCatching { File(ctx.cacheDir, "files").deleteRecursively() }
+        runCatching { File(ctx.cacheDir, "apks").deleteRecursively() }
+        runCatching { File(ctx.cacheDir, "ota").deleteRecursively() }
     }
 }
 
