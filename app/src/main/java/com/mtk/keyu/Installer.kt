@@ -93,19 +93,44 @@ object Installer {
             )
         }
         val sessionId = installer.createSession(params)
-        installer.openSession(sessionId).use { session ->
-            session.openWrite("base.apk", 0, apk.length()).use { out ->
-                apk.inputStream().use { it.copyTo(out) }
-                session.fsync(out)
+        try {
+            installer.openSession(sessionId).use { session ->
+                session.openWrite("base.apk", 0, apk.length()).use { out ->
+                    apk.inputStream().use { input ->
+                        val buf = ByteArray(1 shl 18) // 256 KB 缓冲，避免几百兆 APK 写入过慢
+                        var n: Int
+                        while (input.read(buf).also { n = it } >= 0) {
+                            out.write(buf, 0, n)
+                        }
+                    }
+                    session.fsync(out)
+                }
+                val intent = Intent(ctx, InstallReceiver::class.java)
+                    .setAction(ACTION_INSTALL_RESULT)
+                    .putExtra(EXTRA_ATT_ID, attId)
+                    .putExtra(EXTRA_PKG, info.pkg)
+                    .putExtra(EXTRA_LABEL, info.label)
+                val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+                val pi = PendingIntent.getBroadcast(ctx, sessionId, intent, flags)
+                session.commit(pi.intentSender)
             }
-            val intent = Intent(ctx, InstallReceiver::class.java)
-                .setAction(ACTION_INSTALL_RESULT)
-                .putExtra(EXTRA_ATT_ID, attId)
-                .putExtra(EXTRA_PKG, info.pkg)
-                .putExtra(EXTRA_LABEL, info.label)
-            val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
-            val pi = PendingIntent.getBroadcast(ctx, sessionId, intent, flags)
-            session.commit(pi.intentSender)
+        } catch (e: Throwable) {
+            runCatching { installer.abandonSession(sessionId) }
+            throw e
+        }
+    }
+
+    /** 安装成功后在后台线程异步删除缓存 APK（系统已将包写入 /data/app，避免几百兆大包占空间且绝不阻塞主线程）。 */
+    fun deleteCachedApkAsync(ctx: Context, attId: String) {
+        if (attId.isBlank()) return
+        val appCtx = ctx.applicationContext
+        DownloadCacheCleaner.runOffMain {
+            if (attId.startsWith("ota_")) {
+                val ver = attId.removePrefix("ota_")
+                File(appCtx.cacheDir, "ota/keyu_$ver.apk").delete()
+            } else {
+                File(appCtx.cacheDir, "apks/$attId.apk").delete()
+            }
         }
     }
 

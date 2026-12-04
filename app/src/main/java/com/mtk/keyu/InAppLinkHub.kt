@@ -53,8 +53,10 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -63,6 +65,7 @@ import java.io.File
 import java.net.URLDecoder
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 
 // ============================================================
 // 1. 链接类型识别、轻量响应头探测缓存与通用工具
@@ -188,10 +191,135 @@ private fun parseMulticaIssueRef(api: Api, rawUrl: String): String? {
 private val UUID_RE = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
 // ============================================================
-// 2. 消息流原生媒体/APK/文件链接卡片（纯白克制风，支持任意 HTTP/HTTPS 直链）
+// 2. 进程级大 APK 下载与安装托管（滑走列表/关弹窗不中断、IO 线程安装防 ANR）
 // ============================================================
 
-/** 支持任意 HTTP/HTTPS 直链的原生 APK 安装卡（与站内 ApkCard 同款交互，全程应用内下载校验安装）。 */
+object ApkDownloadManager {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val jobs = ConcurrentHashMap<String, Job>()
+    private val activeCalls = ConcurrentHashMap<String, okhttp3.Call>()
+    private val cancelledKeys = ConcurrentHashMap.newKeySet<String>()
+
+    fun start(
+        ctx: Context,
+        api: Api,
+        installKey: String,
+        url: String,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ) {
+        val appCtx = ctx.applicationContext
+        if (!Installer.canInstall(appCtx)) {
+            AppState.updateInstall(installKey) {
+                it.copy(phase = AppState.InstallPhase.ERROR, message = "需开启安装应用权限")
+            }
+            Installer.openInstallPermissionSettings(ctx)
+            return
+        }
+        val existing = jobs[installKey]
+        if (existing != null && existing.isActive) return
+        cancelledKeys.remove(installKey)
+
+        AppState.updateInstall(installKey) {
+            it.copy(phase = AppState.InstallPhase.DOWNLOADING, progress = 0f, message = "准备下载…")
+        }
+
+        val job = scope.launch {
+            val targetFile = File(appCtx.cacheDir, "apks/$installKey.apk")
+            try {
+                // 几百兆大包避免囤积：开下新 APK 前先在后台删掉更早未装完的旧 APK（绝不阻塞主线程）
+                DownloadCacheCleaner.clearOtherApksBlocking(appCtx, keepPath = targetFile.absolutePath)
+
+                if (targetFile.exists() && targetFile.length() >= 1024) {
+                    runCatching { targetFile.setLastModified(System.currentTimeMillis()) }
+                    AppState.updateInstall(installKey) {
+                        it.copy(sizeBytes = targetFile.length(), progress = 1f)
+                    }
+                } else {
+                    api.downloadUrl(
+                        rawUrl = url,
+                        dest = targetFile,
+                        extraHeaders = extraHeaders,
+                        onBytes = { read, total ->
+                            if (installKey in cancelledKeys) return@downloadUrl
+                            val msg = if (total > 0) {
+                                "${Installer.formatSize(read)} / ${Installer.formatSize(total)}"
+                            } else {
+                                "已下载 ${Installer.formatSize(read)}"
+                            }
+                            AppState.updateInstall(installKey) {
+                                it.copy(
+                                    sizeBytes = if (total > 0) total else it.sizeBytes,
+                                    message = msg
+                                )
+                            }
+                        },
+                        onCall = { call ->
+                            activeCalls[installKey] = call
+                            if (installKey in cancelledKeys) call.cancel()
+                        },
+                        onProgress = { p ->
+                            if (installKey in cancelledKeys) return@downloadUrl
+                            AppState.updateInstall(installKey) { it.copy(progress = p) }
+                        }
+                    )
+                }
+
+                if (installKey in cancelledKeys) return@launch
+                AppState.updateInstall(installKey) {
+                    it.copy(phase = AppState.InstallPhase.VERIFYING, message = "校验签名…")
+                }
+                val info = Installer.inspect(appCtx, targetFile) ?: run {
+                    runCatching { targetFile.delete() }
+                    error("不是有效的 APK 安装包")
+                }
+                val match = Installer.signatureMatchesInstalled(appCtx, targetFile, info.pkg)
+                if (match == false) {
+                    runCatching { targetFile.delete() }
+                    error("签名与已装版本不一致，已拦截")
+                }
+
+                // 全程在 Dispatchers.IO 拷贝几百兆安装包到 PackageInstaller Session，彻底杜绝主线程 ANR
+                Installer.install(appCtx, targetFile, installKey, info)
+            } catch (e: CancellationException) {
+                runCatching { File(targetFile.parentFile, targetFile.name + ".part").delete() }
+                AppState.updateInstall(installKey) {
+                    it.copy(phase = AppState.InstallPhase.IDLE, progress = 0f, message = "")
+                }
+            } catch (e: Throwable) {
+                runCatching { File(targetFile.parentFile, targetFile.name + ".part").delete() }
+                val cancelled = (installKey in cancelledKeys) ||
+                    (e is java.io.InterruptedIOException && e.message == "已取消下载")
+                AppState.updateInstall(installKey) {
+                    if (cancelled) it.copy(phase = AppState.InstallPhase.IDLE, progress = 0f, message = "")
+                    else it.copy(phase = AppState.InstallPhase.ERROR, message = e.message ?: "下载或安装失败")
+                }
+            } finally {
+                activeCalls.remove(installKey)
+                jobs.remove(installKey)
+            }
+        }
+        jobs[installKey] = job
+    }
+
+    fun cancel(ctx: Context, installKey: String) {
+        cancelledKeys.add(installKey)
+        activeCalls.remove(installKey)?.cancel()
+        jobs.remove(installKey)?.cancel()
+        val appCtx = ctx.applicationContext
+        DownloadCacheCleaner.runOffMain {
+            File(appCtx.cacheDir, "apks/$installKey.apk.part").delete()
+        }
+        AppState.updateInstall(installKey) {
+            it.copy(phase = AppState.InstallPhase.IDLE, progress = 0f, message = "")
+        }
+    }
+}
+
+// ============================================================
+// 2b. 消息流原生媒体/APK/文件链接卡片（纯白克制风，支持任意 HTTP/HTTPS 直链）
+// ============================================================
+
+/** 支持任意 HTTP/HTTPS 直链的原生 APK 安装卡（进程级后台下载 + IO 线程安装 + 装完自动删缓存）。 */
 @Composable
 fun UrlApkCard(
     api: Api,
@@ -203,7 +331,6 @@ fun UrlApkCard(
     modifier: Modifier = Modifier,
 ) {
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
     val installKey = remember(url) { "url_${urlStableHash(url)}" }
     val st = AppState.installs[installKey] ?: AppState.InstallStatus(sizeBytes = initialSize)
     val fileNameHint = remember(url, label) {
@@ -213,52 +340,9 @@ fun UrlApkCard(
     }
     val host = remember(url) { hostLabelOfUrl(url) }
 
-    fun startInstall() {
-        if (!Installer.canInstall(ctx)) {
-            AppState.updateInstall(installKey) {
-                it.copy(phase = AppState.InstallPhase.ERROR, message = "需开启安装应用权限")
-            }
-            Installer.openInstallPermissionSettings(ctx)
-            return
-        }
-        AppState.updateInstall(installKey) {
-            it.copy(phase = AppState.InstallPhase.DOWNLOADING, progress = 0f, message = "")
-        }
-        scope.launch {
-            val res = io {
-                val f = File(ctx.cacheDir, "apks/$installKey.apk")
-                if (f.exists() && f.length() >= 1024) {
-                    runCatching { f.setLastModified(System.currentTimeMillis()) }
-                } else {
-                    api.downloadUrl(url, f, extraHeaders) { p ->
-                        AppState.updateInstall(installKey) { it.copy(progress = p) }
-                    }
-                    DownloadCacheCleaner.trimQuotaIfNeeded(ctx.applicationContext)
-                }
-                AppState.updateInstall(installKey) {
-                    it.copy(phase = AppState.InstallPhase.VERIFYING, message = "校验签名…")
-                }
-                val info = Installer.inspect(ctx, f) ?: run {
-                    runCatching { f.delete() }
-                    error("不是有效的 APK 安装包")
-                }
-                val match = Installer.signatureMatchesInstalled(ctx, f, info.pkg)
-                if (match == false) error("签名与已装版本不一致，已拦截")
-                info to f
-            }
-            res.onSuccess { (info, f) ->
-                Installer.install(ctx, f, installKey, info)
-            }.onFailure { e ->
-                AppState.updateInstall(installKey) {
-                    it.copy(phase = AppState.InstallPhase.ERROR, message = e.message ?: "下载或安装失败")
-                }
-            }
-        }
-    }
-
     LaunchedEffect(url, autoStart) {
         if (autoStart && st.phase == AppState.InstallPhase.IDLE) {
-            startInstall()
+            ApkDownloadManager.start(ctx, api, installKey, url, extraHeaders)
         }
     }
 
@@ -299,12 +383,27 @@ fun UrlApkCard(
             }
 
             when (st.phase) {
-                AppState.InstallPhase.DOWNLOADING -> Text(
-                    if (st.progress >= 0) "${(st.progress * 100).toInt()}%" else "…",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = Brand.Navy
-                )
+                AppState.InstallPhase.DOWNLOADING -> Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        if (st.progress >= 0) "${(st.progress * 100).toInt()}%" else "…",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Brand.Navy
+                    )
+                    Icon(
+                        Icons.Default.Close,
+                        contentDescription = "取消下载",
+                        tint = Brand.Subtle,
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clip(CircleShape)
+                            .clickable { ApkDownloadManager.cancel(ctx, installKey) }
+                            .padding(1.dp)
+                    )
+                }
                 AppState.InstallPhase.VERIFYING -> Text("校验中", fontSize = 12.sp, color = Brand.Muted)
                 AppState.InstallPhase.AWAITING_CONFIRM -> Text("待确认", fontSize = 12.sp, color = Brand.Navy, fontWeight = FontWeight.Medium)
                 AppState.InstallPhase.INSTALLING -> MiniIndigoSpinner(15.dp)
@@ -317,7 +416,7 @@ fun UrlApkCard(
                 AppState.InstallPhase.IDLE, AppState.InstallPhase.ERROR -> Button(
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
                     shape = RoundedCornerShape(16.dp),
-                    onClick = { startInstall() },
+                    onClick = { ApkDownloadManager.start(ctx, api, installKey, url, extraHeaders) },
                     modifier = Modifier.height(32.dp)
                 ) { Text(if (st.phase == AppState.InstallPhase.ERROR) "重试" else "安装", fontSize = 12.5.sp) }
             }
@@ -370,9 +469,14 @@ fun AudioCard(
 
     DisposableEffect(url) {
         onDispose {
-            runCatching { player?.stop() }
-            runCatching { player?.release() }
+            val mp = player
             player = null
+            if (mp != null) {
+                DownloadCacheCleaner.runOffMain {
+                    runCatching { mp.stop() }
+                    runCatching { mp.release() }
+                }
+            }
         }
     }
 
@@ -442,15 +546,15 @@ fun AudioCard(
                     preparing = false
                     playing = false
                     err = "音频无法播放"
-                    runCatching { mp.release() }
                     player = null
+                    DownloadCacheCleaner.runOffMain { runCatching { mp.release() } }
                     true
                 }
                 mp.prepareAsync()
             }.onFailure {
                 preparing = false
                 err = "音频无法播放"
-                runCatching { mp.release() }
+                DownloadCacheCleaner.runOffMain { runCatching { mp.release() } }
             }
         }
     }
@@ -1183,6 +1287,7 @@ fun InAppBrowserDialog(
     // 浏览器级下载接管状态
     var dlState by remember(initialUrl) { mutableStateOf<BrowserDownloadState?>(null) }
     var dlJob by remember(initialUrl) { mutableStateOf<Job?>(null) }
+    var dlCall by remember(initialUrl) { mutableStateOf<okhttp3.Call?>(null) }
     var dlPreview by remember(initialUrl) { mutableStateOf<Triple<File, String, PreviewKind>?>(null) }
     var dlImageOverlay by remember(initialUrl) { mutableStateOf<Pair<File, String>?>(null) }
     var dlVideoOverlay by remember(initialUrl) { mutableStateOf<MediaRef?>(null) }
@@ -1190,6 +1295,8 @@ fun InAppBrowserDialog(
     var dlApkSheet by remember(initialUrl) { mutableStateOf<Triple<String, String, Map<String, String>>?>(null) }
 
     fun cancelDownload() {
+        dlCall?.cancel()
+        dlCall = null
         dlJob?.cancel()
         dlJob = null
         dlState = null
@@ -1224,19 +1331,27 @@ fun InAppBrowserDialog(
             return
         }
 
+        dlCall?.cancel()
+        dlCall = null
         dlJob?.cancel()
         dlState = BrowserDownloadState(dlUrl, guessed, cleanMime, headers, progress = 0f)
         dlJob = scope.launch {
             val dest = File(ctx.cacheDir, "files/dl_${urlStableHash(dlUrl)}_${sanitizeFileName(guessed)}")
             val res = runCatching {
                 withContext(Dispatchers.IO) {
-                    api.downloadUrl(dlUrl, dest, headers) { p ->
+                    api.downloadUrl(
+                        rawUrl = dlUrl,
+                        dest = dest,
+                        extraHeaders = headers,
+                        onCall = { c -> dlCall = c }
+                    ) { p ->
                         dlState = dlState?.copy(progress = p)
                     }
                     DownloadCacheCleaner.trimQuotaIfNeeded(ctx.applicationContext)
                 }
                 dest
             }
+            dlCall = null
             res.onSuccess { f ->
                 when (kind) {
                     UrlKind.IMAGE -> {
@@ -1271,7 +1386,7 @@ fun InAppBrowserDialog(
                     }
                 }
             }.onFailure { e ->
-                if (e is CancellationException) return@onFailure
+                if (e is CancellationException || (e is java.io.InterruptedIOException && e.message == "已取消下载")) return@onFailure
                 dlState = dlState?.copy(error = e.message ?: "下载失败")
             }
         }
@@ -1279,6 +1394,8 @@ fun InAppBrowserDialog(
 
     DisposableEffect(Unit) {
         onDispose {
+            dlCall?.cancel()
+            dlCall = null
             dlJob?.cancel()
             runCatching { customVideoCallback?.onCustomViewHidden() }
             runCatching { webViewRef?.destroy() }
@@ -1801,33 +1918,82 @@ private fun BrowserDownloadDock(
 }
 
 // ============================================================
-// 6. 下载资源自动清理机制（启动清 24 小时前旧资源 + 300 MB LRU 容量兜底）
+// 6. 下载资源异步自动清理机制（分池管理、绝不阻塞主线程）
 // ============================================================
 
 /**
- * 统一管理应用下载缓存（apks / ota / files / files/share / 过期临时截屏录帧）：
- * 1. 每次冷启动后台静默清理超过 24 小时未使用的下载文件与超过 1 小时的断点残片（.part）；
- * 2. 单日高频下载大 APK/视频时，总体积超过 300 MB 自动按最久未使用（LRU）淘汰至 200 MB，
- *    保护正在下载或刚访问的文件，同时跳过仍在 Outbox 暂存箱中的截屏文件。
+ * 统一后台异步管理应用下载缓存（单后台线程串行执行，严禁在主线程做大文件删除/遍历）：
+ * 1. 大 APK 专池（`apks/` + `ota/`）：
+ *    - 安装成功即异步删除，零几百兆残留；
+ *    - 开下新 APK 前自动清掉更早未装完的旧 APK（最多仅保留当前 1 个在途大包）；
+ *    - 每次冷启动异步清理超过 24 小时未装完的残留包与超过 1 小时的 `.part` 残片；
+ *    - 不与普通文档池混算配额，避免单个几百兆 APK 误伤清光当天的 PDF/视频/文档。
+ * 2. 普通文件池（`files/` 含 `files/share`）：
+ *    - 每次冷启动异步清理超过 24 小时的文件；
+ *    - 独立容量上限 300 MB，超限时按最久未使用（LRU）异步淘汰至 200 MB。
+ * 3. 临时截屏/录帧（`shots/` 与 `rec_*`）：
+ *    - 每次冷启动异步清理超过 24 小时的孤立临时文件，严格跳过仍在 `Outbox` 暂存箱中的素材。
  */
 object DownloadCacheCleaner {
     private const val MAX_AGE_MS = 24L * 60L * 60L * 1000L // 1 天
     private const val STALE_PART_MS = 60L * 60L * 1000L // 1 小时前的残留 .part
     private const val ACTIVE_GRACE_MS = 60L * 1000L // 1 分钟内刚写入/访问的文件绝不误删
-    private const val MAX_TOTAL_BYTES = 300L * 1024L * 1024L // 300 MB 上限
-    private const val TARGET_BYTES = 200L * 1024L * 1024L // 触发淘汰后收敛至 200 MB
+    private const val MAX_FILES_POOL_BYTES = 300L * 1024L * 1024L // 普通文件池 300 MB 上限
+    private const val TARGET_FILES_POOL_BYTES = 200L * 1024L * 1024L // 淘汰收敛至 200 MB
 
     private val lock = Any()
-
-    /** 启动异步清理入口（后台单线程执行，零主线程阻塞）。 */
-    fun pruneAsync(ctx: Context) {
-        val appCtx = ctx.applicationContext
-        Thread({
-            runCatching { pruneOnStartup(appCtx) }
-        }, "download-cache-cleaner").apply { isDaemon = true }.start()
+    private val ioExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "download-cache-io").apply {
+            isDaemon = true
+            priority = Thread.MIN_PRIORITY
+        }
     }
 
-    /** 每次启动清理 24 小时前下载的资源，并做一次总容量上限检查。 */
+    /** 提交任意资源释放/文件清理任务到低优先级单后台线程，绝不阻塞主线程。 */
+    fun runOffMain(block: () -> Unit) {
+        ioExecutor.execute { runCatching(block) }
+    }
+
+    /** 启动异步清理入口（后台低优先级线程执行，零主线程阻塞）。 */
+    fun pruneAsync(ctx: Context) {
+        val appCtx = ctx.applicationContext
+        runOffMain { pruneOnStartup(appCtx) }
+    }
+
+    /** 下载普通文件完成后的异步容量兜底（仅裁剪 files/ 独立池，不阻塞调用方）。 */
+    fun trimQuotaIfNeeded(ctx: Context) {
+        val appCtx = ctx.applicationContext
+        runOffMain {
+            synchronized(lock) {
+                val now = System.currentTimeMillis()
+                val protectedPaths = Outbox.items.mapNotNull { it.shot?.absolutePath }.toSet()
+                trimFilesPoolLocked(appCtx, now, protectedPaths)
+            }
+        }
+    }
+
+    /** 开下新 APK 前在 IO 线程清理 apks/ 目录里更早的旧 APK，防止囤积多个几百兆安装包。 */
+    fun clearOtherApksBlocking(ctx: Context, keepPath: String) = synchronized(lock) {
+        clearOtherInDirLocked(File(ctx.cacheDir, "apks"), keepPath)
+    }
+
+    /** 开下新 OTA 前在 IO 线程清理 ota/ 目录里更早的旧升级包。 */
+    fun clearOtherOtasBlocking(ctx: Context, keepPath: String) = synchronized(lock) {
+        clearOtherInDirLocked(File(ctx.cacheDir, "ota"), keepPath)
+    }
+
+    private fun clearOtherInDirLocked(dir: File, keepPath: String) {
+        if (!dir.exists()) return
+        val now = System.currentTimeMillis()
+        dir.listFiles()?.forEach { f ->
+            if (!f.isFile) return@forEach
+            if (f.absolutePath == keepPath || f.absolutePath == "$keepPath.part") return@forEach
+            if (f.name.endsWith(".part", true) && (now - f.lastModified()) < STALE_PART_MS) return@forEach
+            runCatching { f.delete() }
+        }
+    }
+
+    /** 每次启动清理 24 小时前下载的资源、已生效的旧 OTA 包，并对普通文件池做容量上限检查。 */
     fun pruneOnStartup(ctx: Context): Pair<Int, Long> = synchronized(lock) {
         val now = System.currentTimeMillis()
         var deletedCount = 0
@@ -1835,10 +2001,11 @@ object DownloadCacheCleaner {
 
         val protectedPaths = Outbox.items.mapNotNull { it.shot?.absolutePath }.toSet()
 
-        // 1. 清理 apks / ota / files（含 files/share）中超过 24 小时的文件及过期 .part
+        // 1. 清理 apks / ota / files（含 files/share）中超过 24 小时的文件、已生效旧 OTA 及过期 .part
         val managedDirs = listOf("apks", "ota", "files").map { File(ctx.cacheDir, it) }
         for (dir in managedDirs) {
             if (!dir.exists()) continue
+            val isOtaDir = dir.name == "ota"
             dir.walkBottomUp().forEach { f ->
                 if (f == dir) return@forEach
                 if (f.isDirectory) {
@@ -1847,7 +2014,10 @@ object DownloadCacheCleaner {
                 }
                 if (f.absolutePath in protectedPaths) return@forEach
                 val age = (now - f.lastModified()).coerceAtLeast(0L)
-                val expired = if (f.name.endsWith(".part", true)) age >= STALE_PART_MS else age >= MAX_AGE_MS
+                val obsoleteOta = isOtaDir && f.name.startsWith("keyu_") && f.name.endsWith(".apk") &&
+                    (f.name.removePrefix("keyu_").removeSuffix(".apk").toIntOrNull()?.let { it <= BuildConfig.VERSION_CODE } == true)
+                val expired = obsoleteOta ||
+                    if (f.name.endsWith(".part", true)) age >= STALE_PART_MS else age >= MAX_AGE_MS
                 if (expired) {
                     val len = f.length()
                     if (runCatching { f.delete() }.getOrDefault(false)) {
@@ -1881,8 +2051,8 @@ object DownloadCacheCleaner {
             }
         }
 
-        // 3. 容量上限兜底（即使都在 24 小时内，超过 300 MB 按 LRU 清理到 200 MB）
-        val (lruCount, lruFreed) = trimQuotaLocked(ctx, now, protectedPaths)
+        // 3. 普通文件池独立容量上限兜底（apks/ 已有「装完即删 + 最多留 1 个」，不与普通文件混算）
+        val (lruCount, lruFreed) = trimFilesPoolLocked(ctx, now, protectedPaths)
         deletedCount += lruCount
         freedBytes += lruFreed
 
@@ -1892,25 +2062,17 @@ object DownloadCacheCleaner {
         deletedCount to freedBytes
     }
 
-    /** 下载完成后的轻量容量兜底：超 300 MB 时按最旧文件开始淘汰到 200 MB。 */
-    fun trimQuotaIfNeeded(ctx: Context) = synchronized(lock) {
-        val now = System.currentTimeMillis()
-        val protectedPaths = Outbox.items.mapNotNull { it.shot?.absolutePath }.toSet()
-        trimQuotaLocked(ctx, now, protectedPaths)
-    }
-
-    private fun trimQuotaLocked(ctx: Context, now: Long, protectedPaths: Set<String>): Pair<Int, Long> {
-        val managedDirs = listOf("apks", "ota", "files").map { File(ctx.cacheDir, it) }
-        val allFiles = managedDirs
-            .filter { it.exists() }
-            .flatMap { dir -> dir.walkTopDown().filter { it.isFile }.toList() }
+    private fun trimFilesPoolLocked(ctx: Context, now: Long, protectedPaths: Set<String>): Pair<Int, Long> {
+        val dir = File(ctx.cacheDir, "files")
+        if (!dir.exists()) return 0 to 0L
+        val allFiles = dir.walkTopDown().filter { it.isFile }.toList()
         var total = allFiles.sumOf { it.length() }
-        if (total <= MAX_TOTAL_BYTES) return 0 to 0L
+        if (total <= MAX_FILES_POOL_BYTES) return 0 to 0L
 
         var count = 0
         var freed = 0L
         for (f in allFiles.sortedBy { it.lastModified() }) {
-            if (total <= TARGET_BYTES) break
+            if (total <= TARGET_FILES_POOL_BYTES) break
             if (f.absolutePath in protectedPaths) continue
             if (f.name.endsWith(".part", true)) continue
             if (now - f.lastModified() < ACTIVE_GRACE_MS) continue

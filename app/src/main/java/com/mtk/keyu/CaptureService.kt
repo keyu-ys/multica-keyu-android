@@ -517,7 +517,7 @@ class CaptureService : Service() {
                         tempDir = dir
                     )
                 } else {
-                    dir?.deleteRecursively()
+                    DownloadCacheCleaner.runOffMain { dir?.deleteRecursively() }
                     FloatPanelOverlay.showBanner(applicationContext, "拼图生成失败", "请重试录帧")
                 }
             }

@@ -3415,37 +3415,8 @@ fun FileAttachmentCard(api: Api, att: Att) {
 @Composable
 fun ApkCard(api: Api, att: Att) {
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
     val st = AppState.installs[att.id] ?: AppState.InstallStatus(sizeBytes = att.size)
-
-    fun startInstall() {
-        if (!Installer.canInstall(ctx)) {
-            AppState.updateInstall(att.id) { it.copy(phase = AppState.InstallPhase.ERROR, message = "需开启安装应用权限") }
-            Installer.openInstallPermissionSettings(ctx)
-            return
-        }
-        AppState.updateInstall(att.id) { it.copy(phase = AppState.InstallPhase.DOWNLOADING, progress = 0f, message = "") }
-        scope.launch {
-            val res = io {
-                val f = File(ctx.cacheDir, "apks/${att.id}.apk")
-                if (f.exists() && f.length() >= 1024) {
-                    runCatching { f.setLastModified(System.currentTimeMillis()) }
-                } else {
-                    api.download(att.id, f) { p ->
-                        AppState.updateInstall(att.id) { it.copy(progress = p) }
-                    }
-                    DownloadCacheCleaner.trimQuotaIfNeeded(ctx.applicationContext)
-                }
-                AppState.updateInstall(att.id) { it.copy(phase = AppState.InstallPhase.VERIFYING, message = "校验签名…") }
-                val info = Installer.inspect(ctx, f) ?: error("无效的 APK")
-                val match = Installer.signatureMatchesInstalled(ctx, f, info.pkg)
-                if (match == false) error("签名与已装版本不一致，已拦截")
-                info to f
-            }
-            res.onSuccess { (info, f) -> Installer.install(ctx, f, att.id, info) }
-                .onFailure { e -> AppState.updateInstall(att.id) { it.copy(phase = AppState.InstallPhase.ERROR, message = e.message ?: "安装失败") } }
-        }
-    }
+    val apkUrl = remember(api.server, att.id) { "${api.server}/api/attachments/${att.id}/download" }
 
     Column(
         Modifier
@@ -3476,10 +3447,30 @@ fun ApkCard(api: Api, att: Att) {
             }
 
             when (st.phase) {
-                AppState.InstallPhase.DOWNLOADING -> Text(if (st.progress >= 0) "${(st.progress * 100).toInt()}%" else "…", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Brand.Ink)
+                AppState.InstallPhase.DOWNLOADING -> Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        if (st.progress >= 0) "${(st.progress * 100).toInt()}%" else "…",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Brand.Navy
+                    )
+                    Icon(
+                        Icons.Default.Close,
+                        contentDescription = "取消下载",
+                        tint = Brand.Subtle,
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clip(CircleShape)
+                            .clickable { ApkDownloadManager.cancel(ctx, att.id) }
+                            .padding(1.dp)
+                    )
+                }
                 AppState.InstallPhase.VERIFYING -> Text("校验中", fontSize = 12.sp, color = Brand.Muted)
                 AppState.InstallPhase.AWAITING_CONFIRM -> Text("待确认", fontSize = 12.sp, color = Brand.Navy, fontWeight = FontWeight.Medium)
-                AppState.InstallPhase.INSTALLING -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Brand.Ink)
+                AppState.InstallPhase.INSTALLING -> MiniIndigoSpinner(15.dp)
                 AppState.InstallPhase.INSTALLED -> OutlinedButton(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
                     shape = RoundedCornerShape(16.dp),
@@ -3489,19 +3480,27 @@ fun ApkCard(api: Api, att: Att) {
                 AppState.InstallPhase.IDLE, AppState.InstallPhase.ERROR -> Button(
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
                     shape = RoundedCornerShape(16.dp),
-                    onClick = { startInstall() },
+                    onClick = { ApkDownloadManager.start(ctx, api, att.id, apkUrl) },
                     modifier = Modifier.height(32.dp)
                 ) { Text(if (st.phase == AppState.InstallPhase.ERROR) "重试" else "安装", fontSize = 12.5.sp) }
             }
         }
 
-        if (st.phase == AppState.InstallPhase.DOWNLOADING && st.progress >= 0f) {
-            LinearProgressIndicator(
-                progress = { st.progress },
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp).height(3.dp).clip(RoundedCornerShape(2.dp)),
-                color = Brand.Ink,
-                trackColor = Brand.Surface
-            )
+        if (st.phase == AppState.InstallPhase.DOWNLOADING) {
+            if (st.progress >= 0f) {
+                LinearProgressIndicator(
+                    progress = { st.progress },
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp).height(3.dp).clip(RoundedCornerShape(2.dp)),
+                    color = Brand.Navy,
+                    trackColor = Brand.Surface
+                )
+            } else {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp).height(3.dp).clip(RoundedCornerShape(2.dp)),
+                    color = Brand.Navy,
+                    trackColor = Brand.Surface
+                )
+            }
         }
         if (st.message.isNotEmpty()) {
             Text(

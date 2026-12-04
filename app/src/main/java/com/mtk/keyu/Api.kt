@@ -639,19 +639,21 @@ class Api(private val prefs: SharedPreferences) {
     }
 
     fun download(id: String, dest: File, onProgress: (Float) -> Unit) {
-        downloadUrl("$server/api/attachments/$id/download", dest, emptyMap(), onProgress)
+        downloadUrl("$server/api/attachments/$id/download", dest, emptyMap(), onProgress = onProgress)
     }
 
     /** 通用流式下载：支持固定发布目录绝对 URL 或站内相对路径；仅对同源 Multica 服务器附带登录头。 */
     fun downloadUrl(rawUrl: String, dest: File, onProgress: (Float) -> Unit) {
-        downloadUrl(rawUrl, dest, emptyMap(), onProgress)
+        downloadUrl(rawUrl, dest, emptyMap(), onProgress = onProgress)
     }
 
-    /** 支持附加 Cookie / User-Agent 等请求头的流式下载（供应用内浏览器下载接管使用）。 */
+    /** 支持附加 Cookie / User-Agent、实时字节进度与可中断 Call 的流式下载（适合几百兆大 APK / 大视频）。 */
     fun downloadUrl(
         rawUrl: String,
         dest: File,
         extraHeaders: Map<String, String>,
+        onBytes: ((readBytes: Long, totalBytes: Long) -> Unit)? = null,
+        onCall: ((okhttp3.Call) -> Unit)? = null,
         onProgress: (Float) -> Unit
     ) {
         val fullUrl = resolveUrl(rawUrl)
@@ -660,29 +662,58 @@ class Api(private val prefs: SharedPreferences) {
             b.header("Authorization", "Bearer $token").header("X-Workspace-Slug", slug)
         }
         extraHeaders.forEach { (k, v) -> if (v.isNotBlank()) b.header(k, v) }
-        http.newCall(b.build()).execute().use { r ->
-            if (!r.isSuccessful) error("HTTP ${r.code}")
-            val body = r.body ?: error("空响应")
-            val total = body.contentLength()
-            dest.parentFile?.mkdirs()
-            val part = File(dest.parentFile, dest.name + ".part")
-            body.byteStream().use { input ->
-                part.outputStream().use { out ->
-                    val buf = ByteArray(1 shl 16)
-                    var read = 0L
-                    var n: Int
-                    while (input.read(buf).also { n = it } >= 0) {
-                        out.write(buf, 0, n)
-                        read += n
-                        onProgress(if (total > 0) read.toFloat() / total else -1f)
+        val call = http.newCall(b.build())
+        onCall?.invoke(call)
+        try {
+            call.execute().use { r ->
+                if (!r.isSuccessful) error("HTTP ${r.code}")
+                val body = r.body ?: error("空响应")
+                val total = body.contentLength()
+                dest.parentFile?.mkdirs()
+                val usable = dest.parentFile?.usableSpace ?: Long.MAX_VALUE
+                if (total > 0L && usable < total + 64L * 1024L * 1024L) {
+                    error("手机剩余空间不足（需约 ${Installer.formatSize(total)}）")
+                }
+                val part = File(dest.parentFile, dest.name + ".part")
+                try {
+                    body.byteStream().use { input ->
+                        part.outputStream().use { out ->
+                            val buf = ByteArray(1 shl 17) // 128 KB 缓冲，提升百兆大包写入速度
+                            var read = 0L
+                            var lastReportMs = 0L
+                            var n: Int
+                            while (input.read(buf).also { n = it } >= 0) {
+                                if (call.isCanceled() || Thread.currentThread().isInterrupted) {
+                                    throw java.io.InterruptedIOException("已取消下载")
+                                }
+                                out.write(buf, 0, n)
+                                read += n
+                                val now = System.currentTimeMillis()
+                                if (now - lastReportMs >= 120L || (total > 0 && read >= total)) {
+                                    lastReportMs = now
+                                    onBytes?.invoke(read, total)
+                                    onProgress(if (total > 0) (read.toFloat() / total).coerceIn(0f, 1f) else -1f)
+                                }
+                            }
+                        }
                     }
+                    if (call.isCanceled()) throw java.io.InterruptedIOException("已取消下载")
+                    if (dest.exists()) dest.delete()
+                    if (!part.renameTo(dest)) {
+                        part.copyTo(dest, overwrite = true)
+                        part.delete()
+                    }
+                    onBytes?.invoke(dest.length(), if (total > 0) total else dest.length())
+                    onProgress(1f)
+                } catch (e: Throwable) {
+                    runCatching { part.delete() }
+                    if (call.isCanceled()) throw java.io.InterruptedIOException("已取消下载")
+                    throw e
                 }
             }
-            if (dest.exists()) dest.delete()
-            if (!part.renameTo(dest)) {
-                part.copyTo(dest, overwrite = true)
-                part.delete()
-            }
+        } catch (e: Throwable) {
+            if (call.isCanceled()) throw java.io.InterruptedIOException("已取消下载")
+            throw e
         }
     }
 

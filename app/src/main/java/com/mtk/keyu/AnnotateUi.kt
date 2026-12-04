@@ -129,7 +129,7 @@ fun AnnotateUi(shotPath: String?, collage: CollageSession? = null, onClose: () -
             marks.clear()
             activePoints = emptyList()
             if (prevFile != null && prevFile.absolutePath != nextPair.first.absolutePath) {
-                prevFile.delete()
+                DownloadCacheCleaner.runOffMain { prevFile.delete() }
             }
         }
         restitching = false
@@ -149,8 +149,12 @@ fun AnnotateUi(shotPath: String?, collage: CollageSession? = null, onClose: () -
     val indexNum = Outbox.items.size + 1
 
     fun cleanupTemps(deleteCurrent: Boolean) {
-        if (deleteCurrent) currentShot?.delete()
-        collage?.tempDir?.deleteRecursively()
+        val shotToDelete = if (deleteCurrent) currentShot else null
+        val dirToDelete = collage?.tempDir
+        DownloadCacheCleaner.runOffMain {
+            shotToDelete?.delete()
+            dirToDelete?.deleteRecursively()
+        }
     }
 
     fun flatten(): File? {

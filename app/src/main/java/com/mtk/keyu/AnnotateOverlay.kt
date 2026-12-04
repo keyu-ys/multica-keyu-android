@@ -50,8 +50,12 @@ object AnnotateOverlay {
         val container = object : FrameLayout(ctx) {
             override fun dispatchKeyEvent(event: KeyEvent): Boolean {
                 if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
-                    shotPath?.let { java.io.File(it).delete() }
-                    collage?.tempDir?.deleteRecursively()
+                    val shotToDelete = shotPath
+                    val dirToDelete = collage?.tempDir
+                    DownloadCacheCleaner.runOffMain {
+                        shotToDelete?.let { java.io.File(it).delete() }
+                        dirToDelete?.deleteRecursively()
+                    }
                     dismiss(wm)
                     return true
                 }

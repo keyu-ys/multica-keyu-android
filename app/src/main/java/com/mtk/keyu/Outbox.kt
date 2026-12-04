@@ -19,15 +19,19 @@ object Outbox {
     fun remove(id: Long) {
         val idx = items.indexOfFirst { it.id == id }
         if (idx >= 0) {
-            items[idx].shot?.delete()
+            val shot = items[idx].shot
             items.removeAt(idx)
             AppState.notifyBubble()
+            if (shot != null) DownloadCacheCleaner.runOffMain { shot.delete() }
         }
     }
 
     fun clear() {
-        items.forEach { it.shot?.delete() }
+        val shots = items.mapNotNull { it.shot }
         items.clear()
         AppState.notifyBubble()
+        if (shots.isNotEmpty()) {
+            DownloadCacheCleaner.runOffMain { shots.forEach { it.delete() } }
+        }
     }
 }

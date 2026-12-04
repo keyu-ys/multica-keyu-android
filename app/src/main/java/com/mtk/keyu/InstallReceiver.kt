@@ -35,6 +35,7 @@ class InstallReceiver : BroadcastReceiver() {
 
             PackageInstaller.STATUS_SUCCESS -> {
                 if (attId.isNotEmpty()) {
+                    Installer.deleteCachedApkAsync(ctx.applicationContext, attId)
                     AppState.updateInstall(attId) {
                         it.copy(phase = AppState.InstallPhase.INSTALLED, pkg = pkg, label = label, message = "安装完成")
                     }

@@ -149,6 +149,7 @@ object AutoUpdater {
 
             val res = withContext(Dispatchers.IO) {
                 runCatching {
+                    DownloadCacheCleaner.clearOtherOtasBlocking(ctx, keepPath = apkFile.absolutePath)
                     val needDownload = !apkFile.exists() || apkFile.length() < 1024 ||
                         (manifest.sha256.isNotEmpty() && !sha256(apkFile).equals(manifest.sha256, ignoreCase = true))
                     if (needDownload) {
@@ -180,7 +181,7 @@ object AutoUpdater {
                 AppState.updateOta {
                     it.copy(phase = AppState.OtaPhase.INSTALLING, manifest = manifest, message = "正在安装 ${verLabel(manifest.versionName)}…")
                 }
-                withContext(Dispatchers.Main) {
+                withContext(Dispatchers.IO) {
                     Installer.install(ctx, f, "ota_${manifest.versionCode}", info)
                 }
             }.onFailure { e ->

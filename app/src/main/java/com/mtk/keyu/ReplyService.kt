@@ -223,6 +223,7 @@ class ReplyService : Service() {
         if (!Installer.canInstall(this)) return
         runCatching {
             val file = File(cacheDir, "apks/${att.id}.apk")
+            DownloadCacheCleaner.clearOtherApksBlocking(this, keepPath = file.absolutePath)
             AppState.updateInstall(att.id) {
                 it.copy(phase = AppState.InstallPhase.DOWNLOADING, progress = 0f, message = "自动下载安装包…")
             }
@@ -248,9 +249,8 @@ class ReplyService : Service() {
                 }
                 return
             }
-            withContext(Dispatchers.Main) {
-                Installer.install(this@ReplyService, file, att.id, info)
-            }
+            // 在 Dispatchers.IO 提交系统安装会话，避免几百兆大包阻塞主线程
+            Installer.install(this@ReplyService, file, att.id, info)
         }.onFailure { e ->
             AppState.updateInstall(att.id) {
                 it.copy(phase = AppState.InstallPhase.ERROR, message = e.message ?: "自动安装失败")
