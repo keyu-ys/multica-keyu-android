@@ -64,6 +64,9 @@ internal sealed class MdBlock {
     data class Paragraph(val text: String) : MdBlock()
     data class Gallery(val items: List<MediaRef>) : MdBlock()
     data class Video(val ref: MediaRef) : MdBlock()
+    data class Audio(val ref: MediaRef) : MdBlock()
+    data class ApkLink(val label: String, val url: String) : MdBlock()
+    data class SmartLink(val label: String, val url: String) : MdBlock()
     data class FileCard(val name: String, val url: String) : MdBlock()
     data class RawHtml(val html: String) : MdBlock()
     data object Divider : MdBlock()
@@ -109,7 +112,7 @@ private fun isDelimRow(line: String): Boolean {
     return cells.isNotEmpty() && cells.all { DELIM_CELL.matches(it.replace(" ", "")) } && (line.contains('|') || cells.size > 1)
 }
 
-/** 一行若只由媒体组成（图片 / 视频 / 文件卡片），返回这些媒体；否则 null。 */
+/** 一行若只由媒体/文件/下载链接组成，转为对应原生块；否则 null。 */
 private fun mediaOnlyLine(t: String): List<MdBlock>? {
     FILE_CARD_LINE.find(t)?.let { m ->
         val name = m.groupValues[1].replace(Regex("\\\\(.)"), "$1")
@@ -118,6 +121,8 @@ private fun mediaOnlyLine(t: String): List<MdBlock>? {
             when {
                 looksLikeImage(name) || looksLikeImage(url) -> MdBlock.Gallery(listOf(MediaRef(url, name)))
                 looksLikeVideo(name) || looksLikeVideo(url) -> MdBlock.Video(MediaRef(url, name))
+                looksLikeAudio(name) || looksLikeAudio(url) -> MdBlock.Audio(MediaRef(url, name))
+                looksLikeApk(name) || looksLikeApk(url) -> MdBlock.ApkLink(name, url)
                 else -> MdBlock.FileCard(name, url)
             }
         )
@@ -145,12 +150,33 @@ private fun mediaOnlyLine(t: String): List<MdBlock>? {
         }
     }
     LINK_LINE.find(t)?.let { m ->
-        if (looksLikeVideo(m.groupValues[2])) return listOf(MdBlock.Video(MediaRef(m.groupValues[2], m.groupValues[1])))
+        val label = m.groupValues[1].trim()
+        val url = m.groupValues[2].trim()
+        if (isWebUrl(url) && !url.startsWith("mailto:", true)) {
+            when {
+                looksLikeApk(url) -> return listOf(MdBlock.ApkLink(label, url))
+                looksLikeVideo(url) -> return listOf(MdBlock.Video(MediaRef(url, label)))
+                looksLikeImage(url) -> return listOf(MdBlock.Gallery(listOf(MediaRef(url, label))))
+                looksLikeAudio(url) -> return listOf(MdBlock.Audio(MediaRef(url, label)))
+                looksLikePreviewFileUrl(url) || looksLikeDownloadFile(url) ->
+                    return listOf(MdBlock.FileCard(label.ifBlank { nameFromUrl(url) }, url))
+                shouldAutoProbeStandaloneLink(label, url) ->
+                    return listOf(MdBlock.SmartLink(label, url))
+            }
+        }
     }
     BARE_URL_LINE.find(t)?.let { m ->
-        val url = m.groupValues[1]
-        if (looksLikeVideo(url)) return listOf(MdBlock.Video(MediaRef(url, nameFromUrl(url))))
-        if (looksLikeImage(url)) return listOf(MdBlock.Gallery(listOf(MediaRef(url, nameFromUrl(url)))))
+        val url = m.groupValues[1].trim()
+        when {
+            looksLikeApk(url) -> return listOf(MdBlock.ApkLink(nameFromUrl(url), url))
+            looksLikeVideo(url) -> return listOf(MdBlock.Video(MediaRef(url, nameFromUrl(url))))
+            looksLikeImage(url) -> return listOf(MdBlock.Gallery(listOf(MediaRef(url, nameFromUrl(url)))))
+            looksLikeAudio(url) -> return listOf(MdBlock.Audio(MediaRef(url, nameFromUrl(url))))
+            looksLikePreviewFileUrl(url) || looksLikeDownloadFile(url) ->
+                return listOf(MdBlock.FileCard(nameFromUrl(url), url))
+            shouldAutoProbeStandaloneLink("", url) ->
+                return listOf(MdBlock.SmartLink(url, url))
+        }
     }
     return null
 }
@@ -331,12 +357,26 @@ internal fun MdBlockView(block: MdBlock, api: Api, atts: List<Att>) {
         is MdBlock.Table -> MdTable(block)
         is MdBlock.Gallery -> MediaGallery(api, block.items)
         is MdBlock.Video -> VideoCard(api, block.ref)
+        is MdBlock.Audio -> AudioCard(api, block.ref.url, block.ref.name)
+        is MdBlock.ApkLink -> {
+            val id = api.attachmentIdOf(block.url)
+            if (id != null) {
+                val att = atts.firstOrNull { it.id == id } ?: Att(id, block.label.ifBlank { nameFromUrl(block.url) }, "application/vnd.android.package-archive", 0L)
+                ApkCard(api, att)
+            } else {
+                UrlApkCard(api, block.url, block.label)
+            }
+        }
+        is MdBlock.SmartLink -> SmartLinkBlock(api, block.url, block.label)
         is MdBlock.FileCard -> {
             val id = api.attachmentIdOf(block.url)
-            val att = atts.firstOrNull { it.id == id } ?: Att(id ?: block.url, block.name, "", 0L)
-            if (id == null) {
-                Text(inline("[${block.name}](${block.url})"), fontSize = 15.sp, lineHeight = 23.sp, color = Brand.Ink)
-            } else if (att.name.endsWith(".apk", true)) ApkCard(api, att) else FileAttachmentCard(api, att)
+            if (id != null) {
+                val att = atts.firstOrNull { it.id == id } ?: Att(id, block.name, "", 0L)
+                if (att.name.endsWith(".apk", true)) ApkCard(api, att) else FileAttachmentCard(api, att)
+            } else {
+                if (looksLikeApk(block.name) || looksLikeApk(block.url)) UrlApkCard(api, block.url, block.name)
+                else UrlFileCard(api, block.url, block.name)
+            }
         }
         is MdBlock.Quote -> Row(
             Modifier.fillMaxWidth().height(IntrinsicSize.Min).clip(RoundedCornerShape(8.dp)).background(Brand.SurfaceAlt).padding(end = 10.dp)

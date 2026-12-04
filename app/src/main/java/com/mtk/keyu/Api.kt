@@ -168,6 +168,13 @@ data class MsgPage(
     val nextId: String? = null,
 )
 
+data class UrlProbeMeta(
+    val finalUrl: String,
+    val contentType: String,
+    val fileName: String,
+    val contentLength: Long,
+)
+
 /** 直连 Multica 服务端的极简客户端。只在 401 时视为登录失效，网络抖动不会清掉登录态。 */
 class Api(private val prefs: SharedPreferences) {
     companion object {
@@ -632,16 +639,27 @@ class Api(private val prefs: SharedPreferences) {
     }
 
     fun download(id: String, dest: File, onProgress: (Float) -> Unit) {
-        downloadUrl("$server/api/attachments/$id/download", dest, onProgress)
+        downloadUrl("$server/api/attachments/$id/download", dest, emptyMap(), onProgress)
     }
 
     /** 通用流式下载：支持固定发布目录绝对 URL 或站内相对路径；仅对同源 Multica 服务器附带登录头。 */
     fun downloadUrl(rawUrl: String, dest: File, onProgress: (Float) -> Unit) {
+        downloadUrl(rawUrl, dest, emptyMap(), onProgress)
+    }
+
+    /** 支持附加 Cookie / User-Agent 等请求头的流式下载（供应用内浏览器下载接管使用）。 */
+    fun downloadUrl(
+        rawUrl: String,
+        dest: File,
+        extraHeaders: Map<String, String>,
+        onProgress: (Float) -> Unit
+    ) {
         val fullUrl = resolveUrl(rawUrl)
         val b = Request.Builder().url(fullUrl)
         if (isOwnServer(fullUrl) && token.isNotEmpty()) {
             b.header("Authorization", "Bearer $token").header("X-Workspace-Slug", slug)
         }
+        extraHeaders.forEach { (k, v) -> if (v.isNotBlank()) b.header(k, v) }
         http.newCall(b.build()).execute().use { r ->
             if (!r.isSuccessful) error("HTTP ${r.code}")
             val body = r.body ?: error("空响应")
@@ -668,6 +686,64 @@ class Api(private val prefs: SharedPreferences) {
         }
     }
 
+    /**
+     * 轻量探测链接的最终地址、Content-Type 与 Content-Disposition 文件名：
+     * 优先发 HEAD；遇到不支持 HEAD 的下载接口（405/501/403）自动降级为 Range: bytes=0-0，
+     * 不会把整个大文件下载下来，超时受 [timeoutMs] 严格限制。
+     */
+    fun probeUrl(rawUrl: String, timeoutMs: Long = 2200L): UrlProbeMeta? {
+        val full = resolveUrl(rawUrl)
+        if (!full.startsWith("http://", true) && !full.startsWith("https://", true)) return null
+        val client = http.newBuilder()
+            .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .build()
+
+        fun buildReq(head: Boolean): Request {
+            val b = Request.Builder().url(full)
+            if (isOwnServer(full) && token.isNotEmpty()) {
+                b.header("Authorization", "Bearer $token").header("X-Workspace-Slug", slug)
+            }
+            if (head) b.head() else b.get().header("Range", "bytes=0-0")
+            return b.build()
+        }
+
+        fun parseMeta(r: okhttp3.Response): UrlProbeMeta {
+            val ct = r.header("Content-Type").orEmpty().substringBefore(';').trim().lowercase()
+            val cd = r.header("Content-Disposition").orEmpty()
+            val fname = parseDispositionFileName(cd)
+            val cl = r.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull()
+                ?: r.header("Content-Length")?.toLongOrNull()
+                ?: -1L
+            return UrlProbeMeta(
+                finalUrl = r.request.url.toString(),
+                contentType = ct,
+                fileName = fname,
+                contentLength = cl
+            )
+        }
+
+        return runCatching {
+            client.newCall(buildReq(head = true)).execute().use { r ->
+                if (r.isSuccessful) return@runCatching parseMeta(r)
+                if (r.code !in setOf(405, 501, 403, 400)) return@runCatching null
+            }
+            client.newCall(buildReq(head = false)).execute().use { r ->
+                if (r.isSuccessful || r.code == 206) parseMeta(r) else null
+            }
+        }.getOrNull()
+    }
+
+    private fun parseDispositionFileName(cd: String): String {
+        if (cd.isBlank()) return ""
+        Regex("filename\\*\\s*=\\s*(?:UTF-8''|utf-8'')([^;\\s]+)").find(cd)?.groupValues?.get(1)?.let { encoded ->
+            return runCatching { java.net.URLDecoder.decode(encoded.trim('"', '\''), "UTF-8") }.getOrDefault(encoded)
+        }
+        Regex("filename\\s*=\\s*\"([^\"]+)\"").find(cd)?.groupValues?.get(1)?.let { return it.trim() }
+        Regex("filename\\s*=\\s*([^;\\s]+)").find(cd)?.groupValues?.get(1)?.let { return it.trim('"', '\'') }
+        return ""
+    }
+
     /** 富内容里的媒体字节：站内附件走带登录态的缩略图/原图，外链直接拉取（同源才附带登录头）。 */
     fun mediaBytes(rawUrl: String, preferFull: Boolean = false): ByteArray {
         attachmentIdOf(rawUrl)?.let { return attachmentBytes(it, preferFull) }
@@ -683,7 +759,7 @@ class Api(private val prefs: SharedPreferences) {
     /** 视频播放地址：站内附件先跟随服务端 302 拿到签名直链（播放器无需登录头），拿不到则带登录头直连。 */
     fun resolveMedia(rawUrl: String): Pair<String, Map<String, String>> {
         val full = resolveUrl(rawUrl)
-        if (!isOwnServer(full)) return full to emptyMap()
+        if (full.startsWith("file://", true) || !isOwnServer(full)) return full to emptyMap()
         val headers = mapOf("Authorization" to "Bearer $token", "X-Workspace-Slug" to slug)
         runCatching {
             val noFollow = http.newBuilder().followRedirects(false).followSslRedirects(false).build()
@@ -711,7 +787,7 @@ class Api(private val prefs: SharedPreferences) {
     fun resolveUrl(rawUrl: String): String {
         val u = rawUrl.trim()
         return when {
-            u.startsWith("http://", true) || u.startsWith("https://", true) -> u
+            u.startsWith("file://", true) || u.startsWith("http://", true) || u.startsWith("https://", true) -> u
             u.startsWith("/") -> server + u
             else -> "$server/$u"
         }

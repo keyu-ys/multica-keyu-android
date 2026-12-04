@@ -1,6 +1,8 @@
 package com.mtk.keyu
 
 import android.app.PendingIntent
+import android.content.ClipData
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInfo
@@ -8,7 +10,10 @@ import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.Settings
+import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import java.io.File
 
@@ -110,12 +115,114 @@ object Installer {
         return runCatching { ctx.startActivity(intent); true }.getOrDefault(false)
     }
 
+    fun inferMime(fileName: String, rawMime: String? = null): String {
+        val clean = rawMime?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+        if (clean.isNotEmpty() && clean != "application/octet-stream" && clean != "*/*") return clean
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+        return when (ext) {
+            "apk" -> "application/vnd.android.package-archive"
+            "pdf" -> "application/pdf"
+            "md", "markdown" -> "text/markdown"
+            "html", "htm" -> "text/html"
+            "csv" -> "text/csv"
+            "json" -> "application/json"
+            "txt", "log", "yaml", "yml", "xml", "kt", "java", "py", "js", "ts", "sh" -> "text/plain"
+            "png" -> "image/png"
+            "jpg", "jpeg" -> "image/jpeg"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            "svg" -> "image/svg+xml"
+            "mp4", "m4v" -> "video/mp4"
+            "mov" -> "video/quicktime"
+            "webm" -> "video/webm"
+            "mkv" -> "video/x-matroska"
+            "mp3" -> "audio/mpeg"
+            "m4a", "aac" -> "audio/mp4"
+            "wav" -> "audio/wav"
+            "ogg", "opus" -> "audio/ogg"
+            "flac" -> "audio/flac"
+            "zip" -> "application/zip"
+            "gz", "tgz" -> "application/gzip"
+            "7z" -> "application/x-7z-compressed"
+            "rar" -> "application/vnd.rar"
+            "doc" -> "application/msword"
+            "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            "xls" -> "application/vnd.ms-excel"
+            "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            "ppt" -> "application/vnd.ms-powerpoint"
+            "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
+        }
+    }
+
     fun openFile(ctx: Context, file: File, mime: String?): Boolean {
         val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", file)
+        val resolvedMime = inferMime(file.name, mime)
         val intent = Intent(Intent.ACTION_VIEW)
-            .setDataAndType(uri, mime?.takeIf { it.isNotBlank() } ?: "*/*")
+            .setDataAndType(uri, resolvedMime)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-        return runCatching { ctx.startActivity(intent); true }.getOrDefault(false)
+        val direct = runCatching { ctx.startActivity(intent); true }.getOrDefault(false)
+        if (direct) return true
+        val chooser = Intent.createChooser(intent, "选择打开方式")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        return runCatching { ctx.startActivity(chooser); true }.getOrDefault(false)
+    }
+
+    /** 保存文件到系统 Download/Multica 目录（Android 10+ 走 MediaStore 无需额外存储权限）。 */
+    fun saveFileToDownloads(ctx: Context, file: File, displayName: String, mime: String? = null): String {
+        val safeName = displayName.substringAfterLast('/').substringBefore('?')
+            .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            .ifBlank { file.name }
+        val resolvedMime = inferMime(safeName, mime)
+        val resolver = ctx.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+            put(MediaStore.Downloads.MIME_TYPE, if (resolvedMime == "*/*") "application/octet-stream" else resolvedMime)
+            put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/Multica")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+        }
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: error("无法写入下载目录")
+        try {
+            resolver.openOutputStream(uri)?.use { out ->
+                file.inputStream().use { it.copyTo(out) }
+            } ?: error("下载目录写入流打开失败")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                values.clear()
+                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+            }
+        } catch (e: Throwable) {
+            runCatching { resolver.delete(uri, null, null) }
+            throw e
+        }
+        return safeName
+    }
+
+    /** 通过 FileProvider 唤起系统分享面板（保留原文件名）。 */
+    fun shareFile(ctx: Context, file: File, displayName: String, mime: String? = null): Boolean {
+        val safeName = displayName.substringAfterLast('/').substringBefore('?')
+            .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            .ifBlank { file.name }
+        val shareDir = File(ctx.cacheDir, "files/share").apply { mkdirs() }
+        val target = File(shareDir, safeName)
+        if (target.absolutePath != file.absolutePath) {
+            file.copyTo(target, overwrite = true)
+        }
+        val resolvedMime = inferMime(safeName, mime)
+        val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", target)
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = resolvedMime
+            putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = ClipData.newRawUri(safeName, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(send, "分享文件").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        return runCatching { ctx.startActivity(chooser); true }.getOrDefault(false)
     }
 
     fun formatSize(bytes: Long): String = when {

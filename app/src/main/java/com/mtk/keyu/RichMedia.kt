@@ -528,7 +528,8 @@ fun VideoPlayerDialog(api: Api, ref: MediaRef, onDismiss: () -> Unit) {
                             setMediaController(mc)
                             setOnPreparedListener { mp -> ready = true; mp.isLooping = false; start(); mc.show(2500) }
                             setOnErrorListener { _, _, _ -> error = "视频无法播放"; true }
-                            setVideoURI(Uri.parse(u), h)
+                            if (u.startsWith("file://", true)) setVideoPath(Uri.parse(u).path)
+                            else setVideoURI(Uri.parse(u), h)
                         }
                     },
                     onRelease = { it.stopPlayback() },

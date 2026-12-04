@@ -221,7 +221,7 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            BrandTheme {
+            BrandTheme(hostInAppLinks = true) {
                 Surface(Modifier.fillMaxSize(), color = Color.White) {
                     Box(Modifier.fillMaxSize()) {
                         App(api, prefs, openSession, control)
@@ -3315,6 +3315,10 @@ fun MessageRow(
 
 @Composable
 fun FileAttachmentCard(api: Api, att: Att) {
+    if (att.type.startsWith("audio/", true) || looksLikeAudio(att.name)) {
+        AudioCard(api = api, url = "/api/attachments/${att.id}/download", name = att.name)
+        return
+    }
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val kind = remember(att.name, att.type) { detectPreviewKind(att.name, att.type) }
@@ -3322,6 +3326,7 @@ fun FileAttachmentCard(api: Api, att: Att) {
     var downloading by remember(att.id) { mutableStateOf(false) }
     var progress by remember(att.id) { mutableFloatStateOf(0f) }
     var previewFile by remember(att.id) { mutableStateOf<File?>(null) }
+    var actionFile by remember(att.id) { mutableStateOf<File?>(null) }
 
     Column(
         Modifier
@@ -3340,8 +3345,8 @@ fun FileAttachmentCard(api: Api, att: Att) {
                     ok.onSuccess { downloaded ->
                         if (canPreview) {
                             previewFile = downloaded
-                        } else if (!Installer.openFile(ctx, downloaded, att.type)) {
-                            AppState.showToast("无可打开此文件的应用", MicroToastIcon.INFO)
+                        } else {
+                            actionFile = downloaded
                         }
                     }.onFailure {
                         AppState.showToast("下载失败：${it.message}", MicroToastIcon.INFO, danger = true)
@@ -3384,7 +3389,7 @@ fun FileAttachmentCard(api: Api, att: Att) {
             LinearProgressIndicator(
                 progress = { progress },
                 modifier = Modifier.fillMaxWidth().padding(top = 6.dp).height(3.dp).clip(RoundedCornerShape(2.dp)),
-                color = Brand.Ink,
+                color = Brand.Navy,
                 trackColor = Brand.Border
             )
         }
@@ -3392,6 +3397,10 @@ fun FileAttachmentCard(api: Api, att: Att) {
 
     previewFile?.let { f ->
         FilePreviewDialog(api = api, att = att, file = f, kind = kind, onDismiss = { previewFile = null })
+    }
+
+    actionFile?.let { f ->
+        FileActionSheetDialog(file = f, displayName = att.name, mime = att.type, onDismiss = { actionFile = null })
     }
 }
 

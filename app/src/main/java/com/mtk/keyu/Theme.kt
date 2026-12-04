@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
@@ -73,7 +74,7 @@ private val BrandSelectionColors = TextSelectionColors(
 )
 
 @Composable
-fun BrandTheme(content: @Composable () -> Unit) = MaterialTheme(
+fun BrandTheme(hostInAppLinks: Boolean = false, content: @Composable () -> Unit) = MaterialTheme(
     colorScheme = lightColorScheme(
         primary = Brand.Ink,
         onPrimary = Color.White,
@@ -89,16 +90,23 @@ fun BrandTheme(content: @Composable () -> Unit) = MaterialTheme(
 ) {
     val toolbarProvider = remember { OpaqueTextContextMenuProvider() }
     var anchorCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val alreadyHosting = LocalInAppLinkHostActive.current
+    val shouldMountLinkHost = hostInAppLinks && !alreadyHosting
 
     CompositionLocalProvider(
         LocalTextSelectionColors provides BrandSelectionColors,
-        LocalTextContextMenuToolbarProvider provides toolbarProvider
+        LocalTextContextMenuToolbarProvider provides toolbarProvider,
+        LocalUriHandler provides InAppUriHandler,
+        LocalInAppLinkHostActive provides (alreadyHosting || shouldMountLinkHost)
     ) {
         Box(
             Modifier.onGloballyPositioned { anchorCoords = it },
             propagateMinConstraints = true
         ) {
             content()
+            if (shouldMountLinkHost) {
+                InAppLinkHost()
+            }
             val active = toolbarProvider.activeSession
             val coords = anchorCoords
             if (active != null && coords != null && coords.isAttached) {

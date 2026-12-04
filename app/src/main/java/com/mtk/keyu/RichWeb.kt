@@ -121,7 +121,7 @@ private fun sandboxWebView(ctx: Context, zoomable: Boolean, onHeight: ((Int) -> 
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             val u = request.url
             if (request.hasGesture() && (u.scheme == "http" || u.scheme == "https" || u.scheme == "mailto")) {
-                runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, u).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                InAppLinkRouter.open(u.toString())
             }
             return true
         }

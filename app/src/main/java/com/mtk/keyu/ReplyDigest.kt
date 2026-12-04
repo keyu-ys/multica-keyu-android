@@ -139,7 +139,7 @@ private val REC_SPACE_SUFFIX_RE = Regex("\\s+推荐$")
 private fun isInlinePassThrough(b: MdBlock): Boolean = when (b) {
     is MdBlock.Code -> b.closed && (b.lang == "html" || b.lang == "mermaid") && b.text.isNotBlank()
     is MdBlock.RawHtml -> true
-    is MdBlock.Gallery, is MdBlock.Video, is MdBlock.FileCard -> true
+    is MdBlock.Gallery, is MdBlock.Video, is MdBlock.Audio, is MdBlock.ApkLink, is MdBlock.SmartLink, is MdBlock.FileCard -> true
     else -> false
 }
 

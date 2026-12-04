@@ -6395,7 +6395,7 @@ private fun TaskOriginStreamCard(
     }
     val hasHeavy = remember(desc, allBlocks) {
         desc.contains("![") || desc.contains("```") || allBlocks.any {
-            it is MdBlock.Code || it is MdBlock.Table || it is MdBlock.Gallery || it is MdBlock.Video || it is MdBlock.RawHtml
+            it is MdBlock.Code || it is MdBlock.Table || it is MdBlock.Gallery || it is MdBlock.Video || it is MdBlock.Audio || it is MdBlock.ApkLink || it is MdBlock.RawHtml
         }
     }
     val long = remember(desc, allBlocks, hasHeavy) {
