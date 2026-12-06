@@ -516,29 +516,72 @@ class Api(private val prefs: SharedPreferences) {
         return updated
     }
 
-    fun createSession(agentId: String, title: String): String =
-        JSONObject(call("/api/chat/sessions", "POST", JSONObject().put("agent_id", agentId).put("title", title))).getString("id")
+    private fun isSessionJsonActive(o: JSONObject): Boolean {
+        if (o.optBoolean("archived", false)) return false
+        val archivedAt = if (o.isNull("archived_at")) "" else o.optString("archived_at").trim()
+        if (archivedAt.isNotEmpty()) return false
+        val st = if (o.isNull("status")) "" else o.optString("status").trim()
+        if (st.isNotEmpty() && !st.equals("active", ignoreCase = true)) return false
+        return true
+    }
+
+    fun createSession(agentId: String, title: String): String {
+        val id = JSONObject(call("/api/chat/sessions", "POST", JSONObject().put("agent_id", agentId).put("title", title))).getString("id")
+        AppState.markSessionCreatedLocally(id, agentId, title)
+        return id
+    }
 
     fun sessions(): List<Session> {
         val raw = call("/api/chat/sessions?status=active")
         val arr = if (raw.trimStart().startsWith("[")) JSONArray(raw) else JSONObject(raw).optJSONArray("sessions") ?: JSONArray()
-        return (0 until arr.length()).map { arr.getJSONObject(it) }.map {
-            val last = it.optJSONObject("last_message")
-            Session(
-                id = it.getString("id"),
-                agentId = it.optString("agent_id"),
-                title = it.optString("title"),
-                updatedAt = last?.optString("created_at")?.takeIf { s -> s.isNotEmpty() } ?: it.optString("updated_at"),
-                unread = it.optBoolean("has_unread"),
-                pinned = it.optBoolean("pinned"),
-                lastRole = last?.optString("role").orEmpty(),
-                lastContent = last?.optString("content").orEmpty(),
-            )
-        }.sortedWith(compareByDescending<Session> { it.pinned }.thenByDescending { it.updatedAt })
-            .let { AppState.updateSessions(it) }
+        return (0 until arr.length()).map { arr.getJSONObject(it) }
+            .filter { isSessionJsonActive(it) }
+            .map {
+                val last = it.optJSONObject("last_message")
+                Session(
+                    id = it.getString("id"),
+                    agentId = it.optString("agent_id"),
+                    title = it.optString("title"),
+                    updatedAt = last?.optString("created_at")?.takeIf { s -> s.isNotEmpty() } ?: it.optString("updated_at"),
+                    unread = it.optBoolean("has_unread"),
+                    pinned = it.optBoolean("pinned"),
+                    lastRole = last?.optString("role").orEmpty(),
+                    lastContent = last?.optString("content").orEmpty(),
+                )
+            }.sortedWith(compareByDescending<Session> { it.pinned }.thenByDescending { it.updatedAt })
+            .let { AppState.updateSessions(it, fromServer = true) }
     }
 
-    fun getSessionAgentId(sessionId: String): String = JSONObject(call("/api/chat/sessions/$sessionId")).optString("agent_id")
+    data class SessionMeta(val agentId: String, val active: Boolean)
+
+    /** 查询单个会话的归属智能体与活跃状态（仅返回明确归档/失效为 false，网络抖动抛异常由调用方忽略）。 */
+    fun getSessionMeta(sessionId: String): SessionMeta {
+        val o = JSONObject(call("/api/chat/sessions/$sessionId"))
+        return SessionMeta(
+            agentId = o.optString("agent_id"),
+            active = isSessionJsonActive(o)
+        )
+    }
+
+    /** 校验会话是否仍可发送对话：true 活跃，false 已归档或不存在，null 表示网络异常无法判断。 */
+    fun isSessionActive(sessionId: String): Boolean? {
+        if (sessionId.isEmpty()) return false
+        return try {
+            getSessionMeta(sessionId).active
+        } catch (e: AuthExpired) {
+            throw e
+        } catch (e: Throwable) {
+            if (isArchivedOrInvalidSessionError(e)) false else null
+        }
+    }
+
+    fun isArchivedOrInvalidSessionError(e: Throwable): Boolean {
+        val m = e.message.orEmpty()
+        return m.startsWith("HTTP 400") || m.startsWith("HTTP 404") || m.startsWith("HTTP 410") ||
+            m.contains("archived", ignoreCase = true)
+    }
+
+    fun getSessionAgentId(sessionId: String): String = getSessionMeta(sessionId).agentId
 
     fun markRead(sessionId: String) { runCatching { call("/api/chat/sessions/$sessionId/read", "POST") } }
 

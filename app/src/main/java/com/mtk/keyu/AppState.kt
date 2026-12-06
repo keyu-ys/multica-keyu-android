@@ -37,7 +37,11 @@ object AppState {
     val sessions = mutableStateListOf<Session>()
     private val sessionsLock = Any()
     @Volatile private var sessionsSnapshot: List<Session> = emptyList()
+    /** 是否至少完成过一次服务端 `/api/chat/sessions?status=active` 同步（即使结果为空列表）。 */
+    @Volatile var sessionsSynced: Boolean = false
     private val recentlyArchivedSessionAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    /** 刚新建的会话：15 秒内防止并发旧轮询将其误判为已归档而清掉。 */
+    private val recentlyCreatedSessions = java.util.concurrent.ConcurrentHashMap<String, Pair<Session, Long>>()
     /** 刚重命名的会话：10 秒内用本地新标题覆盖并发轮询拿回的旧标题，避免标题闪回。 */
     private val recentlyRenamedSession = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Long>>()
 
@@ -292,16 +296,71 @@ object AppState {
     fun runtime(id: String): AgentRuntime? = synchronized(runtimeMap) { runtimeMap[id] }
     fun allRuntimes(): List<AgentRuntime> = synchronized(runtimeMap) { runtimeMap.values.toList() }
 
-    fun updateSessions(list: List<Session>): List<Session> {
+    fun markSessionCreatedLocally(sessionId: String, agentId: String, title: String) {
+        if (sessionId.isEmpty() || agentId.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val nowIso = java.time.Instant.ofEpochMilli(now).toString()
+        val stub = Session(
+            id = sessionId,
+            agentId = agentId,
+            title = title,
+            updatedAt = nowIso,
+            unread = false,
+            pinned = false,
+            lastRole = "",
+            lastContent = ""
+        )
+        synchronized(sessionsLock) {
+            recentlyArchivedSessionAt.remove(sessionId)
+            recentlyCreatedSessions[sessionId] = stub to now
+            if (sessionsSnapshot.none { it.id == sessionId }) {
+                sessionsSnapshot = listOf(stub) + sessionsSnapshot
+            }
+        }
+        onMain {
+            if (sessions.none { it.id == sessionId }) {
+                sessions.add(0, stub)
+            }
+        }
+    }
+
+    fun isRecentlyCreatedSession(sessionId: String): Boolean {
+        if (sessionId.isEmpty()) return false
+        val rec = recentlyCreatedSessions[sessionId] ?: return false
+        val alive = (System.currentTimeMillis() - rec.second) <= 15_000L
+        if (!alive) recentlyCreatedSessions.remove(sessionId)
+        return alive
+    }
+
+    fun isSessionActiveLocally(sessionId: String, agentId: String = ""): Boolean {
+        if (sessionId.isEmpty()) return false
+        if (isRecentlyCreatedSession(sessionId)) {
+            val rec = recentlyCreatedSessions[sessionId]?.first
+            return agentId.isEmpty() || rec == null || rec.agentId == agentId
+        }
+        return synchronized(sessionsLock) {
+            val source = sessionsSnapshot.ifEmpty { sessions.toList() }
+            source.any { it.id == sessionId && (agentId.isEmpty() || it.agentId == agentId) }
+        }
+    }
+
+    fun updateSessions(list: List<Session>, fromServer: Boolean = false): List<Session> {
         val filtered = synchronized(sessionsLock) {
             val now = System.currentTimeMillis()
             recentlyArchivedSessionAt.entries.removeIf { now - it.value > 10_000L }
+            recentlyCreatedSessions.entries.removeIf { now - it.value.second > 15_000L }
             recentlyRenamedSession.entries.removeIf { now - it.value.second > 10_000L }
             val kept = if (recentlyArchivedSessionAt.isEmpty()) list else list.filterNot { recentlyArchivedSessionAt.containsKey(it.id) }
-            val out = if (recentlyRenamedSession.isEmpty()) kept else kept.map { s ->
+            val ids = kept.map { it.id }.toHashSet()
+            val pendingCreated = recentlyCreatedSessions.values
+                .map { it.first }
+                .filter { it.id !in ids && !recentlyArchivedSessionAt.containsKey(it.id) }
+            val merged = if (pendingCreated.isEmpty()) kept else pendingCreated + kept
+            val out = if (recentlyRenamedSession.isEmpty()) merged else merged.map { s ->
                 recentlyRenamedSession[s.id]?.let { s.copy(title = it.first) } ?: s
             }
             sessionsSnapshot = out
+            if (fromServer) sessionsSynced = true
             out
         }
         onMain {
@@ -328,6 +387,7 @@ object AppState {
         if (sessionId.isEmpty()) return sessionsSnapshot
         val next = synchronized(sessionsLock) {
             recentlyArchivedSessionAt[sessionId] = System.currentTimeMillis()
+            recentlyCreatedSessions.remove(sessionId)
             val out = sessionsSnapshot.filterNot { it.id == sessionId }
             sessionsSnapshot = out
             out
@@ -339,6 +399,10 @@ object AppState {
         if (agentId.isNotEmpty() && prefs.getString("last_session_$agentId", "") == sessionId) {
             e.remove("last_session_$agentId")
         }
+        // 兜底清掉任何指向该已归档会话的 last_session_* 记忆
+        prefs.all.forEach { (k, v) ->
+            if (k.startsWith("last_session_") && v == sessionId) e.remove(k)
+        }
         e.apply()
         onMain {
             sessions.removeAll { it.id == sessionId }
@@ -347,6 +411,23 @@ object AppState {
             notifyBubble()
         }
         return next
+    }
+
+    /** 服务端同步活跃会话列表后，清除本地所有指向已归档/已失效会话的 last_session_* 记忆。 */
+    fun pruneStaleRememberedSessions(prefs: SharedPreferences, activeSessions: List<Session>) {
+        val activeIds = activeSessions.map { it.id }.toHashSet()
+        var dirty = false
+        val e = prefs.edit()
+        prefs.all.forEach { (k, v) ->
+            if (k.startsWith("last_session_")) {
+                val sid = v as? String ?: ""
+                if (sid.isNotEmpty() && sid !in activeIds && !isRecentlyCreatedSession(sid)) {
+                    e.remove(k)
+                    dirty = true
+                }
+            }
+        }
+        if (dirty) e.apply()
     }
 
     /** 乐观更新会话标题（左侧列表即时生效），返回更新后的列表供写盘。 */
@@ -397,14 +478,30 @@ object AppState {
         e.apply()
     }
 
-    /** 为指定智能体找到最合适的续聊会话：优先上次打开的，其次该智能体最新活跃的会话；若从未聊过则返回空字符串。 */
+    /**
+     * 为指定智能体找到最合适的续聊会话：
+     * - 仅复用当前活跃会话列表中的会话（绝不复用已归档或失效的 last_session 记忆）；
+     * - 优先上次打开且仍活跃的会话，其次该智能体最新活跃的会话；
+     * - 若该智能体没有可用活跃会话（如最近会话已归档），清除过期记忆并返回空字符串（表现为新会话）。
+     */
     fun preferredSessionForAgent(prefs: SharedPreferences, agentId: String): String {
         if (agentId.isEmpty()) return ""
-        val source = sessionsSnapshot.ifEmpty { sessions.toList() }
+        val source = synchronized(sessionsLock) {
+            sessionsSnapshot.ifEmpty { sessions.toList() }
+        }
         val agentSessions = source.filter { it.agentId == agentId }
         val remembered = prefs.getString("last_session_$agentId", "").orEmpty()
-        if (remembered.isNotEmpty() && (agentSessions.isEmpty() || agentSessions.any { it.id == remembered })) {
-            return remembered
+        if (remembered.isNotEmpty()) {
+            if (agentSessions.any { it.id == remembered } || isRecentlyCreatedSession(remembered)) {
+                return remembered
+            }
+            // 只要服务端已同步或本地已有活跃会话源，未在活跃列表里的记忆即已归档/失效，清掉并退回新会话
+            if (sessionsSynced || source.isNotEmpty()) {
+                prefs.edit().remove("last_session_$agentId").apply()
+            } else {
+                // 冷启动尚未同步且无本地会话缓存时，不盲目信任可能已归档的旧 ID
+                return ""
+            }
         }
         return agentSessions.firstOrNull()?.id.orEmpty()
     }

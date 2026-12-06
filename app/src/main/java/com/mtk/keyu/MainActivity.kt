@@ -671,6 +671,51 @@ fun ChatHome(
         io { LocalStore.saveDraft(scopeKey, "chat:$sessionId", input) }
     }
 
+    /** 将当前聊天页重置为当前智能体的新会话空白态（用于当前会话已被归档/失效时无缝回退）。 */
+    fun resetCurrentSessionToNewChat(preserveDraft: Boolean = false) {
+        if (pendingTaskId != null || waiting) AppState.workingStatus.value = null
+        sessionId = ""
+        msgs = emptyList()
+        if (!preserveDraft) {
+            images = emptyList()
+            quoteText = null
+            input = LocalStore.loadDraft(scopeKey, "chat:")
+        }
+        hasMoreOlder = false
+        loadingOlder = false
+        nextOlderCreatedAt = null
+        nextOlderId = null
+        pendingLocalMsg = null
+        pendingLocalQueued = null
+        loadingSession = false
+        sessionCurtain = false
+        listSettledForSession = ""
+        sending = false
+        stopping = false
+        pendingTaskId = null
+        pendingTask = null
+        liveTaskMsgs = emptyList()
+        liveTaskId = ""
+        waiting = false
+        hasNewBelow = false
+        status = ""
+        prefs.edit().putString("current_session", "").apply()
+        AppState.notifyBubble()
+    }
+
+    /** 服务端刷新活跃会话列表后，清理过期 last_session_*，若当前打开的会话已被归档则退回新会话。 */
+    suspend fun reconcileActiveSession(activeList: List<Session>) {
+        AppState.pruneStaleRememberedSessions(prefs, activeList)
+        val curSid = sessionId
+        if (curSid.isEmpty()) return
+        if (activeList.any { it.id == curSid } || AppState.isRecentlyCreatedSession(curSid)) return
+        val stillActive = io { api.isSessionActive(curSid) }.getOrNull()
+        if (stillActive == false && sessionId == curSid) {
+            AppState.markSessionArchivedLocally(prefs, curSid, agentId)
+            resetCurrentSessionToNewChat(preserveDraft = input.isNotBlank() || images.isNotEmpty())
+        }
+    }
+
     // 监听 WebSocket 实时事件：聊天消息/任务完成即时刷新，无需等轮询
     LaunchedEffect(sessionId) {
         RealtimeClient.events.collect { ev ->
@@ -685,6 +730,7 @@ fun ChatHome(
                     io { api.sessions() }.onSuccess { list ->
                         LocalStore.saveSessions(scopeKey, list)
                         AppState.recomputeUnreadCount(list)
+                        reconcileActiveSession(list)
                     }
                 }
             }
@@ -821,11 +867,27 @@ fun ChatHome(
         scope.launch { drawer.close() }
     }
 
-    /** 切换智能体时默认平滑续聊该智能体最近会话，不再强迫每次建新会话。 */
+    /** 切换智能体时默认平滑续聊该智能体最近活跃会话；若无可用会话（含最近会话已归档）则表现为新会话。 */
     fun switchAgent(targetAgentId: String) {
-        if (targetAgentId == agentId) return
         val preferred = AppState.preferredSessionForAgent(prefs, targetAgentId)
+        if (targetAgentId == agentId && preferred == sessionId) return
         openSessionById(preferred, targetAgentId)
+        if (preferred.isNotEmpty()) {
+            // 异步复核该会话是否刚在其它端被归档，若已归档则立即切到下一条活跃会话或新会话
+            scope.launch {
+                val active = io { api.isSessionActive(preferred) }.getOrNull()
+                if (active == false && sessionId == preferred && agentId == targetAgentId) {
+                    val remaining = AppState.markSessionArchivedLocally(prefs, preferred, targetAgentId)
+                    io { LocalStore.saveSessions(scopeKey, remaining) }
+                    val fallback = AppState.preferredSessionForAgent(prefs, targetAgentId)
+                    if (fallback.isNotEmpty()) {
+                        openSessionById(fallback, targetAgentId)
+                    } else {
+                        resetCurrentSessionToNewChat(preserveDraft = input.isNotBlank() || images.isNotEmpty())
+                    }
+                }
+            }
+        }
     }
 
     fun stopCurrentTask() {
@@ -888,11 +950,30 @@ fun ChatHome(
         val ev = openSession.value
         if (ev != null) {
             val sid = ev.first
-            val aid = AppState.sessions.firstOrNull { it.id == sid }?.agentId?.takeIf { it.isNotEmpty() }
-                ?: io { api.getSessionAgentId(sid) }.getOrNull()?.takeIf { it.isNotEmpty() }
-                ?: agentId
-            openSessionById(sid, aid)
+            val localHit = AppState.sessions.firstOrNull { it.id == sid }
+            if (localHit != null) {
+                openSessionById(sid, localHit.agentId.ifEmpty { agentId })
+            } else {
+                val meta = io { api.getSessionMeta(sid) }.getOrNull()
+                val aid = meta?.agentId?.takeIf { it.isNotEmpty() } ?: agentId
+                if (meta != null && !meta.active) {
+                    AppState.markSessionArchivedLocally(prefs, sid, aid)
+                    openSessionById(AppState.preferredSessionForAgent(prefs, aid), aid)
+                } else {
+                    openSessionById(sid, aid)
+                }
+            }
             openSession.value = null
+        }
+    }
+
+    // 展开智能体切换面板时静默刷新活跃会话列表，确保已归档会话即时剔除
+    LaunchedEffect(showAgentSheet) {
+        if (!showAgentSheet) return@LaunchedEffect
+        io { api.sessions() }.onSuccess { list ->
+            LocalStore.saveSessions(scopeKey, list)
+            AppState.recomputeUnreadCount(list)
+            reconcileActiveSession(list)
         }
     }
 
@@ -910,13 +991,14 @@ fun ChatHome(
         }.onSuccess { (a, s) ->
             agents = a
             AppState.recomputeUnreadCount(s)
+            reconcileActiveSession(s)
             launch {
                 io { api.runtimes() }.onSuccess { rts -> runtimes = rts }
             }
             if (agentId.isEmpty() || a.none { it.id == agentId && it.canInvoke }) {
                 if (sessionId.isEmpty()) showAgentSheet = true
             } else if (sessionId.isEmpty()) {
-                // 若上次未记录具体会话，自动检查是否有最近会话保持同步
+                // 若上次未记录具体会话，自动检查是否有最近活跃会话保持同步
                 val recent = AppState.preferredSessionForAgent(prefs, agentId)
                 if (recent.isNotEmpty()) {
                     val cached = LocalStore.loadChatMessages(scopeKey, recent, 80)
@@ -979,6 +1061,7 @@ fun ChatHome(
                 s
             }.onSuccess { list ->
                 AppState.recomputeUnreadCount(list)
+                reconcileActiveSession(list)
                 prefetchUnreadSessions(list)
             }.onFailure(::fail)
             AppState.foregroundPause(3000)
@@ -1004,6 +1087,7 @@ fun ChatHome(
         io { api.sessions() }.onSuccess { list ->
             LocalStore.saveSessions(scopeKey, list)
             AppState.recomputeUnreadCount(list)
+            reconcileActiveSession(list)
         }
     }
 
@@ -2350,16 +2434,38 @@ fun ChatHome(
                                         try {
                                             val sendRes = io {
                                                 var sid = sessionId
-                                                val created = sid.isEmpty()
-                                                if (created) sid = api.createSession(agentId, text.ifEmpty { "截图意见" }.take(24))
-                                                val ids = imgs.mapIndexed { i, u ->
-                                                    val name = ctx.contentResolver.query(u, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                                                        if (c.moveToFirst()) c.getString(0) else null
-                                                    } ?: "image_$i.jpg"
-                                                    val mime = ctx.contentResolver.getType(u) ?: "image/jpeg"
-                                                    api.upload(sid, name, mime, ctx.contentResolver.openInputStream(u)!!.use { it.readBytes() })
+                                                var created = sid.isEmpty()
+                                                if (!created && AppState.sessionsSynced && !AppState.isSessionActiveLocally(sid, agentId)) {
+                                                    if (api.isSessionActive(sid) == false) {
+                                                        AppState.markSessionArchivedLocally(prefs, sid, agentId)
+                                                        sid = ""
+                                                        created = true
+                                                    }
                                                 }
-                                                api.send(sid, outgoingText, ids, steer = false)
+                                                if (created) sid = api.createSession(agentId, text.ifEmpty { "截图意见" }.take(24))
+                                                fun uploadAndSend(targetSid: String) {
+                                                    val ids = imgs.mapIndexed { i, u ->
+                                                        val name = ctx.contentResolver.query(u, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                                                            if (c.moveToFirst()) c.getString(0) else null
+                                                        } ?: "image_$i.jpg"
+                                                        val mime = ctx.contentResolver.getType(u) ?: "image/jpeg"
+                                                        api.upload(targetSid, name, mime, ctx.contentResolver.openInputStream(u)!!.use { it.readBytes() })
+                                                    }
+                                                    api.send(targetSid, outgoingText, ids, steer = false)
+                                                }
+                                                try {
+                                                    uploadAndSend(sid)
+                                                } catch (e: Throwable) {
+                                                    // 若发送瞬间原会话刚在其它端被归档（400/404），自动建新会话并重发
+                                                    if (!created && api.isArchivedOrInvalidSessionError(e) && api.isSessionActive(sid) == false) {
+                                                        AppState.markSessionArchivedLocally(prefs, sid, agentId)
+                                                        sid = api.createSession(agentId, text.ifEmpty { "截图意见" }.take(24))
+                                                        created = true
+                                                        uploadAndSend(sid)
+                                                    } else {
+                                                        throw e
+                                                    }
+                                                }
                                                 LocalStore.saveDraft(scopeKey, "chat:$sid", "")
                                                 LocalStore.saveDraft(scopeKey, "chat:", "")
                                                 sid to created
@@ -2376,6 +2482,16 @@ fun ChatHome(
                                                 if (sid != sessionId) {
                                                     pendingLocalMsg = null
                                                     pendingLocalQueued = null
+                                                    if (created) {
+                                                        msgs = emptyList()
+                                                        hasMoreOlder = false
+                                                        nextOlderCreatedAt = null
+                                                        nextOlderId = null
+                                                        pendingTask = null
+                                                        pendingTaskId = null
+                                                        liveTaskMsgs = emptyList()
+                                                        liveTaskId = ""
+                                                    }
                                                     sessionId = sid
                                                 } else {
                                                     io { api.messages(sid) to api.pendingTask(sid) }.onSuccess { (m, p) ->

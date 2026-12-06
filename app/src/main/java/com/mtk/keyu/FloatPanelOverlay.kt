@@ -310,16 +310,19 @@ private fun FloatHubContent(
         if (api.loggedIn) {
             io {
                 if (agents.isEmpty()) api.agents()
-                api.sessions()
+                val s = api.sessions()
                 api.pendingTasks()
-            }.onSuccess {
+                s
+            }.onSuccess { activeList ->
+                AppState.pruneStaleRememberedSessions(prefs, activeList)
                 agents = AppState.invocableAgents()
                 if (agentId.isNotEmpty() && !AppState.canInvokeAgent(agentId)) {
                     page = HubPage.PICK_AGENT
                 }
-                if (sessionId.isEmpty() && agentId.isNotEmpty()) {
-                    val pref = AppState.preferredSessionForAgent(prefs, agentId)
-                    if (pref.isNotEmpty()) {
+                if (agentId.isNotEmpty()) {
+                    val curValid = sessionId.isNotEmpty() && AppState.isSessionActiveLocally(sessionId, agentId)
+                    if (!curValid) {
+                        val pref = AppState.preferredSessionForAgent(prefs, agentId)
                         sessionId = pref
                         AppState.rememberAgentSession(prefs, agentId, pref)
                     }
@@ -752,11 +755,13 @@ private fun SendConfirmSheet(
     var agentId by remember { mutableStateOf(prefs.getString("agent", "")!!) }
     var agents by remember { mutableStateOf(AppState.invocableAgents()) }
     var targetSessionId by remember {
-        mutableStateOf(
-            prefs.getString("current_session", "")!!.ifEmpty {
-                AppState.preferredSessionForAgent(prefs, agentId)
-            }
-        )
+        val cur = prefs.getString("current_session", "")!!
+        val initial = if (cur.isNotEmpty() && AppState.isSessionActiveLocally(cur, agentId)) {
+            cur
+        } else {
+            AppState.preferredSessionForAgent(prefs, agentId)
+        }
+        mutableStateOf(initial)
     }
     var targetIssueId by remember { mutableStateOf(FloatTargetStore.initialIssueId(prefs)) }
     var workGroups by remember { mutableStateOf(buildFloatWorkGroups(prefs, scopeKey)) }
@@ -777,13 +782,17 @@ private fun SendConfirmSheet(
             io {
                 if (agents.isEmpty()) api.agents()
                 api.sessions()
-            }.onSuccess {
+            }.onSuccess { activeList ->
+                AppState.pruneStaleRememberedSessions(prefs, activeList)
                 agents = AppState.invocableAgents()
                 if (agentId.isNotEmpty() && !AppState.canInvokeAgent(agentId)) {
                     agentId = agents.firstOrNull()?.id.orEmpty()
                     targetSessionId = if (agentId.isNotEmpty()) AppState.preferredSessionForAgent(prefs, agentId) else ""
-                } else if (targetSessionId.isEmpty() && agentId.isNotEmpty()) {
-                    targetSessionId = AppState.preferredSessionForAgent(prefs, agentId)
+                } else if (agentId.isNotEmpty()) {
+                    val curValid = targetSessionId.isNotEmpty() && AppState.isSessionActiveLocally(targetSessionId, agentId)
+                    if (!curValid) {
+                        targetSessionId = AppState.preferredSessionForAgent(prefs, agentId)
+                    }
                 }
             }
             refreshFloatWorkData(api, prefs, scopeKey, targetIssueId)
@@ -1400,24 +1409,47 @@ private fun SendConfirmSheet(
                                     var sid = sendTargetSid
                                     val firstNote = snapshot.firstOrNull { it.note.isNotEmpty() }?.note.orEmpty()
                                     val hasCollage = snapshot.any { it.shot?.name?.startsWith("collage_") == true }
-                                    if (sid.isEmpty()) {
-                                        sid = api.createSession(sendAgentId, firstNote.ifEmpty { if (hasCollage) "录帧反馈" else "截图意见" }.take(24))
+                                    val titleHint = firstNote.ifEmpty { if (hasCollage) "录帧反馈" else "截图意见" }.take(24)
+                                    var created = sid.isEmpty()
+                                    if (!created && AppState.sessionsSynced && !AppState.isSessionActiveLocally(sid, sendAgentId)) {
+                                        if (api.isSessionActive(sid) == false) {
+                                            AppState.markSessionArchivedLocally(prefs, sid, sendAgentId)
+                                            sid = ""
+                                            created = true
+                                        }
+                                    }
+                                    if (created) {
+                                        sid = api.createSession(sendAgentId, titleHint)
+                                    }
+                                    fun uploadAndSendFloat(targetSid: String) {
+                                        val notes = StringBuilder()
+                                        val ids = mutableListOf<String>()
+                                        snapshot.forEachIndexed { i, it ->
+                                            it.shot?.takeIf { f -> f.exists() }?.let { f ->
+                                                val mime = if (f.name.endsWith(".jpg", true) || f.name.endsWith(".jpeg", true)) "image/jpeg" else "image/png"
+                                                ids.add(api.upload(targetSid, f.name, mime, f.readBytes()))
+                                            }
+                                            if (it.note.isNotEmpty()) {
+                                                if (notes.isNotEmpty()) notes.append("\n")
+                                                notes.append(if (snapshot.size > 1) "${i + 1}. ${it.note}" else it.note)
+                                            }
+                                        }
+                                        api.send(targetSid, notes.toString().ifEmpty { if (hasCollage) "（见连续操作录帧拼图）" else "（见截图）" }, ids)
+                                    }
+                                    try {
+                                        uploadAndSendFloat(sid)
+                                    } catch (e: Throwable) {
+                                        if (!created && api.isArchivedOrInvalidSessionError(e) && api.isSessionActive(sid) == false) {
+                                            AppState.markSessionArchivedLocally(prefs, sid, sendAgentId)
+                                            sid = api.createSession(sendAgentId, titleHint)
+                                            created = true
+                                            uploadAndSendFloat(sid)
+                                        } else {
+                                            throw e
+                                        }
                                     }
                                     AppState.rememberAgentSession(prefs, sendAgentId, sid)
                                     FloatTargetStore.rememberChannel(prefs, FloatChannel.CHAT)
-                                    val notes = StringBuilder()
-                                    val ids = mutableListOf<String>()
-                                    snapshot.forEachIndexed { i, it ->
-                                        it.shot?.takeIf { f -> f.exists() }?.let { f ->
-                                            val mime = if (f.name.endsWith(".jpg", true) || f.name.endsWith(".jpeg", true)) "image/jpeg" else "image/png"
-                                            ids.add(api.upload(sid, f.name, mime, f.readBytes()))
-                                        }
-                                        if (it.note.isNotEmpty()) {
-                                            if (notes.isNotEmpty()) notes.append("\n")
-                                            notes.append(if (snapshot.size > 1) "${i + 1}. ${it.note}" else it.note)
-                                        }
-                                    }
-                                    api.send(sid, notes.toString().ifEmpty { if (hasCollage) "（见连续操作录帧拼图）" else "（见截图）" }, ids)
                                     api.pendingTasks()
                                 }
                             }
