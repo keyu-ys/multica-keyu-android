@@ -69,7 +69,7 @@ import kotlin.math.roundToInt
  * 聊天长回复「极简纸张折缝」精读体系（配合工作区「结论前置 + 待决策」输出规范，兼容任意普通 Markdown）：
  * - 命中规范（开篇结论 + `---` 分隔线 / 首节为「结论」）：顶部结论原样完整直出，绝不机械截断；下方详情收进极简纸张折缝抽屉；
  * - 未命中规范的长文（历史消息 / 野生长文）：绝不强行切碎拼假摘要，改为前约 240dp 原文自然渐隐 + 纸张折缝展开全文与切节；
- * - 待决策区：严格识别 ` ```decision ` 或 `##/### 待决策` 规范小节（绝不把优缺点对比误拆成按钮），兼顾极克制的文末单句确认兜底；
+ * - 待决策区：仅严格识别显式 ` ```decision ` 或 `##/### 待决策` 规范小节（绝不把优缺点对比或普通文末问句误猜成待决策按钮）；
  * - 内联媒体、HTML/Mermaid 原型始终原样直出，不藏进抽屉。
  */
 
@@ -123,10 +123,6 @@ private val CONCLUSION_HEADING_RE = Regex("^(?:核心)?(?:结论|总结|概览|�
 private val STRICT_DECISION_HEADING_RE = Regex(
     "^(?:待决策|需要你拍板|待拍板|待你决定|需要你确认|待确认事项?)$"
 )
-// 文末独立单句确认兜底（仅保守匹配明确是非问句，避免长文分析段误触发）
-private val TAIL_CONFIRM_RE = Regex(
-    "(?:合适吗|行不行|可以吗|要不要|需要我|要我|是否|直接.*吗|发\\s*OTA.*吗|推送.*吗)[？?]?"
-)
 private val BOLD_HEADING_LINE_RE = Regex("^\\*\\*([^*\\n]{2,36})\\*\\*[：:。]?$")
 private val NUMBERED_PREFIX_RE = Regex("^([一二三四五六七八九十]+、|\\d+[.、)）]\\s*)")
 private val MD_LINK_RE = Regex("\\[([^\\]]+)]\\([^)]+\\)")
@@ -165,14 +161,6 @@ private fun blockTextLen(b: MdBlock): Int = when (b) {
     is MdBlock.Code -> if (isInlinePassThrough(b) || isDecisionFence(b)) 0 else b.text.length.coerceAtMost(320)
     is MdBlock.Table -> (b.headers.sumOf { it.length } + b.rows.sumOf { r -> r.sumOf { it.length } }).coerceAtMost(320)
     else -> 0
-}
-
-private fun cleanClause(text: String, maxChars: Int = 56): String {
-    val s = text.trim()
-    if (s.length <= maxChars) return s
-    val cut = s.indexOfAny(charArrayOf('。', '！', '？', '\n'))
-    if (cut in 10..maxChars) return s.substring(0, cut + 1)
-    return s.take(maxChars).trimEnd('，', '、', '；', ':', '：', ' ') + "…"
 }
 
 private fun cleanHeadingKey(rawTitle: String): String =
@@ -377,24 +365,6 @@ private fun parseExplicitDecisionSection(blocks: List<MdBlock>, idPrefix: String
     return out.take(4)
 }
 
-/** 仅对末尾极简独立是非确认句做保守兜底（兼容历史无规范消息，绝不吞内容节）。 */
-private fun extractConservativeTailConfirm(blocks: List<MdBlock>, idPrefix: String): DigestDecision? {
-    val lastPara = blocks.lastOrNull() as? MdBlock.Paragraph ?: return null
-    val plain = stripMd(lastPara.text)
-    if (plain.length !in 6..88) return null
-    if (!plain.contains('？') && !plain.contains('?')) return null
-    if (!TAIL_CONFIRM_RE.containsMatchIn(plain)) return null
-    val q = cleanClause(plain, 52)
-    return DigestDecision(
-        id = "${idPrefix}_tail",
-        question = q,
-        options = listOf(
-            DigestOption("yes", "可以，按建议处理", true, "可以，按建议处理"),
-            DigestOption("no", "先不用，稍后再看", false, "先不用，稍后再看")
-        )
-    )
-}
-
 /** 从一段 Markdown 块中抽取章节目录（用于原生底部抽屉的下划线切节页签，绝不改写正文）。 */
 private fun extractSheetSections(blocks: List<MdBlock>): List<DigestSection> {
     if (blocks.isEmpty()) return emptyList()
@@ -528,9 +498,6 @@ internal fun buildReplyDigest(raw: String): ReplyDigest? = DigestCache.getOrPut(
         val afterHasHeavy = afterDiv.any { it is MdBlock.Code || it is MdBlock.Table }
 
         if (beforeDiv.isNotEmpty() && !beforeHasHeavy && beforeChars in 20..620 && (afterChars >= 220 || afterHasHeavy)) {
-            if (decisions.isEmpty()) {
-                extractConservativeTailConfirm(afterDiv, "tail")?.let { decisions.add(it) }
-            }
             return@getOrPut ReplyDigest(
                 layout = DigestLayout.PYRAMID,
                 leadInlineBlocks = beforeDiv,
@@ -562,9 +529,6 @@ internal fun buildReplyDigest(raw: String): ReplyDigest? = DigestCache.getOrPut(
             firstChars in 20..520 && !firstHasHeavy && (restChars >= 260 || restHasHeavy)
         ) {
             val leadBlocks = if (firstHeadIdx == 1) listOf(contentBlocks.first()) + firstSec.blocks else firstSec.blocks
-            if (decisions.isEmpty()) {
-                extractConservativeTailConfirm(contentBlocks, "tail")?.let { decisions.add(it) }
-            }
             return@getOrPut ReplyDigest(
                 layout = DigestLayout.PYRAMID,
                 leadInlineBlocks = leadBlocks,
@@ -582,9 +546,6 @@ internal fun buildReplyDigest(raw: String): ReplyDigest? = DigestCache.getOrPut(
 
     // 4. 路径 C：非规范长文（历史消息 / 野生长文）→ 原文 240dp 自然渐隐预览 + 折缝展开（绝不机械切碎假摘要）
     if (totalContentChars >= 680 || (contentHasHeavy && totalContentChars >= 520)) {
-        if (decisions.isEmpty()) {
-            extractConservativeTailConfirm(contentBlocks, "tail")?.let { decisions.add(it) }
-        }
         return@getOrPut ReplyDigest(
             layout = DigestLayout.FREEFORM_FADE,
             leadInlineBlocks = emptyList(),
