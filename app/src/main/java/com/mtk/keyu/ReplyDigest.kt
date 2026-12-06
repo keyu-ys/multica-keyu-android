@@ -1157,6 +1157,9 @@ private fun ReplyDigestSheet(
     LaunchedEffect(Unit) {
         enterAnim.animateTo(1f, spring(dampingRatio = 0.88f, stiffness = 460f))
     }
+    LaunchedEffect(AppState.openIssueReq.value) {
+        if (AppState.openIssueReq.value != null) onDismiss()
+    }
 
     Dialog(
         onDismissRequest = { dismissSmooth() },
@@ -1377,6 +1380,9 @@ internal fun TaskOriginDetailSheet(
 
     LaunchedEffect(Unit) {
         enterAnim.animateTo(1f, spring(dampingRatio = 0.88f, stiffness = 460f))
+    }
+    LaunchedEffect(AppState.openIssueReq.value) {
+        if (AppState.openIssueReq.value != null) onDismiss()
     }
 
     Dialog(

@@ -7,7 +7,9 @@ import android.graphics.Bitmap
 import android.graphics.Color as AColor
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -150,6 +152,9 @@ fun FilePreviewDialog(api: Api, att: Att, file: File, kind: PreviewKind, onDismi
     val view = LocalView.current
     var copied by remember { mutableStateOf(false) }
     LaunchedEffect(copied) { if (copied) { kotlinx.coroutines.delay(1400); copied = false } }
+    LaunchedEffect(AppState.openIssueReq.value) {
+        if (AppState.openIssueReq.value != null) onDismiss()
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -250,15 +255,30 @@ fun FilePreviewDialog(api: Api, att: Att, file: File, kind: PreviewKind, onDismi
                                         domStorageEnabled = false
                                         allowFileAccess = false
                                         allowContentAccess = false
+                                        javaScriptCanOpenWindowsAutomatically = false
+                                        setSupportMultipleWindows(false)
                                         useWideViewPort = true
                                         loadWithOverviewMode = true
                                         setSupportZoom(true)
                                         builtInZoomControls = true
                                         displayZoomControls = false
                                     }
+                                    webViewClient = object : WebViewClient() {
+                                        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                                            val u = request.url ?: return true
+                                            val scheme = u.scheme?.lowercase().orEmpty()
+                                            if ((scheme == "http" || scheme == "https" || scheme == "mailto") &&
+                                                !u.host.equals("multica.local", ignoreCase = true)
+                                            ) {
+                                                InAppLinkRouter.open(u.toString())
+                                            }
+                                            return true
+                                        }
+                                    }
                                     loadDataWithBaseURL("https://multica.local/", doc, "text/html", "utf-8", null)
                                 }
                             },
+                            onRelease = { runCatching { it.destroy() } },
                             modifier = Modifier.fillMaxSize()
                         )
                     }

@@ -119,8 +119,11 @@ private fun sandboxWebView(ctx: Context, zoomable: Boolean, onHeight: ((Int) -> 
     else addJavascriptInterface(HeightBridge {}, "MulticaBridge")
     webViewClient = object : WebViewClient() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-            val u = request.url
-            if (request.hasGesture() && (u.scheme == "http" || u.scheme == "https" || u.scheme == "mailto")) {
+            val u = request.url ?: return true
+            val scheme = u.scheme?.lowercase().orEmpty()
+            if ((scheme == "http" || scheme == "https" || scheme == "mailto") &&
+                !u.host.equals("preview.multica.local", ignoreCase = true)
+            ) {
                 InAppLinkRouter.open(u.toString())
             }
             return true

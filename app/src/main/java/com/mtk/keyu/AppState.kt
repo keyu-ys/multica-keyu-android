@@ -78,6 +78,13 @@ object AppState {
     /** 前台正在查看的任务，用于免打扰。 */
     @Volatile var foregroundIssueId: String? = null
     val members = java.util.concurrent.ConcurrentHashMap<String, Member>()
+    val membersVersion = mutableIntStateOf(0)
+
+    fun updateMembers(map: Map<String, Member>) {
+        if (map.isEmpty()) return
+        members.putAll(map)
+        onMain { membersVersion.intValue++ }
+    }
 
     // ---- 单条消息/会话免打扰（持久化在 SharedPreferences，实时生效于通知与红点角标） ----
     val mutedIssues = mutableStateOf<Set<String>>(emptySet())

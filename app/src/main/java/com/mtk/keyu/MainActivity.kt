@@ -405,7 +405,7 @@ fun ChatHome(
         }
         val cachedMembers = LocalStore.loadMembers(scopeKey)
         if (cachedMembers.isNotEmpty() && AppState.members.isEmpty()) {
-            AppState.members.putAll(cachedMembers)
+            AppState.updateMembers(cachedMembers)
         }
         val cachedSessions = LocalStore.loadSessions(scopeKey)
         if (cachedSessions.isNotEmpty() && AppState.sessions.isEmpty()) {
@@ -482,6 +482,9 @@ fun ChatHome(
     }
     var images by remember { mutableStateOf(listOf<Uri>()) }
     var inputTfv by remember { mutableStateOf(TextFieldValue("")) }
+    var chatPickedMentions by remember(sessionId) { mutableStateOf(mapOf<String, MentionTarget>()) }
+    var showChatMentionPicker by remember(sessionId) { mutableStateOf(false) }
+    var dismissedChatAtInput by remember(sessionId) { mutableStateOf<String?>(null) }
     var showPhotoSheet by remember { mutableStateOf(false) }
     var quoteText by remember { mutableStateOf<String?>(null) }
     var msgMenu by remember { mutableStateOf<Msg?>(null) }
@@ -994,6 +997,15 @@ fun ChatHome(
             reconcileActiveSession(s)
             launch {
                 io { api.runtimes() }.onSuccess { rts -> runtimes = rts }
+            }
+            // 冷启动静默预加载工作区成员与小队，让聊天页 @提及首帧即有完整人员/小队候选
+            launch {
+                io { api.members() }.onSuccess { m ->
+                    if (m.isNotEmpty()) io { LocalStore.saveMembers(scopeKey, m) }
+                }
+            }
+            launch {
+                io { api.squads() }
             }
             if (agentId.isEmpty() || a.none { it.id == agentId && it.canInvoke }) {
                 if (sessionId.isEmpty()) showAgentSheet = true
@@ -2191,11 +2203,121 @@ fun ChatHome(
                 val showStopBtn = waiting && !hasDraft && !sending
                 val canSend = !sending && agentId.isNotEmpty() && canChatCurrentAgent && hasDraft
                 val agentPermissionDenied = agentId.isNotEmpty() && currentAgent != null && !canChatCurrentAgent
+
+                // 聊天页 @提及候选：智能体（其他智能体优先，当前会话智能体置底标「当前」）、人员（排除自己）、小队
+                val agentsVer = AppState.agentsVersion.intValue
+                val squadsVer = AppState.squadsVersion.intValue
+                val membersVer = AppState.membersVersion.intValue
+                val myUserId = remember(me?.email) { prefs.getString("user_id", "").orEmpty() }
+                val recentAgentOrder = remember(sessions.size) { sessions.map { it.agentId }.distinct() }
+                val chatMentionAgents = remember(agents, agentId, agentsVer, recentAgentOrder) {
+                    agents.filter { it.canInvoke }
+                        .sortedWith(
+                            compareBy<Agent> { it.id == agentId }
+                                .thenBy { val idx = recentAgentOrder.indexOf(it.id); if (idx >= 0) idx else Int.MAX_VALUE }
+                                .thenBy { it.name.lowercase() }
+                        )
+                        .map { a ->
+                            val isOff = !a.runtimeBound || a.status.equals("offline", ignoreCase = true)
+                            MentionTarget(
+                                type = "agent",
+                                id = a.id,
+                                name = a.name,
+                                avatarUrl = a.avatarUrl,
+                                offline = isOff,
+                                subLabel = agentModelSummary(a),
+                                isCurrent = a.id == agentId
+                            )
+                        }
+                }
+                val chatMentionSquads = remember(squadsVer, agentsVer) {
+                    AppState.invocableSquads().map { s ->
+                        MentionTarget("squad", s.id, s.name, s.avatarUrl)
+                    }
+                }
+                val chatMentionMembers = remember(membersVer, myUserId) {
+                    AppState.members.values
+                        .filter { it.userId.isNotEmpty() && it.userId != myUserId }
+                        .sortedBy { it.name.lowercase() }
+                        .map { m -> MentionTarget("member", m.userId, m.name, m.avatarUrl) }
+                }
+                val allKnownChatTargets = remember(agents, agentsVer, squadsVer, membersVer) {
+                    val map = LinkedHashMap<String, MentionTarget>()
+                    agents.forEach { a ->
+                        val isOff = !a.runtimeBound || a.status.equals("offline", ignoreCase = true)
+                        map["agent:${a.id}"] = MentionTarget("agent", a.id, a.name, a.avatarUrl, offline = isOff)
+                    }
+                    AppState.allSquads().forEach { s ->
+                        map.putIfAbsent("squad:${s.id}", MentionTarget("squad", s.id, s.name, s.avatarUrl))
+                    }
+                    AppState.members.values.forEach { m ->
+                        map.putIfAbsent("member:${m.userId}", MentionTarget("member", m.userId, m.name, m.avatarUrl))
+                    }
+                    map.values.toList()
+                }
+                val knownChatTargetNames = remember(allKnownChatTargets, chatPickedMentions) {
+                    (chatPickedMentions.keys + allKnownChatTargets.map { it.name })
+                        .distinct()
+                        .sortedByDescending { it.length }
+                }
+                val chatFieldValue = if (inputTfv.text == input) inputTfv else TextFieldValue(input, TextRange(input.length))
+                val chatCursorPos = chatFieldValue.selection.start.coerceIn(0, chatFieldValue.text.length)
+                val rawChatAtQuery = remember(chatFieldValue.text, chatCursorPos, knownChatTargetNames) {
+                    trailingAtQuery(chatFieldValue.text.substring(0, chatCursorPos), knownChatTargetNames)
+                }
+                val chatAtQuery = if (dismissedChatAtInput == input) null else rawChatAtQuery
+                val chatMentionPanelOpen = !agentPermissionDenied && (showChatMentionPicker || chatAtQuery != null)
+                val chatMentionVisual = remember(knownChatTargetNames) {
+                    MentionHighlightTransformation(knownChatTargetNames)
+                }
+
+                fun insertChatMention(target: MentionTarget) {
+                    val curText = chatFieldValue.text
+                    val start = chatFieldValue.selection.start.coerceIn(0, curText.length)
+                    val end = chatFieldValue.selection.end.coerceIn(start, curText.length)
+                    val before = curText.substring(0, start)
+                    val after = curText.substring(end)
+                    val q = trailingAtQuery(before, knownChatTargetNames)
+                    val inserted = "@${target.name} "
+                    val (newBefore, newText) = if (q != null) {
+                        val cut = before.lastIndexOf('@').coerceAtLeast(0)
+                        val prefix = before.substring(0, cut) + inserted
+                        prefix to (prefix + after)
+                    } else {
+                        val sep = if (before.isNotEmpty() && !before.endsWith(" ") && !before.endsWith("\n")) " " else ""
+                        val prefix = before + sep + inserted
+                        prefix to (prefix + after)
+                    }
+                    input = newText
+                    inputTfv = TextFieldValue(newText, TextRange(newBefore.length))
+                    chatPickedMentions = chatPickedMentions + (target.name to target)
+                    showChatMentionPicker = false
+                    dismissedChatAtInput = null
+                    focusAndShowKeyboard()
+                }
+
+                // 聊天页 @ 提及面板（与工作页共用统一轻分组紧凑列表）
+                AnimatedVisibility(visible = chatMentionPanelOpen) {
+                    UnifiedMentionPickerPanel(
+                        query = chatAtQuery.orEmpty(),
+                        agents = chatMentionAgents,
+                        squads = chatMentionSquads,
+                        members = chatMentionMembers,
+                        includeAll = false,
+                        onPick = { insertChatMention(it) },
+                        onClose = {
+                            showChatMentionPicker = false
+                            dismissedChatAtInput = input
+                        }
+                    )
+                }
+
                 val pullView = LocalView.current
                 val latestImeVisible by rememberUpdatedState(imeVisible)
                 val latestSessionsForPull by rememberUpdatedState(sessions)
                 val latestInputForPull by rememberUpdatedState(input)
                 val latestSpaceOpen by rememberUpdatedState(spaceOpen)
+                val latestChatMentionOpen by rememberUpdatedState(chatMentionPanelOpen)
 
                 Column(
                     Modifier
@@ -2209,7 +2331,7 @@ fun ChatHome(
 
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                                if (latestImeVisible || tab != "chat" || openIssue != null || drawer.isOpen || latestSpaceOpen || latestSessionsForPull.isEmpty()) {
+                                if (latestImeVisible || latestChatMentionOpen || tab != "chat" || openIssue != null || drawer.isOpen || latestSpaceOpen || latestSessionsForPull.isEmpty()) {
                                     return@awaitEachGesture
                                 }
                                 // 聊天列表刚滚动停下的 200ms 内不响应，避免惯性扫底误触
@@ -2311,17 +2433,18 @@ fun ChatHome(
                                 .padding(start = 8.dp, end = 4.dp, top = 6.dp, bottom = 2.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(Color.White)
-                                .height(IntrinsicSize.Min),
+                                .padding(start = 9.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(Modifier.width(3.dp).fillMaxHeight().background(Brand.Navy))
+                            AppIcons.ReplyArrow(Brand.Navy, 14.dp)
+                            Spacer(Modifier.width(6.dp))
                             Text(
                                 q.replace('\n', ' '),
                                 fontSize = 12.5.sp,
                                 color = Brand.Muted,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f).padding(start = 9.dp, top = 7.dp, bottom = 7.dp)
+                                modifier = Modifier.weight(1f).padding(vertical = 7.dp)
                             )
                             Box(
                                 Modifier.size(30.dp).clip(CircleShape).clickable { quoteText = null },
@@ -2370,14 +2493,49 @@ fun ChatHome(
                                     Text(if (waiting) "继续发消息将自动排队…" else "发消息…", color = Brand.Subtle, fontSize = 15.5.sp)
                                 }
                                 // 外部改写输入（重新编辑、恢复草稿）时光标落到末尾；自己打字时保留光标与输入法组字状态
-                                val fieldValue = if (inputTfv.text == input) inputTfv else TextFieldValue(input, TextRange(input.length))
                                 BasicTextField(
-                                    value = fieldValue,
-                                    onValueChange = { inputTfv = it; input = it.text },
+                                    value = chatFieldValue,
+                                    onValueChange = { next ->
+                                        inputTfv = next
+                                        input = next.text
+                                        if (dismissedChatAtInput != null && dismissedChatAtInput != next.text) {
+                                            dismissedChatAtInput = null
+                                        }
+                                    },
                                     modifier = Modifier.fillMaxWidth().focusRequester(inputFocus),
                                     textStyle = TextStyle(fontSize = 15.5.sp, lineHeight = 22.sp, color = Brand.Ink),
                                     cursorBrush = SolidColor(Brand.Ink),
+                                    visualTransformation = chatMentionVisual,
                                     maxLines = 6
+                                )
+                            }
+                        }
+
+                        if (!agentPermissionDenied) {
+                            Box(
+                                Modifier
+                                    .padding(bottom = 9.dp, end = 2.dp)
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(if (chatMentionPanelOpen) Color(0xFF2B5CE6) else Color(0xFFEDF3FF))
+                                    .clickable {
+                                        if (chatMentionPanelOpen) {
+                                            showChatMentionPicker = false
+                                            dismissedChatAtInput = input
+                                        } else {
+                                            dismissKeyboard()
+                                            dismissedChatAtInput = null
+                                            showChatMentionPicker = true
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    "@",
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (chatMentionPanelOpen) Color.White else Color(0xFF2B5CE6),
+                                    style = TextStyle(platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false))
                                 )
                             }
                         }
@@ -2401,16 +2559,29 @@ fun ChatHome(
                                 onClick = {
                                     val quoted = quoteText
                                     val typed = input.trim()
+                                    val pickedSnap = chatPickedMentions
+                                    val resolvedTyped = resolveMentionsForProtocol(
+                                        rawText = typed,
+                                        picked = pickedSnap,
+                                        knownTargets = allKnownChatTargets,
+                                        allowAll = false
+                                    )
                                     // 引用回复：以 Markdown 引用块带上被引用的原话，智能体和网页端都能看懂
-                                    val text = if (quoted != null && typed.isNotEmpty()) {
-                                        quoted.trim().lines().joinToString("\n") { "> $it" } + "\n\n" + typed
-                                    } else typed
+                                    val text = if (quoted != null && resolvedTyped.isNotEmpty()) {
+                                        quoted.trim().lines().joinToString("\n") { "> $it" } + "\n\n" + resolvedTyped
+                                    } else resolvedTyped
+                                    // 新会话首条标题清洗 mention:// 协议串，保持侧边栏标题干净可读
+                                    val sessionTitleHint = stripMentionProtocolForDisplay(typed).ifEmpty { "截图意见" }.take(24)
                                     val imgs = images
                                     val wasWaiting = waiting
                                     val outgoingText = text.ifEmpty { "（见图片）" }
                                     input = ""
+                                    inputTfv = TextFieldValue("")
                                     images = emptyList()
                                     quoteText = null
+                                    chatPickedMentions = emptyMap()
+                                    showChatMentionPicker = false
+                                    dismissedChatAtInput = null
                                     sending = true
                                     status = ""
                                     lastLocalSendAtMs = System.currentTimeMillis()
@@ -2442,7 +2613,7 @@ fun ChatHome(
                                                         created = true
                                                     }
                                                 }
-                                                if (created) sid = api.createSession(agentId, text.ifEmpty { "截图意见" }.take(24))
+                                                if (created) sid = api.createSession(agentId, sessionTitleHint)
                                                 fun uploadAndSend(targetSid: String) {
                                                     val ids = imgs.mapIndexed { i, u ->
                                                         val name = ctx.contentResolver.query(u, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
@@ -2459,7 +2630,7 @@ fun ChatHome(
                                                     // 若发送瞬间原会话刚在其它端被归档（400/404），自动建新会话并重发
                                                     if (!created && api.isArchivedOrInvalidSessionError(e) && api.isSessionActive(sid) == false) {
                                                         AppState.markSessionArchivedLocally(prefs, sid, agentId)
-                                                        sid = api.createSession(agentId, text.ifEmpty { "截图意见" }.take(24))
+                                                        sid = api.createSession(agentId, sessionTitleHint)
                                                         created = true
                                                         uploadAndSend(sid)
                                                     } else {
@@ -2509,6 +2680,7 @@ fun ChatHome(
                                                 pendingLocalQueued = null
                                                 if (!wasWaiting) waiting = false
                                                 if (input.isEmpty()) input = typed
+                                                if (chatPickedMentions.isEmpty()) chatPickedMentions = pickedSnap
                                                 if (quoteText == null) quoteText = quoted
                                                 if (images.isEmpty()) images = imgs
                                                 fail(e)
@@ -2804,7 +2976,9 @@ fun ChatHome(
     }
 
     msgMenu?.let { mm ->
-        val menuText = mm.content.replace(Regex("!\\[[^\\]]*]\\([^)]*\\)"), "").trim().let { if (it == "（见图片）") "" else it }
+        val menuText = stripMentionProtocolForDisplay(
+            mm.content.replace(Regex("!\\[[^\\]]*]\\([^)]*\\)"), "")
+        ).trim().let { if (it == "（见图片）") "" else it }
         val menuState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = { msgMenu = null },
@@ -2821,7 +2995,14 @@ fun ChatHome(
                         AppState.showToast("已复制")
                     }) { AppIcons.CopyDoc(it, ROW_ICON) }
                     ActionRow("重新编辑", onClick = {
+                        val knownTargets = buildList {
+                            agents.forEach { add(MentionTarget("agent", it.id, it.name, it.avatarUrl)) }
+                            AppState.allSquads().forEach { add(MentionTarget("squad", it.id, it.name, it.avatarUrl)) }
+                            AppState.members.values.forEach { add(MentionTarget("member", it.userId, it.name, it.avatarUrl)) }
+                        }
+                        chatPickedMentions = extractPickedMentionsFromProtocol(mm.content, knownTargets)
                         input = menuText
+                        inputTfv = TextFieldValue(menuText, TextRange(menuText.length))
                         msgMenu = null
                         scope.launch { delay(250); focusAndShowKeyboard() }
                     }) { AppIcons.Pencil(it, ROW_ICON) }

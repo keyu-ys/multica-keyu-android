@@ -1509,7 +1509,7 @@ class Api(private val prefs: SharedPreferences) {
         val map = (0 until arr.length()).map { arr.getJSONObject(it) }.associate {
             it.optString("user_id") to Member(it.optString("user_id"), it.optString("name").ifEmpty { it.optString("email").substringBefore("@") }, it.str("avatar_url"))
         }
-        AppState.members.putAll(map)
+        AppState.updateMembers(map)
         return map
     }
 }

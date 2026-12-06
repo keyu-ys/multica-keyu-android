@@ -9,12 +9,14 @@ import android.graphics.Color as AColor
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.net.Uri
+import android.os.Message
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.URLUtil
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -88,12 +90,36 @@ fun looksLikeDownloadFile(nameOrUrl: String): Boolean = DOWNLOAD_FILE_EXT_RE.con
 
 fun looksLikePreviewFileUrl(url: String): Boolean {
     val clean = url.substringBefore('?').substringBefore('#')
+    val low = clean.lowercase()
+    if (low.contains("/blob/") || low.contains("/tree/") || low.contains("/wiki/")) return false
     val last = clean.substringAfterLast('/')
     if (!last.contains('.')) return false
     val ext = last.substringAfterLast('.').lowercase()
     // 普通网页 .html/.htm 默认走应用内浏览器，不把普通网页误判为纯文件下载
     if (ext in setOf("html", "htm", "php", "asp", "aspx", "jsp")) return false
     return detectPreviewKind(last, "") != PreviewKind.EXTERNAL
+}
+
+/** 明确属于二进制直览文档（如 PDF），无需探测即可按文件处理。 */
+fun looksLikeBinaryPreviewFileUrl(url: String): Boolean {
+    val clean = url.substringBefore('?').substringBefore('#')
+    val last = clean.substringAfterLast('/')
+    return last.endsWith(".pdf", ignoreCase = true)
+}
+
+/** 可能是网页路径也可能是原始文本文件的后缀（不含明显的代码托管网页路径 /blob/ /tree/ /wiki/），需按响应头 Content-Type 分流。 */
+fun looksLikeAmbiguousTextFileUrl(url: String): Boolean {
+    if (!looksLikePreviewFileUrl(url) || looksLikeBinaryPreviewFileUrl(url)) return false
+    val path = url.substringBefore('?').substringBefore('#').lowercase()
+    if (path.contains("/blob/") || path.contains("/tree/") || path.contains("/wiki/")) return false
+    return true
+}
+
+/** 从 Android `intent://` 链接中提取 `S.browser_fallback_url`（若有效则留在应用内打开，绝不跳出外部）。 */
+private fun extractIntentFallbackUrl(rawIntentUrl: String): String? {
+    val m = Regex("S\\.browser_fallback_url=([^;#]+)").find(rawIntentUrl) ?: return null
+    val decoded = runCatching { URLDecoder.decode(m.groupValues[1], "UTF-8") }.getOrNull()?.trim().orEmpty()
+    return decoded.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
 }
 
 /** 独行无后缀链接是否具有下载/媒体特征，值得静默做一次 HEAD 探测以尝试升级原生卡片。 */
@@ -992,13 +1018,32 @@ fun InAppLinkHost() {
 
     LaunchedEffect(req.seq) {
         val raw = req.url.trim()
-        // 1. 非 http(s) 协议（mailto:/tel:/第三方 App scheme）直接交给系统处理
+        // 0. 站内任务引用协议 `mention://issue/<idOrIdent>` → 直接应用内跳任务详情
+        if (raw.startsWith("mention://issue/", true)) {
+            val ref = raw.substringAfter("mention://issue/").substringBefore('?').substringBefore('#').trim()
+            if (ref.isNotEmpty() && api.loggedIn) {
+                val issueId = if (UUID_RE.matches(ref)) ref else io { api.issue(ref).id }.getOrNull()
+                if (!issueId.isNullOrBlank()) {
+                    AppState.openIssueReq.value = issueId to SystemClock.uptimeMillis()
+                } else {
+                    AppState.showToast("无法打开该任务", MicroToastIcon.INFO)
+                }
+            }
+            InAppLinkRouter.dismiss()
+            return@LaunchedEffect
+        }
+
+        // 1. 非 http(s) 协议：mailto:/tel: 交系统处理，其余不强行跳出外部浏览器
         if (!raw.startsWith("http://", true) && !raw.startsWith("https://", true) && !raw.startsWith("/")) {
-            val ok = runCatching {
-                ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(raw)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                true
-            }.getOrDefault(false)
-            if (!ok) AppState.showToast("无法打开此链接", MicroToastIcon.INFO)
+            if (raw.startsWith("mailto:", true) || raw.startsWith("tel:", true)) {
+                val ok = runCatching {
+                    ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(raw)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    true
+                }.getOrDefault(false)
+                if (!ok) AppState.showToast("无法打开此链接", MicroToastIcon.INFO)
+            } else {
+                AppState.showToast("不支持在应用内打开该链接", MicroToastIcon.INFO)
+            }
             InAppLinkRouter.dismiss()
             return@LaunchedEffect
         }
@@ -1017,14 +1062,20 @@ fun InAppLinkHost() {
             }
         }
 
-        // 3. 静态后缀先判断；无后缀链接快速 HEAD 探测（≤1.8s）精准分流 APK/媒体/文件/网页
-        var kind = classifyUrl(fullUrl, req.titleHint)
+        // 3. 精准分流：
+        // - 明确媒体/APK/PDF/二进制下载后缀直接进对应原生视图；
+        // - 歧义文本后缀（如 GitHub /blob/.../README.md）或带下载特征链接先做 ≤1.8s HEAD 探测，若返回 text/html 仍进应用内浏览器；
+        // - 普通网页链接 0ms 秒开应用内浏览器（若实际是文件流，浏览器 DownloadListener 会无缝接管）。
+        val ambiguousTextUrl = looksLikeAmbiguousTextFileUrl(fullUrl)
+        var kind = if (ambiguousTextUrl) UrlKind.WEB else classifyUrl(fullUrl, req.titleHint)
         var finalUrl = fullUrl
         var fileName = guessFileNameFromUrl(fullUrl).ifBlank { req.titleHint }
         var mime = ""
         var size = 0L
 
-        if (kind == UrlKind.WEB) {
+        val needProbe = ambiguousTextUrl ||
+            (kind == UrlKind.WEB && shouldAutoProbeStandaloneLink(req.titleHint, fullUrl))
+        if (needProbe) {
             val meta = LinkProbeCache.probe(api, fullUrl, timeoutMs = 1800L)
             if (meta != null) {
                 finalUrl = meta.finalUrl.ifBlank { fullUrl }
@@ -1032,6 +1083,8 @@ fun InAppLinkHost() {
                 if (meta.fileName.isNotBlank()) fileName = meta.fileName
                 if (meta.contentLength > 0) size = meta.contentLength
                 kind = classifyUrl(finalUrl, req.titleHint, meta.contentType, meta.fileName)
+            } else if (ambiguousTextUrl && !fullUrl.contains("/blob/", true) && !fullUrl.contains("/tree/", true)) {
+                kind = classifyUrl(fullUrl, req.titleHint)
             }
         }
 
@@ -1279,6 +1332,7 @@ fun InAppBrowserDialog(
     var canGoForward by remember(initialUrl) { mutableStateOf(false) }
     var showMoreMenu by remember(initialUrl) { mutableStateOf(false) }
     var webViewRef by remember(initialUrl) { mutableStateOf<WebView?>(null) }
+    var pageError by remember(initialUrl) { mutableStateOf<String?>(null) }
 
     // HTML5 视频全屏自定义视图
     var customVideoView by remember(initialUrl) { mutableStateOf<View?>(null) }
@@ -1437,18 +1491,24 @@ fun InAppBrowserDialog(
                         Icon(Icons.Default.Close, "关闭", tint = Brand.Ink, modifier = Modifier.size(21.dp))
                     }
                     Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
+                        val host = hostLabelOfUrl(currentUrl)
+                        val displayTitle = pageTitle.ifBlank { host.ifBlank { "网页" } }
                         Text(
-                            pageTitle.ifBlank { hostLabelOfUrl(currentUrl).ifBlank { "网页" } },
+                            displayTitle,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = Brand.Ink,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        val host = hostLabelOfUrl(currentUrl)
-                        if (host.isNotEmpty()) {
+                        val subHost = when {
+                            host.isNotEmpty() && !host.equals(displayTitle, ignoreCase = true) -> host
+                            loadProgress in 1..99 -> "正在加载…"
+                            else -> ""
+                        }
+                        if (subHost.isNotEmpty()) {
                             Text(
-                                host,
+                                subHost,
                                 fontSize = 11.sp,
                                 color = Brand.Muted,
                                 maxLines = 1,
@@ -1533,6 +1593,8 @@ fun InAppBrowserDialog(
                                 settings.apply {
                                     javaScriptEnabled = true
                                     domStorageEnabled = true
+                                    javaScriptCanOpenWindowsAutomatically = true
+                                    setSupportMultipleWindows(true)
                                     useWideViewPort = true
                                     loadWithOverviewMode = true
                                     setSupportZoom(true)
@@ -1559,16 +1621,29 @@ fun InAppBrowserDialog(
                                             }
                                             return false
                                         }
-                                        // 第三方 App scheme / mailto / tel 交给系统尝试拉起
-                                        if (request.hasGesture()) {
+                                        // intent:// 自动提取 fallback 网页留在应用内打开，绝不跳外部浏览器/App
+                                        if (scheme == "intent") {
+                                            val fallback = extractIntentFallbackUrl(u.toString())
+                                            if (!fallback.isNullOrBlank()) {
+                                                v.loadUrl(fallback)
+                                            } else if (request.hasGesture()) {
+                                                AppState.showToast("已留在应用内，未跳出外部应用", MicroToastIcon.INFO)
+                                            }
+                                            return true
+                                        }
+                                        // 仅 mailto/tel 交系统拨号/邮件；其他第三方 App scheme 一律留在应用内不强跳
+                                        if (request.hasGesture() && (scheme == "mailto" || scheme == "tel")) {
                                             runCatching {
                                                 c.startActivity(Intent(Intent.ACTION_VIEW, u).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                                             }
+                                        } else if (request.hasGesture()) {
+                                            AppState.showToast("已留在应用内，未跳出外部应用", MicroToastIcon.INFO)
                                         }
                                         return true
                                     }
 
                                     override fun onPageStarted(v: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+                                        pageError = null
                                         if (!url.isNullOrBlank()) currentUrl = url
                                         canGoBack = v.canGoBack()
                                         canGoForward = v.canGoForward()
@@ -1580,6 +1655,22 @@ fun InAppBrowserDialog(
                                         canGoBack = v.canGoBack()
                                         canGoForward = v.canGoForward()
                                     }
+
+                                    override fun doUpdateVisitedHistory(v: WebView, url: String?, isReload: Boolean) {
+                                        // 支持 SPA 前端路由（React/Vue/飞书等）实时同步地址与前进后退态
+                                        if (!url.isNullOrBlank() && (url.startsWith("http://", true) || url.startsWith("https://", true))) {
+                                            currentUrl = url
+                                        }
+                                        canGoBack = v.canGoBack()
+                                        canGoForward = v.canGoForward()
+                                    }
+
+                                    override fun onReceivedError(v: WebView, request: WebResourceRequest, error: WebResourceError) {
+                                        if (request.isForMainFrame) {
+                                            val desc = error.description?.toString()?.trim().orEmpty()
+                                            pageError = desc.ifEmpty { "请检查网络或内网连接后重试" }
+                                        }
+                                    }
                                 }
 
                                 webChromeClient = object : WebChromeClient() {
@@ -1589,6 +1680,39 @@ fun InAppBrowserDialog(
 
                                     override fun onReceivedTitle(v: WebView?, title: String?) {
                                         if (!title.isNullOrBlank()) pageTitle = title
+                                    }
+
+                                    override fun onCreateWindow(
+                                        v: WebView?,
+                                        isDialog: Boolean,
+                                        isUserGesture: Boolean,
+                                        resultMsg: Message?,
+                                    ): Boolean {
+                                        // 拦截 target="_blank" 与 window.open()，全部收拢在当前应用内浏览器打开，不跳外部
+                                        val hostWeb = v ?: return false
+                                        val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                                        val temp = WebView(c).apply {
+                                            webViewClient = object : WebViewClient() {
+                                                override fun shouldOverrideUrlLoading(tv: WebView, req: WebResourceRequest): Boolean {
+                                                    val next = req.url?.toString().orEmpty()
+                                                    if (next.startsWith("http://", true) || next.startsWith("https://", true)) {
+                                                        if (looksLikeApk(next)) {
+                                                            startBrowserDownload(next, hostWeb.settings.userAgentString, null, "application/vnd.android.package-archive")
+                                                        } else {
+                                                            hostWeb.loadUrl(next)
+                                                        }
+                                                    } else if (next.startsWith("intent:", true)) {
+                                                        extractIntentFallbackUrl(next)?.let { hostWeb.loadUrl(it) }
+                                                    }
+                                                    runCatching { tv.destroy() }
+                                                    return true
+                                                }
+                                            }
+                                            postDelayed({ runCatching { destroy() } }, 15_000L)
+                                        }
+                                        transport.webView = temp
+                                        resultMsg.sendToTarget()
+                                        return true
                                     }
 
                                     override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
@@ -1615,6 +1739,33 @@ fun InAppBrowserDialog(
                         },
                         modifier = Modifier.fillMaxSize()
                     )
+
+                    // 纯白原生断网/加载失败兜底页（替代 WebView 默认报错页）
+                    pageError?.let { errText ->
+                        Column(
+                            Modifier
+                                .fillMaxSize()
+                                .background(Color.White)
+                                .padding(horizontal = 32.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text("页面暂时无法访问", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Brand.Ink)
+                            Spacer(Modifier.height(6.dp))
+                            Text(errText, fontSize = 12.5.sp, color = Brand.Muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Spacer(Modifier.height(18.dp))
+                            Button(
+                                shape = RoundedCornerShape(20.dp),
+                                contentPadding = PaddingValues(horizontal = 22.dp, vertical = 8.dp),
+                                onClick = {
+                                    pageError = null
+                                    webViewRef?.reload()
+                                }
+                            ) {
+                                Text("重新加载", fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
+                            }
+                        }
+                    }
 
                     // 浏览器底部下载接管浮卡（支持下载进度 + 完成后的 3 项文件落地操作）
                     dlState?.let { st ->

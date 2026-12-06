@@ -1659,15 +1659,6 @@ internal fun InboxCard(
 // 任务群聊页（人为主、智能体消息卡片为辅 + 头像优先 + 右侧边栏）
 // ============================================================
 
-internal data class MentionTarget(
-    val type: String, // "agent" | "squad" | "member" | "all"
-    val id: String,
-    val name: String,
-    val avatarUrl: String?,
-    val offline: Boolean = false,
-)
-
-private val MENTION_LINK_RE = Regex("\\[([^\\]]+)]\\(mention://(agent|squad|member|all)/([0-9a-fA-F-]+|all)\\)")
 private val NOTE_PREFIX_RE = Regex("^\\s*/note(?:$|\\s)", RegexOption.IGNORE_CASE)
 
 /**
@@ -1692,77 +1683,10 @@ private suspend fun awaitSignalOrForegroundPause(signal: SharedFlow<Unit>, timeo
     return fromSignal
 }
 
-/**
- * 解析输入框末尾正在输入的 `@` 查询词：
- * - 允许中文句中直接打 `@`（仅排除邮箱等 ASCII 字母数字/点/下划线紧跟 `@` 的场景）；
- * - 兼容名字里带空格的对象（如 `UI 助手`、`Code Reviewer`）；
- * - 已选中或继续输入正文时自动收起面板。
- */
-private fun trailingAtQuery(text: String, knownNames: Collection<String> = emptyList()): String? {
-    val lastAt = text.lastIndexOf('@')
-    if (lastAt < 0) return null
-    if (lastAt > 0) {
-        val prev = text[lastAt - 1]
-        if (prev == '[' || prev in 'a'..'z' || prev in 'A'..'Z' || prev in '0'..'9' || prev == '.' || prev == '_') {
-            return null
-        }
-    }
-    val after = text.substring(lastAt + 1)
-    if (after.length > 32 || after.contains('\n')) return null
-    // 已是完整协议链接则不再触发
-    if (after.contains("](mention://")) return null
-    if (after.isEmpty()) return ""
-    // 包含空格或中文断句标点时，仅当仍是某个已知目标名前缀/子串才保持面板打开
-    if (after.any { it == ' ' || it == '\t' || it in "，。！？；：、" }) {
-        val trimmed = after.trimEnd()
-        if (trimmed.isEmpty()) return null
-        if (after.endsWith(" ") && knownNames.any { it.equals(trimmed, ignoreCase = true) }) return null
-        val matchesAny = knownNames.any { it.contains(trimmed, ignoreCase = true) }
-        return if (matchesAny) after else null
-    }
-    return after
-}
-
 private fun foldDisplayName(name: String, maxLen: Int = 8): String {
     val clean = name.trim()
     if (clean.length <= maxLen) return clean
     return clean.take(maxLen - 1) + "…"
-}
-
-/**
- * 将输入框里的 `@名字` / `@all` / `@所有人` 转为 Multica 服务端协议 `[@名字](mention://type/id)`。
- * 遵循服务端原生触发规则，不再默认屏蔽负责智能体。
- */
-private fun resolveMentionsForProtocol(
-    rawText: String,
-    picked: Map<String, MentionTarget>,
-    knownTargets: List<MentionTarget>,
-): String {
-    if (rawText.isBlank() || !rawText.contains('@')) return rawText.trim()
-    val byName = LinkedHashMap<String, MentionTarget>()
-    picked.values.forEach { byName[it.name.lowercase()] = it }
-    knownTargets.forEach { byName.putIfAbsent(it.name.lowercase(), it) }
-    val allTarget = MentionTarget("all", "all", "all", null)
-    byName.putIfAbsent("all", allTarget)
-    byName.putIfAbsent("所有人", MentionTarget("all", "all", "所有人", null))
-
-    val sorted = byName.values.sortedByDescending { it.name.length }
-    var out = rawText
-    for (t in sorted) {
-        val token = "@${t.name}"
-        if (!out.contains(token, ignoreCase = true)) continue
-        val escaped = Regex.escape(token)
-        val lastChar = t.name.lastOrNull()
-        val tailBoundary = if (lastChar != null && (lastChar in 'a'..'z' || lastChar in 'A'..'Z' || lastChar in '0'..'9' || lastChar == '_' || lastChar == '-')) {
-            "(?![A-Za-z0-9_-])"
-        } else ""
-        val re = Regex("(?<!\\[)$escaped$tailBoundary(?!\\]\\(mention://)", RegexOption.IGNORE_CASE)
-        if (re.containsMatchIn(out)) {
-            val label = if (t.type == "all") "all" else t.name
-            out = re.replace(out) { "[@$label](mention://${t.type}/${t.id})" }
-        }
-    }
-    return out.trim()
 }
 
 private fun commentPreviewSignature(resolvedContent: String, hasImages: Boolean, parentId: String?): String {
@@ -2400,7 +2324,8 @@ fun IssueScreen(
     // 参与者聚合（负责人优先，其次时间线里发过言的人/智能体/小队；展示用全量，可 @ 智能体按权限过滤）
     val invocableAgents = remember(agentsVer) { AppState.invocableAgents() }
     val invocableSquads = remember(squadsVer, agentsVer) { AppState.invocableSquads() }
-    val allWorkspaceMembers = AppState.members.values.toList()
+    val membersVer = AppState.membersVersion.intValue
+    val allWorkspaceMembers = remember(membersVer) { AppState.members.values.toList() }
     val participants = remember(iss, entries, agentsVer, squadsVer, allWorkspaceMembers.size) {
         val list = mutableListOf<MentionTarget>()
         val seen = HashSet<String>()
@@ -3385,16 +3310,17 @@ fun IssueScreen(
                 }
             }
 
-            // @ 提及选择面板（智能体 / 小队 / 同事 / @all）
+            // @ 提及选择面板（与聊天页统一：轻分组紧凑列表，含智能体 / 人员 / 小队 / @所有人）
             AnimatedVisibility(visible = mentionPanelOpen) {
-                MentionPickerPanel(
+                UnifiedMentionPickerPanel(
                     query = atQuery.orEmpty(),
                     agents = invocableAgents.map {
                         val isOff = !it.runtimeBound || it.status.equals("offline", ignoreCase = true)
-                        MentionTarget("agent", it.id, it.name, it.avatarUrl, offline = isOff)
+                        MentionTarget("agent", it.id, it.name, it.avatarUrl, offline = isOff, subLabel = agentModelSummary(it))
                     },
                     squads = invocableSquads.map { MentionTarget("squad", it.id, it.name, it.avatarUrl) },
                     members = allWorkspaceMembers.filter { it.userId != myId }.map { MentionTarget("member", it.userId, it.name, it.avatarUrl) },
+                    includeAll = true,
                     onPick = { insertMention(it) },
                     onClose = {
                         showMentionPicker = false
@@ -3690,6 +3616,9 @@ fun IssueScreen(
                         contentAlignment = Alignment.CenterStart
                     ) {
                         if (input.isEmpty()) Text(placeholder, fontSize = 13.5.sp, color = Brand.Subtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        val workMentionVisual = remember(knownTargetNames) {
+                            MentionHighlightTransformation(knownTargetNames.distinct().sortedByDescending { it.length })
+                        }
                         BasicTextField(
                             value = inputField,
                             onValueChange = { next ->
@@ -3700,6 +3629,7 @@ fun IssueScreen(
                             },
                             textStyle = TextStyle(fontSize = 14.sp, color = Brand.Ink, lineHeight = 20.sp),
                             cursorBrush = SolidColor(Brand.Navy),
+                            visualTransformation = workMentionVisual,
                             maxLines = 6,
                             modifier = Modifier.fillMaxWidth().focusRequester(inputFocus)
                         )
@@ -4269,192 +4199,6 @@ fun IssueScreen(
                 },
                 onDismiss = { emojiPickerTarget = null }
             )
-        }
-    }
-}
-
-@Composable
-private fun MentionPickerPanel(
-    query: String,
-    agents: List<MentionTarget>,
-    squads: List<MentionTarget>,
-    members: List<MentionTarget>,
-    onPick: (MentionTarget) -> Unit,
-    onClose: () -> Unit,
-) {
-    val q = query.trim()
-    val filteredAgents = remember(agents, q) {
-        if (q.isEmpty()) agents else agents.filter { it.name.contains(q, ignoreCase = true) }
-    }
-    val filteredSquads = remember(squads, q) {
-        if (q.isEmpty()) squads else squads.filter { it.name.contains(q, ignoreCase = true) }
-    }
-    val filteredMembers = remember(members, q) {
-        if (q.isEmpty()) members else members.filter { it.name.contains(q, ignoreCase = true) }
-    }
-    val showAll = remember(q) {
-        q.isEmpty() || "all".contains(q, ignoreCase = true) || "所有人".contains(q)
-    }
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .background(Color.White)
-            .border(0.5.dp, Brand.Border)
-            .padding(horizontal = 14.dp, vertical = 10.dp)
-    ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                if (q.isEmpty()) "提及" else "匹配「@$q」",
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.Medium,
-                color = Brand.Muted,
-                modifier = Modifier.weight(1f)
-            )
-            Icon(
-                Icons.Default.Close, "关闭", tint = Brand.Subtle,
-                modifier = Modifier.pressOutset(5.dp, 5.dp, CircleShape, onClick = onClose).size(16.dp)
-            )
-        }
-        if (filteredAgents.isNotEmpty()) {
-            Spacer(Modifier.height(8.dp))
-            Text("智能体", fontSize = 10.5.sp, color = Brand.Subtle)
-            Spacer(Modifier.height(6.dp))
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                filteredAgents.forEach { t ->
-                    Column(
-                        Modifier
-                            .width(58.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { onPick(t) }
-                            .padding(vertical = 4.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Box(Modifier.alpha(if (t.offline) 0.55f else 1f)) {
-                            if (t.offline) {
-                                Avatar(t.name, t.avatarUrl, size = 36.dp)
-                                Box(
-                                    Modifier
-                                        .align(Alignment.BottomEnd)
-                                        .size(10.dp)
-                                        .clip(CircleShape)
-                                        .background(Color.White)
-                                        .padding(1.5.dp)
-                                ) {
-                                    Box(Modifier.fillMaxSize().clip(CircleShape).background(Color(0xFFB4B9C5)))
-                                }
-                            } else {
-                                ActorAvatar("agent", t.id, t.name, t.avatarUrl, size = 36.dp)
-                            }
-                        }
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            t.name,
-                            fontSize = 10.5.sp,
-                            color = if (t.offline) Brand.Subtle else Brand.InkSoft,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center
-                        )
-                    }
-                }
-            }
-        }
-        if (filteredSquads.isNotEmpty()) {
-            Spacer(Modifier.height(8.dp))
-            Text("小队", fontSize = 10.5.sp, color = Brand.Subtle)
-            Spacer(Modifier.height(6.dp))
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                filteredSquads.forEach { t ->
-                    Column(
-                        Modifier
-                            .width(58.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { onPick(t) }
-                            .padding(vertical = 4.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        ActorAvatar("squad", t.id, t.name, t.avatarUrl, size = 34.dp)
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            t.name,
-                            fontSize = 10.5.sp,
-                            color = Brand.InkSoft,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center
-                        )
-                    }
-                }
-            }
-        }
-        if (filteredMembers.isNotEmpty() || showAll) {
-            Spacer(Modifier.height(8.dp))
-            Text("同事", fontSize = 10.5.sp, color = Brand.Subtle)
-            Spacer(Modifier.height(6.dp))
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                if (showAll) {
-                    Column(
-                        Modifier
-                            .width(54.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { onPick(MentionTarget("all", "all", "all", null)) }
-                            .padding(vertical = 4.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Box(
-                            Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFFEDF3FF)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text("@", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF2B5CE6))
-                        }
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            "所有人",
-                            fontSize = 10.5.sp,
-                            color = Brand.InkSoft,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center
-                        )
-                    }
-                }
-                filteredMembers.forEach { t ->
-                    Column(
-                        Modifier
-                            .width(54.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { onPick(t) }
-                            .padding(vertical = 4.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        ActorAvatar("squad", t.id, t.name, t.avatarUrl, size = 34.dp)
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            t.name,
-                            fontSize = 10.5.sp,
-                            color = Brand.InkSoft,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center
-                        )
-                    }
-                }
-            }
-        }
-        if (filteredAgents.isEmpty() && filteredSquads.isEmpty() && filteredMembers.isEmpty() && !showAll) {
-            Text("无匹配对象", fontSize = 12.sp, color = Brand.Subtle, modifier = Modifier.padding(vertical = 10.dp))
         }
     }
 }

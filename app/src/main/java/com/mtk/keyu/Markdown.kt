@@ -33,6 +33,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.LinkInteractionListener
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
@@ -158,9 +159,9 @@ private fun mediaOnlyLine(t: String): List<MdBlock>? {
                 looksLikeVideo(url) -> return listOf(MdBlock.Video(MediaRef(url, label)))
                 looksLikeImage(url) -> return listOf(MdBlock.Gallery(listOf(MediaRef(url, label))))
                 looksLikeAudio(url) -> return listOf(MdBlock.Audio(MediaRef(url, label)))
-                looksLikePreviewFileUrl(url) || looksLikeDownloadFile(url) ->
+                looksLikeBinaryPreviewFileUrl(url) || looksLikeDownloadFile(url) ->
                     return listOf(MdBlock.FileCard(label.ifBlank { nameFromUrl(url) }, url))
-                shouldAutoProbeStandaloneLink(label, url) ->
+                looksLikeAmbiguousTextFileUrl(url) || shouldAutoProbeStandaloneLink(label, url) ->
                     return listOf(MdBlock.SmartLink(label, url))
             }
         }
@@ -172,9 +173,9 @@ private fun mediaOnlyLine(t: String): List<MdBlock>? {
             looksLikeVideo(url) -> return listOf(MdBlock.Video(MediaRef(url, nameFromUrl(url))))
             looksLikeImage(url) -> return listOf(MdBlock.Gallery(listOf(MediaRef(url, nameFromUrl(url)))))
             looksLikeAudio(url) -> return listOf(MdBlock.Audio(MediaRef(url, nameFromUrl(url))))
-            looksLikePreviewFileUrl(url) || looksLikeDownloadFile(url) ->
+            looksLikeBinaryPreviewFileUrl(url) || looksLikeDownloadFile(url) ->
                 return listOf(MdBlock.FileCard(nameFromUrl(url), url))
-            shouldAutoProbeStandaloneLink("", url) ->
+            looksLikeAmbiguousTextFileUrl(url) || shouldAutoProbeStandaloneLink("", url) ->
                 return listOf(MdBlock.SmartLink(url, url))
         }
     }
@@ -680,6 +681,14 @@ private fun normalizeInlineHtml(s: String): String {
 
 private fun isWebUrl(u: String) = u.startsWith("http://", true) || u.startsWith("https://", true) || u.startsWith("mailto:", true)
 
+/** 直接绑定应用内路由监听：彻底绕过 Dialog / ModalBottomSheet 子窗口覆盖 LocalUriHandler 导致跳外部浏览器的问题。 */
+private fun inAppUrlLink(url: String, linkStyle: SpanStyle): LinkAnnotation.Url =
+    LinkAnnotation.Url(
+        url = url,
+        styles = TextLinkStyles(style = linkStyle),
+        linkInteractionListener = LinkInteractionListener { InAppLinkRouter.open(url) }
+    )
+
 internal fun inline(src: String): AnnotatedString = buildAnnotatedString {
     val s = normalizeInlineHtml(src)
     val linkStyle = SpanStyle(color = Brand.Navy, textDecoration = TextDecoration.Underline)
@@ -694,28 +703,38 @@ internal fun inline(src: String): AnnotatedString = buildAnnotatedString {
             g[5].isNotEmpty() -> withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough, color = Brand.Muted)) { append(g[5]) }
             g[7].isNotEmpty() -> {
                 val label = "［图片${if (g[6].isNotEmpty()) "：" + g[6] else ""}］"
-                if (isWebUrl(g[7])) withLink(LinkAnnotation.Url(g[7], TextLinkStyles(style = linkStyle))) { append(label) }
+                if (isWebUrl(g[7])) withLink(inAppUrlLink(g[7], linkStyle)) { append(label) }
                 else withStyle(SpanStyle(color = Brand.Muted)) { append(label) }
             }
             g[9].isNotEmpty() -> {
                 val url = g[9].trim()
                 if (url.startsWith("mention://", true)) {
-                    val isEntityRef = url.startsWith("mention://issue/", true) ||
+                    val isIssueRef = url.startsWith("mention://issue/", true)
+                    val isEntityRef = isIssueRef ||
                         url.startsWith("mention://doc/", true) ||
                         url.startsWith("mention://project/", true)
                     val label = g[8].let { if (it.startsWith("@") || isEntityRef) it else "@$it" }
-                    withStyle(
-                        SpanStyle(
-                            color = Color(0xFF2B5CE6),
-                            background = Color(0xFFEDF3FF),
-                            fontWeight = FontWeight.Medium
-                        )
-                    ) { append(" $label ") }
-                } else if (isWebUrl(url)) withLink(LinkAnnotation.Url(url, TextLinkStyles(style = linkStyle))) { append(inline(g[8])) }
+                    val mentionStyle = SpanStyle(
+                        color = Color(0xFF2B5CE6),
+                        background = Color(0xFFEDF3FF),
+                        fontWeight = FontWeight.Medium
+                    )
+                    if (isIssueRef) {
+                        withLink(
+                            LinkAnnotation.Clickable(
+                                tag = url,
+                                styles = TextLinkStyles(style = mentionStyle),
+                                linkInteractionListener = LinkInteractionListener { InAppLinkRouter.open(url) }
+                            )
+                        ) { append(" $label ") }
+                    } else {
+                        withStyle(mentionStyle) { append(" $label ") }
+                    }
+                } else if (isWebUrl(url)) withLink(inAppUrlLink(url, linkStyle)) { append(inline(g[8])) }
                 else withStyle(linkStyle) { append(g[8]) }
             }
             g[10].isNotEmpty() -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(g[10]) }
-            g[11].isNotEmpty() -> withLink(LinkAnnotation.Url(g[11], TextLinkStyles(style = linkStyle))) { append(g[11]) }
+            g[11].isNotEmpty() -> withLink(inAppUrlLink(g[11], linkStyle)) { append(g[11]) }
         }
         i = m.range.last + 1
     }
