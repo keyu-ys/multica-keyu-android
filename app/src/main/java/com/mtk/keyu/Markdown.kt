@@ -67,6 +67,7 @@ internal sealed class MdBlock {
     data class Video(val ref: MediaRef) : MdBlock()
     data class Audio(val ref: MediaRef) : MdBlock()
     data class ApkLink(val label: String, val url: String) : MdBlock()
+    data class PgyerLink(val label: String, val url: String) : MdBlock()
     data class SmartLink(val label: String, val url: String) : MdBlock()
     data class FileCard(val name: String, val url: String) : MdBlock()
     data class RawHtml(val html: String) : MdBlock()
@@ -156,6 +157,7 @@ private fun mediaOnlyLine(t: String): List<MdBlock>? {
         if (isWebUrl(url) && !url.startsWith("mailto:", true)) {
             when {
                 looksLikeApk(url) -> return listOf(MdBlock.ApkLink(label, url))
+                isPgyerAppUrl(url) -> return listOf(MdBlock.PgyerLink(label, url))
                 looksLikeVideo(url) -> return listOf(MdBlock.Video(MediaRef(url, label)))
                 looksLikeImage(url) -> return listOf(MdBlock.Gallery(listOf(MediaRef(url, label))))
                 looksLikeAudio(url) -> return listOf(MdBlock.Audio(MediaRef(url, label)))
@@ -170,6 +172,7 @@ private fun mediaOnlyLine(t: String): List<MdBlock>? {
         val url = m.groupValues[1].trim()
         when {
             looksLikeApk(url) -> return listOf(MdBlock.ApkLink(nameFromUrl(url), url))
+            isPgyerAppUrl(url) -> return listOf(MdBlock.PgyerLink(nameFromUrl(url), url))
             looksLikeVideo(url) -> return listOf(MdBlock.Video(MediaRef(url, nameFromUrl(url))))
             looksLikeImage(url) -> return listOf(MdBlock.Gallery(listOf(MediaRef(url, nameFromUrl(url)))))
             looksLikeAudio(url) -> return listOf(MdBlock.Audio(MediaRef(url, nameFromUrl(url))))
@@ -368,6 +371,7 @@ internal fun MdBlockView(block: MdBlock, api: Api, atts: List<Att>) {
                 UrlApkCard(api, block.url, block.label)
             }
         }
+        is MdBlock.PgyerLink -> PgyerApkCard(api = api, url = block.url, label = block.label)
         is MdBlock.SmartLink -> SmartLinkBlock(api, block.url, block.label)
         is MdBlock.FileCard -> {
             val id = api.attachmentIdOf(block.url)
@@ -392,27 +396,43 @@ internal fun MdBlockView(block: MdBlock, api: Api, atts: List<Att>) {
             fontSize = when (block.level) { 1 -> 19.sp; 2 -> 17.sp; else -> 15.5.sp },
             lineHeight = 24.sp, modifier = Modifier.padding(top = 6.dp)
         )
-        is MdBlock.ListItem -> Row(Modifier.padding(start = (block.indent * 16).dp)) {
-            when (block.checked) {
-                null -> Text(
-                    if (block.bullet == "•" && block.indent > 0) "◦ " else "${block.bullet} ",
-                    fontSize = 15.sp, lineHeight = 23.sp, color = Brand.Navy, fontWeight = FontWeight.SemiBold
-                )
-                else -> Box(
-                    Modifier.padding(top = 4.dp, end = 8.dp).size(15.dp).clip(RoundedCornerShape(4.dp))
-                        .background(if (block.checked) Brand.Navy else Color.White)
-                        .border(1.2.dp, if (block.checked) Brand.Navy else Brand.Subtle, RoundedCornerShape(4.dp)),
-                    contentAlignment = Alignment.Center
-                ) { if (block.checked) Icon(Icons.Default.Check, null, tint = Color.White, modifier = Modifier.size(11.dp)) }
+        is MdBlock.ListItem -> {
+            val pgyerUrls = remember(block.text) { extractPgyerUrlsInText(block.text) }
+            Column(Modifier.padding(start = (block.indent * 16).dp)) {
+                Row {
+                    when (block.checked) {
+                        null -> Text(
+                            if (block.bullet == "•" && block.indent > 0) "◦ " else "${block.bullet} ",
+                            fontSize = 15.sp, lineHeight = 23.sp, color = Brand.Navy, fontWeight = FontWeight.SemiBold
+                        )
+                        else -> Box(
+                            Modifier.padding(top = 4.dp, end = 8.dp).size(15.dp).clip(RoundedCornerShape(4.dp))
+                                .background(if (block.checked) Brand.Navy else Color.White)
+                                .border(1.2.dp, if (block.checked) Brand.Navy else Brand.Subtle, RoundedCornerShape(4.dp)),
+                            contentAlignment = Alignment.Center
+                        ) { if (block.checked) Icon(Icons.Default.Check, null, tint = Color.White, modifier = Modifier.size(11.dp)) }
+                    }
+                    Text(
+                        inline(block.text), fontSize = 15.sp, lineHeight = 23.sp,
+                        color = if (block.checked == true) Brand.Muted else Brand.Ink,
+                        textDecoration = if (block.checked == true) TextDecoration.LineThrough else null
+                    )
+                }
+                pgyerUrls.forEach { pUrl -> PgyerApkCard(api = api, url = pUrl) }
             }
-            Text(
-                inline(block.text), fontSize = 15.sp, lineHeight = 23.sp,
-                color = if (block.checked == true) Brand.Muted else Brand.Ink,
-                textDecoration = if (block.checked == true) TextDecoration.LineThrough else null
-            )
         }
         is MdBlock.Divider -> HorizontalDivider(color = Brand.Border, thickness = 1.dp, modifier = Modifier.padding(vertical = 4.dp))
-        is MdBlock.Paragraph -> Text(inline(block.text), fontSize = 15.sp, lineHeight = 23.sp, color = Brand.Ink)
+        is MdBlock.Paragraph -> {
+            val pgyerUrls = remember(block.text) { extractPgyerUrlsInText(block.text) }
+            if (pgyerUrls.isEmpty()) {
+                Text(inline(block.text), fontSize = 15.sp, lineHeight = 23.sp, color = Brand.Ink)
+            } else {
+                Column {
+                    Text(inline(block.text), fontSize = 15.sp, lineHeight = 23.sp, color = Brand.Ink)
+                    pgyerUrls.forEach { pUrl -> PgyerApkCard(api = api, url = pUrl) }
+                }
+            }
+        }
     }
 }
 
@@ -661,7 +681,7 @@ private val INLINE_RE = Regex(
         "|!\\[([^\\]]*)]\\(([^)\\s]+)[^)]*\\)" +       // 6,7 行内图片
         "|\\[([^\\]]+)]\\(([^)\\s]+)[^)]*\\)" +        // 8,9 链接
         "|(?<![\\w*])\\*([^*\\n]+)\\*(?!\\*)" +       // 10 斜体
-        "|(?<![\\w(\\[<\"'=])(https?://[^\\s<>()\\[\\]\"'，。、；）]+[^\\s<>()\\[\\]\"'，。、；）.,;:!?])" // 11 裸网址
+        "|(?<![\\w(\\[<\"'=])(https?://[^\\s<>()\\[\\]\"'，。、；（）【】《》：“”！？]+[^\\s<>()\\[\\]\"'，。、；（）【】《》：“”！？.,;:!?])" // 11 裸网址
 )
 
 /** 常见行内 HTML 标签转成 Markdown 等价写法；未知标签原样保留（避免误吞 List<String> 之类的文字）。 */

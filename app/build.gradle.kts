@@ -35,6 +35,7 @@ android {
         buildConfigField("String", "DEFAULT_SERVER", prop("multica.defaultServer", "https://api.multica.ai").asBuildConfigString())
         buildConfigField("String", "DEFAULT_SLUG", prop("multica.defaultSlug", "").asBuildConfigString())
         buildConfigField("String", "OTA_SITE_URL", prop("multica.otaSiteUrl", "").asBuildConfigString())
+        buildConfigField("String", "PGYER_PRESET_PASSWORDS", prop("multica.pgyerPresetPasswords", "").asBuildConfigString())
     }
 
     val fixedStore = rootProject.file(prop("signing.storeFile", "signing/release.keystore"))

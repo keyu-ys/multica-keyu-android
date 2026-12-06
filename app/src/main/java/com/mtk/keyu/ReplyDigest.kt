@@ -139,7 +139,7 @@ private val REC_SPACE_SUFFIX_RE = Regex("\\s+推荐$")
 private fun isInlinePassThrough(b: MdBlock): Boolean = when (b) {
     is MdBlock.Code -> b.closed && (b.lang == "html" || b.lang == "mermaid") && b.text.isNotBlank()
     is MdBlock.RawHtml -> true
-    is MdBlock.Gallery, is MdBlock.Video, is MdBlock.Audio, is MdBlock.ApkLink, is MdBlock.SmartLink, is MdBlock.FileCard -> true
+    is MdBlock.Gallery, is MdBlock.Video, is MdBlock.Audio, is MdBlock.ApkLink, is MdBlock.PgyerLink, is MdBlock.SmartLink, is MdBlock.FileCard -> true
     else -> false
 }
 
@@ -1647,58 +1647,79 @@ private fun EditorialBlockView(block: MdBlock, api: Api, atts: List<Att>, compac
             },
             lineHeight = 22.5.sp,
         )
-        is MdBlock.Paragraph -> Text(
-            inline(block.text),
-            fontSize = bodySize,
-            lineHeight = bodyLine,
-            color = EDITORIAL_BODY_INK,
-        )
-        is MdBlock.ListItem -> Row(
-            Modifier.fillMaxWidth().padding(start = (block.indent * 15).dp),
-            verticalAlignment = Alignment.Top
-        ) {
-            when (block.checked) {
-                null -> if (block.bullet == "•") {
-                    Box(
-                        Modifier
-                            .padding(top = if (compact) 9.dp else 10.dp, end = 9.dp, start = 2.dp)
-                            .size(if (block.indent > 0) 3.5.dp else 4.dp)
-                            .clip(CircleShape)
-                            .background(EDITORIAL_BULLET_DOT)
-                    )
-                } else {
+        is MdBlock.Paragraph -> {
+            val pgyerUrls = remember(block.text) { extractPgyerUrlsInText(block.text) }
+            if (pgyerUrls.isEmpty()) {
+                Text(
+                    inline(block.text),
+                    fontSize = bodySize,
+                    lineHeight = bodyLine,
+                    color = EDITORIAL_BODY_INK,
+                )
+            } else {
+                Column {
                     Text(
-                        "${block.bullet} ",
-                        style = TextStyle(
-                            fontSize = 13.sp,
-                            lineHeight = bodyLine,
-                            color = Color(0xFF7A8294),
-                            fontWeight = FontWeight.SemiBold,
-                            fontFeatureSettings = "tnum",
-                        ),
-                        modifier = Modifier.padding(end = 3.dp)
+                        inline(block.text),
+                        fontSize = bodySize,
+                        lineHeight = bodyLine,
+                        color = EDITORIAL_BODY_INK,
                     )
-                }
-                else -> Box(
-                    Modifier
-                        .padding(top = 4.dp, end = 8.dp)
-                        .size(14.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(if (block.checked) Brand.Navy else Color.White)
-                        .border(1.2.dp, if (block.checked) Brand.Navy else Brand.Subtle, RoundedCornerShape(4.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (block.checked) AppIcons.Check(Color.White, 9.dp)
+                    pgyerUrls.forEach { pUrl -> PgyerApkCard(api = api, url = pUrl) }
                 }
             }
-            Text(
-                inline(block.text),
-                fontSize = bodySize,
-                lineHeight = bodyLine,
-                color = if (block.checked == true) Brand.Muted else EDITORIAL_BODY_INK,
-                textDecoration = if (block.checked == true) TextDecoration.LineThrough else null,
-                modifier = Modifier.weight(1f)
-            )
+        }
+        is MdBlock.ListItem -> {
+            val pgyerUrls = remember(block.text) { extractPgyerUrlsInText(block.text) }
+            Column(Modifier.fillMaxWidth().padding(start = (block.indent * 15).dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    when (block.checked) {
+                        null -> if (block.bullet == "•") {
+                            Box(
+                                Modifier
+                                    .padding(top = if (compact) 9.dp else 10.dp, end = 9.dp, start = 2.dp)
+                                    .size(if (block.indent > 0) 3.5.dp else 4.dp)
+                                    .clip(CircleShape)
+                                    .background(EDITORIAL_BULLET_DOT)
+                            )
+                        } else {
+                            Text(
+                                "${block.bullet} ",
+                                style = TextStyle(
+                                    fontSize = 13.sp,
+                                    lineHeight = bodyLine,
+                                    color = Color(0xFF7A8294),
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFeatureSettings = "tnum",
+                                ),
+                                modifier = Modifier.padding(end = 3.dp)
+                            )
+                        }
+                        else -> Box(
+                            Modifier
+                                .padding(top = 4.dp, end = 8.dp)
+                                .size(14.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(if (block.checked) Brand.Navy else Color.White)
+                                .border(1.2.dp, if (block.checked) Brand.Navy else Brand.Subtle, RoundedCornerShape(4.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (block.checked) AppIcons.Check(Color.White, 9.dp)
+                        }
+                    }
+                    Text(
+                        inline(block.text),
+                        fontSize = bodySize,
+                        lineHeight = bodyLine,
+                        color = if (block.checked == true) Brand.Muted else EDITORIAL_BODY_INK,
+                        textDecoration = if (block.checked == true) TextDecoration.LineThrough else null,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                pgyerUrls.forEach { pUrl -> PgyerApkCard(api = api, url = pUrl) }
+            }
         }
         is MdBlock.Quote -> Column(
             Modifier

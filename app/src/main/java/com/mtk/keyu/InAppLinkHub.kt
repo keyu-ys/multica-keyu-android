@@ -967,15 +967,16 @@ data class LinkOpenRequest(
     val url: String,
     val titleHint: String = "",
     val seq: Long = SystemClock.uptimeMillis(),
+    val forceWeb: Boolean = false,
 )
 
 object InAppLinkRouter {
     val activeRequest = mutableStateOf<LinkOpenRequest?>(null)
 
-    fun open(rawUrl: String, titleHint: String = "") {
+    fun open(rawUrl: String, titleHint: String = "", forceWeb: Boolean = false) {
         val u = rawUrl.trim()
         if (u.isEmpty()) return
-        activeRequest.value = LinkOpenRequest(u, titleHint, SystemClock.uptimeMillis())
+        activeRequest.value = LinkOpenRequest(u, titleHint, SystemClock.uptimeMillis(), forceWeb = forceWeb)
     }
 
     fun dismiss() {
@@ -1000,6 +1001,7 @@ private sealed class ResolvedLinkTarget {
     data class Video(val url: String, val name: String) : ResolvedLinkTarget()
     data class Audio(val url: String, val name: String) : ResolvedLinkTarget()
     data class Apk(val url: String, val name: String, val size: Long) : ResolvedLinkTarget()
+    data class PgyerApk(val url: String, val name: String) : ResolvedLinkTarget()
     data class FileDownload(val url: String, val name: String, val mime: String, val size: Long, val previewKind: PreviewKind) : ResolvedLinkTarget()
 }
 
@@ -1062,6 +1064,12 @@ fun InAppLinkHost() {
             }
         }
 
+        // 2b. 蒲公英应用分发链接 → 直接唤起原生解析与直装卡（免广告免层层跳转；forceWeb 时才进应用内浏览器）
+        if (!req.forceWeb && isPgyerAppUrl(fullUrl)) {
+            target = ResolvedLinkTarget.PgyerApk(fullUrl, req.titleHint)
+            return@LaunchedEffect
+        }
+
         // 3. 精准分流：
         // - 明确媒体/APK/PDF/二进制下载后缀直接进对应原生视图；
         // - 歧义文本后缀（如 GitHub /blob/.../README.md）或带下载特征链接先做 ≤1.8s HEAD 探测，若返回 text/html 仍进应用内浏览器；
@@ -1075,10 +1083,14 @@ fun InAppLinkHost() {
 
         val needProbe = ambiguousTextUrl ||
             (kind == UrlKind.WEB && shouldAutoProbeStandaloneLink(req.titleHint, fullUrl))
-        if (needProbe) {
+        if (needProbe && !req.forceWeb) {
             val meta = LinkProbeCache.probe(api, fullUrl, timeoutMs = 1800L)
             if (meta != null) {
                 finalUrl = meta.finalUrl.ifBlank { fullUrl }
+                if (isPgyerAppUrl(finalUrl)) {
+                    target = ResolvedLinkTarget.PgyerApk(finalUrl, req.titleHint)
+                    return@LaunchedEffect
+                }
                 mime = meta.contentType
                 if (meta.fileName.isNotBlank()) fileName = meta.fileName
                 if (meta.contentLength > 0) size = meta.contentLength
@@ -1086,6 +1098,10 @@ fun InAppLinkHost() {
             } else if (ambiguousTextUrl && !fullUrl.contains("/blob/", true) && !fullUrl.contains("/tree/", true)) {
                 kind = classifyUrl(fullUrl, req.titleHint)
             }
+        }
+        if (req.forceWeb) {
+            target = ResolvedLinkTarget.Web(fullUrl, req.titleHint)
+            return@LaunchedEffect
         }
 
         when (kind) {
@@ -1222,6 +1238,44 @@ fun InAppLinkHost() {
                             label = t.name,
                             initialSize = t.size,
                             autoStart = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+        }
+        is ResolvedLinkTarget.PgyerApk -> {
+            Dialog(
+                onDismissRequest = { InAppLinkRouter.dismiss() },
+                properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(Color(0x44000000))
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                            InAppLinkRouter.dismiss()
+                        },
+                    contentAlignment = Alignment.BottomCenter
+                ) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
+                            .background(Color.White)
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+                            .navigationBarsPadding()
+                            .padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 22.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(Modifier.width(36.dp).height(4.dp).clip(CircleShape).background(Color(0xFFDFE2E9)))
+                        Spacer(Modifier.height(10.dp))
+                        PgyerApkCard(
+                            api = api,
+                            url = t.url,
+                            label = t.name,
+                            autoStart = true,
+                            onOpenWebFallback = { InAppLinkRouter.open(t.url, t.name, forceWeb = true) },
                             modifier = Modifier.fillMaxWidth()
                         )
                     }

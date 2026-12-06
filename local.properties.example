@@ -11,6 +11,9 @@ sdk.dir=/path/to/Android/sdk
 # Leave empty to disable update checks.
 # multica.otaSiteUrl=https://your-download-page.example.com/
 
+# Optional: comma-separated preset install passwords for password-protected Pgyer app links.
+# multica.pgyerPresetPasswords=
+
 # Optional: fixed signing keystore for consistent overwrite installs across machines
 # signing.storeFile=signing/release.keystore
 # signing.storePassword=your-store-password
