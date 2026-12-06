@@ -795,6 +795,7 @@ fun ChatHome(
         sessionId = sid
         agentId = aid
         if (!sameSession) {
+            if (pendingTaskId != null || waiting) AppState.workingStatus.value = null
             val targetSession = sessions.firstOrNull { it.id == sid }
             val cached = if (sid.isNotEmpty()) LocalStore.loadChatMessages(scopeKey, sid, 80) else emptyList()
             val targetIsUnread = targetSession?.unread == true
@@ -810,6 +811,9 @@ fun ChatHome(
             listSettledForSession = ""
             msgs = cached
             input = LocalStore.loadDraft(scopeKey, "chat:$sid")
+            inputTfv = TextFieldValue(input, TextRange(input.length))
+            images = emptyList()
+            quoteText = null
             hasMoreOlder = false
             loadingOlder = false
             nextOlderCreatedAt = null
@@ -841,10 +845,17 @@ fun ChatHome(
         dismissKeyboard()
         val prevSid = sessionId
         val prevInput = input
-        scope.launch { io { LocalStore.saveDraft(scopeKey, "chat:$prevSid", prevInput) } }
+        if (pendingTaskId != null || waiting) AppState.workingStatus.value = null
+        if (prevSid.isNotEmpty()) {
+            scope.launch { io { LocalStore.saveDraft(scopeKey, "chat:$prevSid", prevInput) } }
+            val draft = LocalStore.loadDraft(scopeKey, "chat:")
+            input = draft
+            inputTfv = TextFieldValue(draft, TextRange(draft.length))
+            images = emptyList()
+            quoteText = null
+        }
         sessionId = ""
         msgs = emptyList()
-        input = LocalStore.loadDraft(scopeKey, "chat:")
         hasMoreOlder = false
         loadingOlder = false
         nextOlderCreatedAt = null
@@ -870,27 +881,57 @@ fun ChatHome(
         scope.launch { drawer.close() }
     }
 
-    /** 切换智能体时默认平滑续聊该智能体最近活跃会话；若无可用会话（含最近会话已归档）则表现为新会话。 */
+    /** 左上角切换智能体直接进入该智能体的新会话空白态（不带入历史会话；切历史会话由侧边栏与底部上拉承载）。 */
     fun switchAgent(targetAgentId: String) {
-        val preferred = AppState.preferredSessionForAgent(prefs, targetAgentId)
-        if (targetAgentId == agentId && preferred == sessionId) return
-        openSessionById(preferred, targetAgentId)
-        if (preferred.isNotEmpty()) {
-            // 异步复核该会话是否刚在其它端被归档，若已归档则立即切到下一条活跃会话或新会话
-            scope.launch {
-                val active = io { api.isSessionActive(preferred) }.getOrNull()
-                if (active == false && sessionId == preferred && agentId == targetAgentId) {
-                    val remaining = AppState.markSessionArchivedLocally(prefs, preferred, targetAgentId)
-                    io { LocalStore.saveSessions(scopeKey, remaining) }
-                    val fallback = AppState.preferredSessionForAgent(prefs, targetAgentId)
-                    if (fallback.isNotEmpty()) {
-                        openSessionById(fallback, targetAgentId)
-                    } else {
-                        resetCurrentSessionToNewChat(preserveDraft = input.isNotBlank() || images.isNotEmpty())
-                    }
-                }
-            }
+        if (targetAgentId.isEmpty() || targetAgentId == agentId) return
+        dismissKeyboard()
+        val prevSid = sessionId
+        val prevInput = input
+        if (pendingTaskId != null || waiting) AppState.workingStatus.value = null
+        if (prevSid.isNotEmpty()) {
+            // 从已有会话切到新智能体：保留原会话草稿，切入新会话草稿并清掉旧会话的引用与待发图片
+            scope.launch { io { LocalStore.saveDraft(scopeKey, "chat:$prevSid", prevInput) } }
+            val draft = LocalStore.loadDraft(scopeKey, "chat:")
+            input = draft
+            inputTfv = TextFieldValue(draft, TextRange(draft.length))
+            images = emptyList()
+            quoteText = null
+            chatPickedMentions = emptyMap()
+            showChatMentionPicker = false
+            dismissedChatAtInput = null
+        } else {
+            // 本身就在新会话态：切换智能体时无损保留尚未发送的输入草稿、图片与 @ 提及
+            quoteText = null
         }
+        agentId = targetAgentId
+        sessionId = ""
+        msgs = emptyList()
+        hasMoreOlder = false
+        loadingOlder = false
+        nextOlderCreatedAt = null
+        nextOlderId = null
+        pendingLocalMsg = null
+        pendingLocalQueued = null
+        loadingSession = false
+        sessionCurtain = false
+        listSettledForSession = ""
+        sending = false
+        stopping = false
+        pendingTaskId = null
+        pendingTask = null
+        liveTaskMsgs = emptyList()
+        liveTaskId = ""
+        waiting = false
+        hasNewBelow = false
+        status = ""
+        prefs.edit()
+            .putString("agent", targetAgentId)
+            .putString("current_session", "")
+            .apply()
+        AppState.notifyBubble()
+        tab = "chat"
+        if (spaceOpen || spaceProgress.value > 0.01f) closeSpaceDeck()
+        scope.launch { drawer.close() }
     }
 
     fun stopCurrentTask() {
@@ -970,14 +1011,10 @@ fun ChatHome(
         }
     }
 
-    // 展开智能体切换面板时静默刷新活跃会话列表，确保已归档会话即时剔除
+    // 展开智能体切换面板时静默刷新运行环境状态，确保在线圆点准确
     LaunchedEffect(showAgentSheet) {
         if (!showAgentSheet) return@LaunchedEffect
-        io { api.sessions() }.onSuccess { list ->
-            LocalStore.saveSessions(scopeKey, list)
-            AppState.recomputeUnreadCount(list)
-            reconcileActiveSession(list)
-        }
+        io { api.runtimes() }.onSuccess { rts -> runtimes = rts }
     }
 
     LaunchedEffect(Unit) {
@@ -1009,8 +1046,8 @@ fun ChatHome(
             }
             if (agentId.isEmpty() || a.none { it.id == agentId && it.canInvoke }) {
                 if (sessionId.isEmpty()) showAgentSheet = true
-            } else if (sessionId.isEmpty()) {
-                // 若上次未记录具体会话，自动检查是否有最近活跃会话保持同步
+            } else if (sessionId.isEmpty() && !prefs.contains("current_session")) {
+                // 仅旧版本首次升级（未写入过 current_session 键）时同步最近活跃会话；用户主动进入的新会话空白态保持原样
                 val recent = AppState.preferredSessionForAgent(prefs, agentId)
                 if (recent.isNotEmpty()) {
                     val cached = LocalStore.loadChatMessages(scopeKey, recent, 80)
@@ -2599,21 +2636,23 @@ fun ChatHome(
                                     } else {
                                         pendingLocalQueued = outgoingText
                                     }
+                                    val targetAgentId = agentId
+                                    val startSid = sessionId
                                     // 滚动放独立协程，绝不因列表滚动被用户或实时同步打断（CancellationException）导致 sending 卡死转圈
                                     scope.launch { runCatching { delay(25); scrollToBottom(animate = true) } }
                                     scope.launch {
                                         try {
                                             val sendRes = io {
-                                                var sid = sessionId
+                                                var sid = startSid
                                                 var created = sid.isEmpty()
-                                                if (!created && AppState.sessionsSynced && !AppState.isSessionActiveLocally(sid, agentId)) {
+                                                if (!created && AppState.sessionsSynced && !AppState.isSessionActiveLocally(sid, targetAgentId)) {
                                                     if (api.isSessionActive(sid) == false) {
-                                                        AppState.markSessionArchivedLocally(prefs, sid, agentId)
+                                                        AppState.markSessionArchivedLocally(prefs, sid, targetAgentId)
                                                         sid = ""
                                                         created = true
                                                     }
                                                 }
-                                                if (created) sid = api.createSession(agentId, sessionTitleHint)
+                                                if (created) sid = api.createSession(targetAgentId, sessionTitleHint)
                                                 fun uploadAndSend(targetSid: String) {
                                                     val ids = imgs.mapIndexed { i, u ->
                                                         val name = ctx.contentResolver.query(u, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
@@ -2629,8 +2668,8 @@ fun ChatHome(
                                                 } catch (e: Throwable) {
                                                     // 若发送瞬间原会话刚在其它端被归档（400/404），自动建新会话并重发
                                                     if (!created && api.isArchivedOrInvalidSessionError(e) && api.isSessionActive(sid) == false) {
-                                                        AppState.markSessionArchivedLocally(prefs, sid, agentId)
-                                                        sid = api.createSession(agentId, sessionTitleHint)
+                                                        AppState.markSessionArchivedLocally(prefs, sid, targetAgentId)
+                                                        sid = api.createSession(targetAgentId, sessionTitleHint)
                                                         created = true
                                                         uploadAndSend(sid)
                                                     } else {
@@ -2644,12 +2683,14 @@ fun ChatHome(
                                             // 发送请求完成后立即释放按钮，允许进行中继续连续插入排队消息
                                             sending = false
                                             sendRes.onSuccess { (sid, created) ->
-                                                lastLocalSendAtMs = System.currentTimeMillis()
-                                                waiting = true
-                                                AppState.rememberAgentSession(prefs, agentId, sid)
                                                 if (created) {
                                                     launch { io { api.sessions() } }
                                                 }
+                                                // 若发送期间用户已切去别的智能体或会话，不抢回前台焦点
+                                                if (agentId != targetAgentId || sessionId != startSid) return@onSuccess
+                                                lastLocalSendAtMs = System.currentTimeMillis()
+                                                waiting = true
+                                                AppState.rememberAgentSession(prefs, targetAgentId, sid)
                                                 if (sid != sessionId) {
                                                     pendingLocalMsg = null
                                                     pendingLocalQueued = null
@@ -2666,6 +2707,7 @@ fun ChatHome(
                                                     sessionId = sid
                                                 } else {
                                                     io { api.messages(sid) to api.pendingTask(sid) }.onSuccess { (m, p) ->
+                                                        if (sessionId != sid) return@onSuccess
                                                         pendingLocalMsg = null
                                                         pendingLocalQueued = null
                                                         msgs = m
@@ -2676,6 +2718,10 @@ fun ChatHome(
                                                     launch { runCatching { delay(45); scrollToBottom(animate = true) } }
                                                 }
                                             }.onFailure { e ->
+                                                if (agentId != targetAgentId || sessionId != startSid) {
+                                                    fail(e)
+                                                    return@onFailure
+                                                }
                                                 pendingLocalMsg = null
                                                 pendingLocalQueued = null
                                                 if (!wasWaiting) waiting = false
@@ -3087,7 +3133,7 @@ fun ChatHome(
         )
     }
 
-    // 底部智能体选择器：切换时默认续接该智能体最近活跃会话，同时支持行尾直达该智能体基础设置
+    // 底部智能体选择器：点击智能体直接开启该智能体的新会话空白态，行尾直达该智能体基础设置
     if (showAgentSheet) {
         var agentQuery by remember { mutableStateOf("") }
         val recentOrder = remember(sessions.size) { sessions.map { it.agentId }.distinct() }
@@ -3163,9 +3209,6 @@ fun ChatHome(
                 ) {
                     items(sortedAgents, key = { it.id }) { a ->
                         val sel = a.id == agentId
-                        val latestSession = sessions.firstOrNull { it.agentId == a.id }
-                        val agentTyping = sessions.any { it.agentId == a.id && AppState.runningTasks.containsKey(it.id) } ||
-                            (a.id == agentId && (waiting || sending))
                         val rt = runtimes.firstOrNull { it.id == a.runtimeId }
                         val rtDot = when {
                             !a.runtimeBound || a.runtimeId.isEmpty() -> Brand.Danger
@@ -3217,29 +3260,18 @@ fun ChatHome(
                                     }
                                 }
                                 Spacer(Modifier.height(2.dp))
-                                when {
-                                    agentTyping -> {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            MiniIndigoSpinner(10.dp)
-                                            Spacer(Modifier.width(5.dp))
-                                            Text("正在输入…", fontSize = 12.sp, color = Color(0xFF3B5BFF), fontWeight = FontWeight.Medium)
-                                        }
-                                    }
-                                    else -> {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Box(Modifier.size(6.dp).clip(CircleShape).background(rtDot))
-                                            Spacer(Modifier.width(5.dp))
-                                            val modelBrief = agentModelSummary(a)
-                                            val tail = latestSession?.title?.ifEmpty { "最近会话" } ?: a.desc
-                                            Text(
-                                                if (tail.isNotEmpty()) "$modelBrief · $tail" else modelBrief,
-                                                fontSize = 12.sp,
-                                                color = Brand.Muted,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(Modifier.size(6.dp).clip(CircleShape).background(rtDot))
+                                    Spacer(Modifier.width(5.dp))
+                                    val modelBrief = agentModelSummary(a)
+                                    val descBrief = a.desc.trim()
+                                    Text(
+                                        if (descBrief.isNotEmpty()) "$modelBrief · $descBrief" else modelBrief,
+                                        fontSize = 12.sp,
+                                        color = Brand.Muted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                             if (sel) {
