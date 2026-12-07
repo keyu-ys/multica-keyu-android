@@ -1401,7 +1401,7 @@ fun ChatHome(
                                 Column(Modifier.weight(1f)) {
                                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                         Text(
-                                            s.title.ifEmpty { "新对话" },
+                                            stripMentionProtocolForDisplay(s.title).ifEmpty { "新对话" },
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             fontSize = 14.5.sp,
@@ -2847,7 +2847,7 @@ fun ChatHome(
         ) {
             Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 26.dp)) {
                 Text(
-                    if (renaming) "重命名会话" else s.title.ifEmpty { "新对话" },
+                    if (renaming) "重命名会话" else stripMentionProtocolForDisplay(s.title).ifEmpty { "新对话" },
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
                     color = Brand.Muted,
@@ -3373,8 +3373,12 @@ private fun ChatQueueBar(
             ) {
                 Box(Modifier.size(5.dp).background(Brand.Lavender, CircleShape))
                 Spacer(Modifier.width(8.dp))
+                val queueDisplay = remember(task.content) {
+                    val raw = task.content.trim()
+                    if (raw.isEmpty()) androidx.compose.ui.text.AnnotatedString("排队消息") else buildMentionStyledText(raw)
+                }
                 Text(
-                    task.content.trim().ifEmpty { "排队消息" },
+                    queueDisplay,
                     fontSize = 13.sp,
                     color = Brand.InkSoft,
                     maxLines = if (expanded) Int.MAX_VALUE else 1,
@@ -3525,8 +3529,10 @@ fun MessageRow(
                     .padding(horizontal = 14.dp, vertical = 10.dp)
             ) {
                 val text = m.content.replace(Regex("!\\[[^\\]]*]\\([^)]*\\)"), "").trim()
-                if (text.isNotEmpty() && text != "（见图片）") {
-                    val isLongUser = text.length > 420 || text.count { it == '\n' } > 12
+                val displayText = remember(text) { stripMentionProtocolForDisplay(text) }
+                val styledText = remember(text) { buildMentionStyledText(text) }
+                if (displayText.isNotEmpty() && displayText != "（见图片）") {
+                    val isLongUser = displayText.length > 420 || displayText.count { it == '\n' } > 12
                     var userExpanded by remember(m.id) { mutableStateOf(false) }
                     CollapsibleContentBox(
                         collapsible = isLongUser,
@@ -3536,15 +3542,15 @@ fun MessageRow(
                         collapsedMaxHeight = 220.dp
                     ) {
                         if (onLongPress != null) {
-                            Text(text, fontSize = 15.sp, lineHeight = 22.sp, color = Brand.Ink)
+                            Text(styledText, fontSize = 15.sp, lineHeight = 22.sp, color = Brand.Ink)
                         } else {
                             SelectionContainer {
-                                Text(text, fontSize = 15.sp, lineHeight = 22.sp, color = Brand.Ink)
+                                Text(styledText, fontSize = 15.sp, lineHeight = 22.sp, color = Brand.Ink)
                             }
                         }
                     }
                 }
-                val hasText = text.isNotEmpty() && text != "（见图片）"
+                val hasText = displayText.isNotEmpty() && displayText != "（见图片）"
                 val imgs = m.atts.filter { it.isImage() }
                 if (imgs.isNotEmpty()) {
                     Box(Modifier.padding(top = if (hasText) 8.dp else 0.dp)) { MediaGallery(api, imgs.map { it.toMediaRef() }) }
@@ -3618,7 +3624,7 @@ fun MessageRow(
                         Modifier.pressOutset(6.dp, 4.dp, RoundedCornerShape(6.dp)) {
                             msgView.tickHaptic()
                             val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cm.setPrimaryClip(ClipData.newPlainText("reply", cleaned))
+                            cm.setPrimaryClip(ClipData.newPlainText("reply", stripMentionProtocolForDisplay(cleaned)))
                             copied = true
                             AppState.showToast("已复制")
                         },

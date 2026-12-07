@@ -421,7 +421,7 @@ private fun FloatHubContent(
                                             Column(Modifier.weight(1f)) {
                                                 Text(a.name, color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                 if (latest != null) {
-                                                    Text("续聊 · ${latest.title.ifEmpty { "最近会话" }}", color = Color(0xFF7F8696), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    Text("续聊 · ${stripMentionProtocolForDisplay(latest.title).ifEmpty { "最近会话" }}", color = Color(0xFF7F8696), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                 }
                                             }
                                             if (sel) Icon(Icons.Default.Check, null, tint = Brand.Lavender, modifier = Modifier.size(16.dp))
@@ -490,7 +490,7 @@ private fun FloatHubContent(
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Column(Modifier.weight(1f)) {
-                                                Text(s.title.ifEmpty { "最近会话" }, color = Color.White, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text(stripMentionProtocolForDisplay(s.title).ifEmpty { "最近会话" }, color = Color.White, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                 Spacer(Modifier.height(2.dp))
                                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                                     Text(timeLabel(s.updatedAt), color = Color(0xFF7F8696), fontSize = 11.sp)
@@ -1152,7 +1152,7 @@ private fun SendConfirmSheet(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        s.title.ifEmpty { "最近会话" },
+                                        stripMentionProtocolForDisplay(s.title).ifEmpty { "最近会话" },
                                         fontSize = 13.5.sp,
                                         color = if (sel) Brand.Navy else Brand.Ink,
                                         maxLines = 1,

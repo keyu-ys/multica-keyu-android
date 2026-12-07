@@ -684,7 +684,7 @@ private fun SwipeableFeedSessionCard(
                     // 第一行：会话标题 + 右上角时间（与左侧边栏一致：未读 SemiBold + Brand.Navy 圆点，已读 Medium 深墨黑）
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            session.title.ifEmpty { "新对话" },
+                            stripMentionProtocolForDisplay(session.title).ifEmpty { "新对话" },
                             fontSize = 15.sp,
                             fontWeight = if (isProminent) FontWeight.SemiBold else FontWeight.Medium,
                             color = Brand.Ink,

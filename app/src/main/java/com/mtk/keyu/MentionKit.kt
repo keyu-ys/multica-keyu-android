@@ -22,13 +22,19 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.LinkInteractionListener
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -47,6 +53,7 @@ internal data class MentionTarget(
 
 internal val MENTION_LINK_RE = Regex("\\[([^\\]]+)]\\(mention://(agent|squad|member|all)/([0-9a-fA-F-]+|all)\\)")
 internal val ANY_MENTION_LINK_RE = Regex("\\[([^\\]]+)]\\(mention://([a-zA-Z0-9_-]+)/([^)\\s]+)\\)")
+private val TRUNCATED_MENTION_TAIL_RE = Regex("\\[([^\\]]+)]\\(mention://[^)]*$")
 
 /**
  * 解析输入框光标前正在输入的 `@` 查询词：
@@ -116,15 +123,63 @@ internal fun resolveMentionsForProtocol(
 
 /**
  * 将含 `[@名称](mention://type/id)` 或 `[TASK-123](mention://issue/id)` 的文本还原为干净的可读文本，
- * 供复制、引用回复、重新编辑、新会话自动标题等场景使用，杜绝露出原始协议串。
+ * 供复制、引用回复、重新编辑、会话标题等场景使用，杜绝露出原始协议串（兼容被服务端截断的残缺尾部）。
  */
 internal fun stripMentionProtocolForDisplay(rawText: String): String {
     if (!rawText.contains("](mention://")) return rawText
-    return ANY_MENTION_LINK_RE.replace(rawText) { m ->
+    val clean = ANY_MENTION_LINK_RE.replace(rawText) { m ->
         val label = m.groupValues[1]
         val type = m.groupValues[2].lowercase()
         val isEntity = type == "issue" || type == "doc" || type == "project"
         if (isEntity || label.startsWith("@")) label else "@$label"
+    }
+    return if (clean.contains("](mention://")) {
+        TRUNCATED_MENTION_TAIL_RE.replace(clean) { m ->
+            val label = m.groupValues[1]
+            if (label.startsWith("@")) label else "@$label"
+        }
+    } else clean
+}
+
+/**
+ * 将含 `[@名称](mention://type/id)` 或 `[TASK-123](mention://issue/id)` 的纯文本渲染为带钴蓝高亮的 AnnotatedString，
+ * 供聊天用户气泡、排队消息栏等非 Markdown 文本场景使用，避免露出原始协议串。
+ */
+internal fun buildMentionStyledText(rawText: String): AnnotatedString {
+    if (!rawText.contains("](mention://")) return AnnotatedString(rawText)
+    val mentionStyle = SpanStyle(
+        color = Color(0xFF2B5CE6),
+        fontWeight = FontWeight.Medium
+    )
+    return buildAnnotatedString {
+        var idx = 0
+        ANY_MENTION_LINK_RE.findAll(rawText).forEach { m ->
+            if (m.range.first > idx) {
+                append(rawText.substring(idx, m.range.first))
+            }
+            val rawLabel = m.groupValues[1]
+            val type = m.groupValues[2].lowercase()
+            val id = m.groupValues[3]
+            val isIssueRef = type == "issue"
+            val isEntityRef = isIssueRef || type == "doc" || type == "project"
+            val display = if (isEntityRef || rawLabel.startsWith("@")) rawLabel else "@$rawLabel"
+            if (isIssueRef) {
+                val url = "mention://issue/$id"
+                withLink(
+                    LinkAnnotation.Clickable(
+                        tag = url,
+                        styles = TextLinkStyles(style = mentionStyle),
+                        linkInteractionListener = LinkInteractionListener { InAppLinkRouter.open(url) }
+                    )
+                ) { append(display) }
+            } else {
+                withStyle(mentionStyle) { append(display) }
+            }
+            idx = m.range.last + 1
+        }
+        if (idx < rawText.length) {
+            append(rawText.substring(idx))
+        }
     }
 }
 

@@ -130,7 +130,7 @@ class ReplyService : Service() {
 
                     android.util.Log.i("MFLOAT", "New reply detected sid=${s.id} bubble=${AppState.bubbleRunning.value} fg=${AppState.appInForeground} unread=${s.unread}")
                     AppState.workingStatus.value = null
-                    runCatching { Notify.reply(this@ReplyService, s.id, agentName, s.title, summary) }
+                    runCatching { Notify.reply(this@ReplyService, s.id, agentName, stripMentionProtocolForDisplay(s.title), summary) }
 
                     // 悬浮球开启且开启了气泡提醒 → 球变翠绿 ✓ 并弹出完成提醒气泡（切到其他 App 时也能即时看到）
                     if (AppState.bubbleRunning.value && prefs.getBoolean("bubble_alert", true) && !AppState.appInForeground) {
