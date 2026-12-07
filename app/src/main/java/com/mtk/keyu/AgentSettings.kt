@@ -167,11 +167,19 @@ fun AgentSettingsIconButton(
         runtime != null && !runtime.isOnline -> AmberDot
         else -> null
     }
+    val shape = CircleShape
     Box(
         modifier = modifier
-            .size(30.dp)
-            .clip(CircleShape)
-            .background(Color(0xFFF5F6F9))
+            .size(32.dp)
+            .shadow(
+                elevation = 2.dp,
+                shape = shape,
+                ambientColor = Brand.CardAmbient,
+                spotColor = Brand.CardSpot
+            )
+            .clip(shape)
+            .background(Color.White)
+            .border(0.5.dp, Color(0x10181E3E), shape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {

@@ -16,6 +16,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -101,16 +102,25 @@ fun Avatar(
         }
     }
 
-    val fallbackBg = if (darkSurface) Color(0xFF232732) else Color(0xFFEEEFF3)
+    val fallbackBg = if (darkSurface) Color(0xFF232732) else Color(0xFFF3F4F8)
     val fallbackFg = if (darkSurface) Color(0xFFE6E9F0) else Brand.Ink
-    val ringColor = if (darkSurface) Color(0x26FFFFFF) else Color(0x14000000)
+    val ringColor = if (darkSurface) Color(0x26FFFFFF) else Color(0x14181E3E)
+    val porcelainLift = !darkSurface && size >= 28.dp
 
     Box(modifier.size(size)) {
         Box(
             Modifier
                 .fillMaxSize()
+                .then(
+                    if (porcelainLift) Modifier.shadow(
+                        elevation = 2.dp,
+                        shape = CircleShape,
+                        ambientColor = Brand.CardAmbient,
+                        spotColor = Brand.CardSpot
+                    ) else Modifier
+                )
                 .clip(CircleShape)
-                .background(fallbackBg)
+                .background(if (bmp != null && !darkSurface) Color.White else fallbackBg)
                 .border(0.6.dp, ringColor, CircleShape),
             contentAlignment = Alignment.Center
         ) {

@@ -415,7 +415,7 @@ internal fun MdBlockView(block: MdBlock, api: Api, atts: List<Att>) {
                     }
                     Text(
                         inline(block.text), fontSize = 15.sp, lineHeight = 23.sp,
-                        color = if (block.checked == true) Brand.Muted else Brand.Ink,
+                        color = if (block.checked == true) Brand.Muted else Brand.InkSoft,
                         textDecoration = if (block.checked == true) TextDecoration.LineThrough else null
                     )
                 }
@@ -426,10 +426,10 @@ internal fun MdBlockView(block: MdBlock, api: Api, atts: List<Att>) {
         is MdBlock.Paragraph -> {
             val pgyerUrls = remember(block.text) { extractPgyerUrlsInText(block.text) }
             if (pgyerUrls.isEmpty()) {
-                Text(inline(block.text), fontSize = 15.sp, lineHeight = 23.sp, color = Brand.Ink)
+                Text(inline(block.text), fontSize = 15.sp, lineHeight = 23.sp, color = Brand.InkSoft)
             } else {
                 Column {
-                    Text(inline(block.text), fontSize = 15.sp, lineHeight = 23.sp, color = Brand.Ink)
+                    Text(inline(block.text), fontSize = 15.sp, lineHeight = 23.sp, color = Brand.InkSoft)
                     pgyerUrls.forEach { pUrl -> PgyerApkCard(api = api, url = pUrl) }
                 }
             }

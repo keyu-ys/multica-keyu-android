@@ -1467,7 +1467,7 @@ internal fun InboxCard(
                     .fillMaxWidth()
                     .padding(
                         horizontal = if (cardStyle) 13.dp else 16.dp,
-                        vertical = if (cardStyle) 11.5.dp else 12.dp
+                        vertical = if (cardStyle) 11.5.dp else 13.5.dp
                     ),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1558,7 +1558,7 @@ internal fun InboxCard(
                         color = if (unread && !muted) Brand.Navy else Brand.Subtle,
                         maxLines = 1,
                         softWrap = false,
-                        style = TextStyle(platformStyle = noFontPad)
+                        style = TextStyle(platformStyle = noFontPad, fontFeatureSettings = "tnum")
                     )
                 }
                 Spacer(Modifier.height(5.dp))
@@ -1594,18 +1594,18 @@ internal fun InboxCard(
                             }
                             Box(
                                 Modifier
-                                    .clip(RoundedCornerShape(5.dp))
-                                    .background(if (highlightReview) Color(0xFFEEF2FF) else Color(0xFFF0F3FA))
-                                    .padding(horizontal = 5.5.dp, vertical = 1.5.dp)
+                                    .clip(CircleShape)
+                                    .background(if (highlightReview) Color(0xFFECEFFA) else Brand.AgentBadgeBg)
+                                    .padding(horizontal = 7.dp, vertical = 2.dp)
                             ) {
                                 Text(
                                     pillLabel,
                                     fontSize = 10.5.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = if (highlightReview) Color(0xFF3B5BFF) else Brand.Navy,
+                                    color = if (highlightReview) Brand.Navy else Brand.AgentBadgeFg,
                                     maxLines = 1,
                                     softWrap = false,
-                                    style = TextStyle(platformStyle = noFontPad)
+                                    style = TextStyle(platformStyle = noFontPad, fontFeatureSettings = "tnum")
                                 )
                             }
                             Spacer(Modifier.width(6.dp))
@@ -1647,7 +1647,7 @@ internal fun InboxCard(
             if (!cardStyle) {
                 HorizontalDivider(
                     modifier = Modifier.padding(start = 72.dp, end = 16.dp),
-                    color = Color(0xFFF0F1F4),
+                    color = Brand.Hairline,
                     thickness = 0.5.dp
                 )
             }
@@ -2766,7 +2766,7 @@ fun IssueScreen(
                     )
                 }
             }
-            HorizontalDivider(color = Brand.Border, thickness = 0.5.dp)
+            HorizontalDivider(color = Brand.Hairline, thickness = 0.5.dp)
 
             if (error.isNotEmpty() && allWithLocal.isNotEmpty()) {
                 Box(
@@ -2785,7 +2785,7 @@ fun IssueScreen(
                 Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .background(Brand.SurfaceAlt)
+                    .background(Brand.CanvasWork)
                     .pointerInput(Unit) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -2846,8 +2846,8 @@ fun IssueScreen(
                             state = listState,
                             modifier = Modifier.fillMaxSize().nestedScroll(dismissOnScroll),
                             reverseLayout = true,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
                             // 对话流最底端（reverseLayout 顶部项）：实时运行中思考与工具步骤 + 吐字预览（支持多智能体并行）
                             if (activeTasks.isNotEmpty()) {
@@ -3075,9 +3075,21 @@ fun IssueScreen(
                                     .graphicsLayer { alpha = topFadeAlpha }
                                     .background(
                                         Brush.verticalGradient(
-                                            0f to Brand.SurfaceAlt,
-                                            0.50f to Brand.SurfaceAlt.copy(alpha = 0.88f),
-                                            1f to Brand.SurfaceAlt.copy(alpha = 0f)
+                                            0f to Brand.CanvasWork,
+                                            0.50f to Brand.CanvasWork.copy(alpha = 0.88f),
+                                            1f to Brand.CanvasWork.copy(alpha = 0f)
+                                        )
+                                    )
+                            )
+                        } else if (listState.canScrollForward) {
+                            Box(
+                                Modifier
+                                    .align(Alignment.TopCenter)
+                                    .fillMaxWidth()
+                                    .height(14.dp)
+                                    .background(
+                                        Brush.verticalGradient(
+                                            listOf(Brand.CanvasWork, Brand.CanvasWork.copy(alpha = 0f))
                                         )
                                     )
                             )
@@ -3606,13 +3618,15 @@ fun IssueScreen(
                     Box(
                         Modifier
                             .weight(1f)
-                            .heightIn(min = 36.dp)
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(Brand.Surface, RoundedCornerShape(18.dp))
+                            .heightIn(min = 38.dp)
+                            .shadow(2.5.dp, RoundedCornerShape(20.dp), ambientColor = Brand.CardAmbient, spotColor = Brand.CardSpot)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(Color.White, RoundedCornerShape(20.dp))
+                            .border(0.5.dp, Color(0x10181E3E), RoundedCornerShape(20.dp))
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                                 focusAndShowKeyboard()
                             }
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                            .padding(horizontal = 14.dp, vertical = 9.dp),
                         contentAlignment = Alignment.CenterStart
                     ) {
                         if (input.isEmpty()) Text(placeholder, fontSize = 13.5.sp, color = Brand.Subtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -3639,7 +3653,7 @@ fun IssueScreen(
                         Modifier
                             .size(34.dp)
                             .clip(CircleShape)
-                            .background(if (mentionPanelOpen) Color(0xFF3370FF) else Color(0xFFEDF3FF))
+                            .background(if (mentionPanelOpen) Brand.Navy else Brand.AtPillBg)
                             .clickable {
                                 if (mentionPanelOpen) {
                                     showMentionPicker = false
@@ -3656,7 +3670,7 @@ fun IssueScreen(
                             "@",
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (mentionPanelOpen) Color.White else Color(0xFF2B5CE6),
+                            color = if (mentionPanelOpen) Color.White else Brand.AtPillFg,
                             style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
                         )
                     }
@@ -4204,6 +4218,23 @@ fun IssueScreen(
 }
 
 @Composable
+private fun DrawerGroupCard(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val shape = RoundedCornerShape(18.dp)
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .shadow(2.5.dp, shape, ambientColor = Brand.CardAmbient, spotColor = Brand.CardSpot)
+            .clip(shape)
+            .background(Color.White)
+            .border(0.5.dp, Color(0x0A181E3E), shape),
+        content = content
+    )
+}
+
+@Composable
 private fun IssueRightDrawer(
     visible: Boolean,
     api: Api,
@@ -4245,7 +4276,7 @@ private fun IssueRightDrawer(
                     .fillMaxWidth(0.84f)
                     .widthIn(max = 320.dp)
                     .shadow(18.dp)
-                    .background(Color.White)
+                    .background(Brand.CanvasWork)
                     .systemBarsPadding()
                     .pointerInput(drawerGuard) {
                         val closePx = 56.dp.toPx()
@@ -4277,22 +4308,27 @@ private fun IssueRightDrawer(
                 ) {
                     Text("任务信息", fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, color = Brand.Ink, modifier = Modifier.weight(1f))
                     if (iss != null && iss.identifier.isNotEmpty()) {
-                        Text(iss.identifier, fontSize = 11.5.sp, color = Brand.Subtle)
+                        Text(
+                            iss.identifier,
+                            fontSize = 11.5.sp,
+                            color = Brand.Subtle,
+                            style = TextStyle(fontFeatureSettings = "tnum")
+                        )
                         Spacer(Modifier.width(4.dp))
                     }
                     IconButton(onClick = onDismiss, modifier = Modifier.size(34.dp)) {
                         Icon(Icons.Default.Close, "关闭", tint = Brand.Muted, modifier = Modifier.size(18.dp))
                     }
                 }
-                HorizontalDivider(color = Brand.Border, thickness = 0.5.dp)
+                HorizontalDivider(color = Brand.Hairline, thickness = 0.5.dp)
 
                 Column(
                     Modifier
                         .weight(1f)
                         .fillMaxWidth()
                         .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(18.dp)
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     if (iss != null) {
                         // 状态胶囊 + 一键结单舱（支持 6 态切换、验收秒结与总单未结子单连带收口）
@@ -4325,6 +4361,8 @@ private fun IssueRightDrawer(
                             else -> Brand.Muted
                         }
 
+                        DrawerGroupCard(Modifier.padding(0.dp)) {
+                            Column(Modifier.fillMaxWidth().padding(13.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
                         Column(Modifier.fillMaxWidth()) {
                             Row(
                                 Modifier.fillMaxWidth(),
@@ -4334,8 +4372,7 @@ private fun IssueRightDrawer(
                                 Row(
                                     Modifier
                                         .clip(CircleShape)
-                                        .background(Brand.SurfaceAlt)
-                                        .border(0.75.dp, Color(0xFFE1E5F0), CircleShape)
+                                        .background(Color(0xFFF3F4FA))
                                         .clickable(enabled = !isUpdatingSelf) {
                                             pickerOpen = !pickerOpen
                                             cascadeOpen = false
@@ -4523,12 +4560,12 @@ private fun IssueRightDrawer(
                                                 Row(
                                                     Modifier
                                                         .weight(1f)
-                                                        .clip(RoundedCornerShape(9.dp))
-                                                        .background(if (sel) Color(0xFFEEF2FF) else Brand.SurfaceAlt)
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .background(if (sel) Brand.AgentBadgeBg else Brand.SurfaceAlt)
                                                         .border(
-                                                            width = if (sel) 1.dp else 0.6.dp,
-                                                            color = if (sel) Color(0xFF3B5BFF) else Color(0xFFE4E8F2),
-                                                            shape = RoundedCornerShape(9.dp)
+                                                            width = if (sel) 1.dp else 0.5.dp,
+                                                            color = if (sel) Brand.Navy.copy(alpha = 0.45f) else Color(0x10181E3E),
+                                                            shape = RoundedCornerShape(10.dp)
                                                         )
                                                         .clickable {
                                                             pickerOpen = false
@@ -4579,8 +4616,8 @@ private fun IssueRightDrawer(
                             Box(
                                 Modifier
                                     .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(Color(0xFFEEF2FF))
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(Brand.AgentBadgeBg)
                                     .clickable { if (inFlowMap) onEnterOriginChat() else onOpenFlowMap() }
                                     .padding(vertical = 8.dp),
                                 contentAlignment = Alignment.Center
@@ -4616,8 +4653,8 @@ private fun IssueRightDrawer(
                             Box(
                                 Modifier
                                     .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (copiedUrl) Brand.SuccessSoft else Brand.Surface)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(if (copiedUrl) Brand.SuccessSoft else Color(0xFFF4F5FA))
                                     .clickable {
                                         val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                                         cm.setPrimaryClip(android.content.ClipData.newPlainText("issue_link", issueUrl))
@@ -4639,32 +4676,42 @@ private fun IssueRightDrawer(
                                 }
                             }
                         }
+                            }
+                        }
 
                         // 参与者头像墙
                         if (participants.isNotEmpty()) {
                             Column {
-                                Text("参与者（${participants.size}）", fontSize = 11.5.sp, color = Brand.Subtle, fontWeight = FontWeight.Medium)
-                                Spacer(Modifier.height(8.dp))
-                                val partScroll = rememberScrollState()
-                                Row(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .claimHorizontalGestures(enabled = partScroll.maxValue > 0)
-                                        .horizontalScroll(partScroll),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    participants.forEach { p ->
-                                        Column(Modifier.width(52.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                            ActorAvatar(p.type, p.id, p.name, p.avatarUrl, size = 34.dp)
-                                            Spacer(Modifier.height(4.dp))
-                                            Text(
-                                                p.name,
-                                                fontSize = 10.5.sp,
-                                                color = Brand.InkSoft,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                textAlign = TextAlign.Center
-                                            )
+                                Text(
+                                    "参与者（${participants.size}）",
+                                    fontSize = 11.5.sp,
+                                    color = Brand.Muted,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(start = 4.dp, bottom = 6.dp)
+                                )
+                                DrawerGroupCard {
+                                    val partScroll = rememberScrollState()
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .claimHorizontalGestures(enabled = partScroll.maxValue > 0)
+                                            .horizontalScroll(partScroll)
+                                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        participants.forEach { p ->
+                                            Column(Modifier.width(52.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                                ActorAvatar(p.type, p.id, p.name, p.avatarUrl, size = 34.dp, badgeSurfaceColor = Color.White)
+                                                Spacer(Modifier.height(5.dp))
+                                                Text(
+                                                    p.name,
+                                                    fontSize = 10.5.sp,
+                                                    color = Brand.InkSoft,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    textAlign = TextAlign.Center
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -4676,8 +4723,8 @@ private fun IssueRightDrawer(
                             val desc = iss.description.trim()
                             val descLong = remember(desc) { desc.length > 260 || desc.count { it == '\n' } > 7 }
                             var descExpanded by remember(iss.id, desc.length) { mutableStateOf(false) }
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text("任务说明", fontSize = 11.5.sp, color = Brand.Subtle, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                            Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("任务说明", fontSize = 11.5.sp, color = Brand.Muted, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                                 if (descLong && descExpanded) {
                                     Text(
                                         "收起",
@@ -4688,27 +4735,22 @@ private fun IssueRightDrawer(
                                     )
                                 }
                             }
-                            Spacer(Modifier.height(6.dp))
-                            Box(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(Brand.SurfaceAlt)
-                                    .padding(12.dp)
-                            ) {
-                                if (desc.isBlank()) {
-                                    Text("暂无说明", fontSize = 12.5.sp, color = Brand.Subtle)
-                                } else {
-                                    CollapsibleContentBox(
-                                        collapsible = descLong,
-                                        expanded = descExpanded,
-                                        onToggle = { descExpanded = !descExpanded },
-                                        fadeColor = Brand.SurfaceAlt,
-                                        collapsedMaxHeight = 180.dp,
-                                        expandLabel = "展开全部说明",
-                                        collapseLabel = "收起说明"
-                                    ) {
-                                        SelectionContainer { Markdown(desc, api = api) }
+                            DrawerGroupCard {
+                                Box(Modifier.fillMaxWidth().padding(14.dp)) {
+                                    if (desc.isBlank()) {
+                                        Text("暂无说明", fontSize = 12.5.sp, color = Brand.Subtle)
+                                    } else {
+                                        CollapsibleContentBox(
+                                            collapsible = descLong,
+                                            expanded = descExpanded,
+                                            onToggle = { descExpanded = !descExpanded },
+                                            fadeColor = Color.White,
+                                            collapsedMaxHeight = 180.dp,
+                                            expandLabel = "展开全部说明",
+                                            collapseLabel = "收起说明"
+                                        ) {
+                                            SelectionContainer { Markdown(desc, api = api) }
+                                        }
                                     }
                                 }
                             }
@@ -4716,42 +4758,51 @@ private fun IssueRightDrawer(
 
                         // 产物与文件（文件较多时默认展示前 4 项，支持一键展开/收起）
                         Column {
-                            Text("产物与文件（${attachments.size}）", fontSize = 11.5.sp, color = Brand.Subtle, fontWeight = FontWeight.Medium)
-                            Spacer(Modifier.height(6.dp))
-                            if (attachments.isEmpty()) {
-                                Text("暂无文件或图片产物", fontSize = 12.sp, color = Brand.Subtle)
-                            } else {
-                                val imgs = attachments.filter { it.isImage() }
-                                val files = attachments.filterNot { it.isImage() }
-                                var filesExpanded by remember(iss.id, files.size) { mutableStateOf(false) }
-                                val shownFiles = if (filesExpanded || files.size <= 4) files else files.take(4)
-                                if (imgs.isNotEmpty()) {
-                                    MediaGallery(api, imgs.map { it.toMediaRef() })
-                                    if (files.isNotEmpty()) Spacer(Modifier.height(8.dp))
-                                }
-                                shownFiles.forEach { a ->
-                                    when {
-                                        a.isVideo() -> VideoCard(api, a.toMediaRef())
-                                        a.name.endsWith(".apk", true) -> ApkCard(api, a)
-                                        else -> FileAttachmentCard(api, a)
+                            Text(
+                                "产物与文件（${attachments.size}）",
+                                fontSize = 11.5.sp,
+                                color = Brand.Muted,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(start = 4.dp, bottom = 6.dp)
+                            )
+                            DrawerGroupCard {
+                                Column(Modifier.fillMaxWidth().padding(14.dp)) {
+                                    if (attachments.isEmpty()) {
+                                        Text("暂无文件或图片产物", fontSize = 12.sp, color = Brand.Subtle)
+                                    } else {
+                                        val imgs = attachments.filter { it.isImage() }
+                                        val files = attachments.filterNot { it.isImage() }
+                                        var filesExpanded by remember(iss.id, files.size) { mutableStateOf(false) }
+                                        val shownFiles = if (filesExpanded || files.size <= 4) files else files.take(4)
+                                        if (imgs.isNotEmpty()) {
+                                            MediaGallery(api, imgs.map { it.toMediaRef() })
+                                            if (files.isNotEmpty()) Spacer(Modifier.height(8.dp))
+                                        }
+                                        shownFiles.forEach { a ->
+                                            when {
+                                                a.isVideo() -> VideoCard(api, a.toMediaRef())
+                                                a.name.endsWith(".apk", true) -> ApkCard(api, a)
+                                                else -> FileAttachmentCard(api, a)
+                                            }
+                                            Spacer(Modifier.height(6.dp))
+                                        }
+                                        if (files.size > 4) {
+                                            Text(
+                                                if (filesExpanded) "收起文件" else "展开其余 ${files.size - 4} 个文件",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = Brand.Navy,
+                                                modifier = Modifier
+                                                    .padding(top = 2.dp)
+                                                    .pressOutset(6.dp, 3.dp, RoundedCornerShape(7.dp)) { filesExpanded = !filesExpanded }
+                                            )
+                                        }
                                     }
-                                    Spacer(Modifier.height(6.dp))
-                                }
-                                if (files.size > 4) {
-                                    Text(
-                                        if (filesExpanded) "收起文件" else "展开其余 ${files.size - 4} 个文件",
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = Brand.Navy,
-                                        modifier = Modifier
-                                            .padding(top = 2.dp)
-                                            .pressOutset(6.dp, 3.dp, RoundedCornerShape(7.dp)) { filesExpanded = !filesExpanded }
-                                    )
                                 }
                             }
                         }
 
-                        // 子任务（超过 5 项默认折叠，支持行内速结与一键展开/收起）
+                        // 子任务（超过 5 项默认折叠，分组白卡 + 缩进发丝线 + 行内速结）
                         Column {
                             val doneChildCount = remember(children) {
                                 children.count { it.status == "done" || it.status == "cancelled" }
@@ -4759,101 +4810,117 @@ private fun IssueRightDrawer(
                             Text(
                                 if (children.isEmpty()) "子任务（0）" else "子任务（$doneChildCount/${children.size} 已完结）",
                                 fontSize = 11.5.sp,
-                                color = Brand.Subtle,
-                                fontWeight = FontWeight.Medium
+                                color = Brand.Muted,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(start = 4.dp, bottom = 6.dp)
                             )
-                            Spacer(Modifier.height(6.dp))
-                            if (children.isEmpty()) {
-                                Text("暂无子任务", fontSize = 12.sp, color = Brand.Subtle)
-                            } else {
-                                var childrenExpanded by remember(iss.id, children.size) { mutableStateOf(false) }
-                                val shownChildren = if (childrenExpanded || children.size <= 5) children else children.take(5)
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    shownChildren.forEach { c ->
-                                        val cActor = if (c.assigneeId.isNotEmpty()) WorkText.actorName(c.assigneeType, c.assigneeId) else ""
-                                        val cAvatar = if (c.assigneeId.isNotEmpty()) WorkText.actorAvatar(c.assigneeType, c.assigneeId) else null
-                                        val cClosed = c.status == "done" || c.status == "cancelled"
-                                        val cUpdating = c.id in statusUpdatingIds
-                                        Row(
-                                            Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(Brand.SurfaceAlt)
-                                                .clickable { onOpenChild(c) }
-                                                .padding(horizontal = 10.dp, vertical = 8.5.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            if (cActor.isNotEmpty()) {
-                                                ActorAvatar(
-                                                    actorType = c.assigneeType,
-                                                    actorId = c.assigneeId,
-                                                    name = cActor,
-                                                    avatarUrl = cAvatar,
-                                                    size = 20.dp,
-                                                    badgeSurfaceColor = Brand.SurfaceAlt
+                            DrawerGroupCard {
+                                if (children.isEmpty()) {
+                                    Text(
+                                        "暂无子任务",
+                                        fontSize = 12.sp,
+                                        color = Brand.Subtle,
+                                        modifier = Modifier.padding(14.dp)
+                                    )
+                                } else {
+                                    var childrenExpanded by remember(iss.id, children.size) { mutableStateOf(false) }
+                                    val shownChildren = if (childrenExpanded || children.size <= 5) children else children.take(5)
+                                    Column(Modifier.fillMaxWidth()) {
+                                        shownChildren.forEachIndexed { idx, c ->
+                                            if (idx > 0) {
+                                                HorizontalDivider(
+                                                    modifier = Modifier.padding(start = 42.dp, end = 14.dp),
+                                                    color = Brand.Hairline,
+                                                    thickness = 0.5.dp
                                                 )
-                                                Spacer(Modifier.width(8.dp))
                                             }
-                                            Text(
-                                                c.title.ifEmpty { "（无标题）" },
-                                                fontSize = 13.sp,
-                                                color = if (cClosed) Brand.Muted else Brand.Ink,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            Spacer(Modifier.width(6.dp))
-                                            when {
-                                                cUpdating -> {
-                                                    MiniIndigoSpinner(12.dp)
-                                                    Spacer(Modifier.width(6.dp))
-                                                }
-                                                cClosed -> {
-                                                    Text(
-                                                        if (c.status == "cancelled") "已取消" else "已完成",
-                                                        fontSize = 10.8.sp,
-                                                        fontWeight = FontWeight.Medium,
-                                                        color = Brand.Subtle,
-                                                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                                            val cActor = if (c.assigneeId.isNotEmpty()) WorkText.actorName(c.assigneeType, c.assigneeId) else ""
+                                            val cAvatar = if (c.assigneeId.isNotEmpty()) WorkText.actorAvatar(c.assigneeType, c.assigneeId) else null
+                                            val cClosed = c.status == "done" || c.status == "cancelled"
+                                            val cUpdating = c.id in statusUpdatingIds
+                                            Row(
+                                                Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable { onOpenChild(c) }
+                                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                if (cActor.isNotEmpty()) {
+                                                    ActorAvatar(
+                                                        actorType = c.assigneeType,
+                                                        actorId = c.assigneeId,
+                                                        name = cActor,
+                                                        avatarUrl = cAvatar,
+                                                        size = 20.dp,
+                                                        badgeSurfaceColor = Color.White
                                                     )
-                                                    Spacer(Modifier.width(4.dp))
+                                                    Spacer(Modifier.width(8.dp))
                                                 }
-                                                else -> {
-                                                    Row(
-                                                        Modifier
-                                                            .clip(CircleShape)
-                                                            .background(Color(0xFFEEF2FF))
-                                                            .border(0.7.dp, Color(0xFF3B5BFF).copy(alpha = 0.25f), CircleShape)
-                                                            .clickable { onQuickCloseChild(c) }
-                                                            .padding(horizontal = 8.dp, vertical = 3.5.dp),
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(2.5.dp)
-                                                    ) {
-                                                        AppIcons.Check(Color(0xFF3B5BFF), 10.5.dp)
+                                                Text(
+                                                    c.title.ifEmpty { "（无标题）" },
+                                                    fontSize = 13.sp,
+                                                    color = if (cClosed) Brand.Muted else Brand.Ink,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                Spacer(Modifier.width(6.dp))
+                                                when {
+                                                    cUpdating -> {
+                                                        MiniIndigoSpinner(12.dp)
+                                                        Spacer(Modifier.width(6.dp))
+                                                    }
+                                                    cClosed -> {
                                                         Text(
-                                                            "结单",
+                                                            if (c.status == "cancelled") "已取消" else "已完成",
                                                             fontSize = 10.8.sp,
-                                                            fontWeight = FontWeight.SemiBold,
-                                                            color = Color(0xFF3B5BFF),
+                                                            fontWeight = FontWeight.Medium,
+                                                            color = Brand.Subtle,
                                                             style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
                                                         )
+                                                        Spacer(Modifier.width(4.dp))
                                                     }
-                                                    Spacer(Modifier.width(4.dp))
+                                                    else -> {
+                                                        Row(
+                                                            Modifier
+                                                                .clip(CircleShape)
+                                                                .background(Brand.AgentBadgeBg)
+                                                                .clickable { onQuickCloseChild(c) }
+                                                                .padding(horizontal = 8.5.dp, vertical = 3.5.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(2.5.dp)
+                                                        ) {
+                                                            AppIcons.Check(Brand.Navy, 10.5.dp)
+                                                            Text(
+                                                                "结单",
+                                                                fontSize = 10.8.sp,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                color = Brand.Navy,
+                                                                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                                                            )
+                                                        }
+                                                        Spacer(Modifier.width(4.dp))
+                                                    }
                                                 }
+                                                AppIcons.ChevronRight(Brand.Subtle, 15.dp)
                                             }
-                                            AppIcons.ChevronRight(Brand.Subtle, 15.dp)
                                         }
-                                    }
-                                    if (children.size > 5) {
-                                        Text(
-                                            if (childrenExpanded) "收起子任务" else "展开其余 ${children.size - 5} 个子任务",
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            color = Brand.Navy,
-                                            modifier = Modifier
-                                                .padding(top = 2.dp)
-                                                .pressOutset(6.dp, 3.dp, RoundedCornerShape(7.dp)) { childrenExpanded = !childrenExpanded }
-                                        )
+                                        if (children.size > 5) {
+                                            HorizontalDivider(
+                                                modifier = Modifier.padding(horizontal = 14.dp),
+                                                color = Brand.Hairline,
+                                                thickness = 0.5.dp
+                                            )
+                                            Text(
+                                                if (childrenExpanded) "收起子任务" else "展开其余 ${children.size - 5} 个子任务",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = Brand.Navy,
+                                                modifier = Modifier
+                                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                                                    .pressOutset(6.dp, 3.dp, RoundedCornerShape(7.dp)) { childrenExpanded = !childrenExpanded }
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -4943,16 +5010,17 @@ private fun CommentItem(
         mine -> {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
                 Box(Modifier.widthIn(max = 280.dp)) { quote() }
-                val bubbleShape = RoundedCornerShape(18.dp, 18.dp, 5.dp, 18.dp)
+                val bubbleShape = RoundedCornerShape(19.dp, 19.dp, 6.dp, 19.dp)
                 Column(
                     Modifier.widthIn(max = 300.dp)
                         .clip(bubbleShape)
-                        .background(Color(0xFFEDF2FF), bubbleShape)
+                        .background(Brand.BubbleMeBrush, bubbleShape)
+                        .border(0.5.dp, Color(0x0D1B2550), bubbleShape)
                         .combinedClickable(
                             onClick = onTapContent,
                             onLongClick = triggerLongPress
                         )
-                        .padding(horizontal = 13.dp, vertical = 9.dp)
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
                 ) {
                     if (text.isNotEmpty() && text != "（见图片）") {
                         val isLongMine = text.length > 420 || text.count { it == '\n' } > 12
@@ -4961,7 +5029,7 @@ private fun CommentItem(
                             collapsible = isLongMine,
                             expanded = mineExpanded,
                             onToggle = { mineExpanded = !mineExpanded },
-                            fadeColor = Color(0xFFEDF2FF),
+                            fadeColor = Brand.BubbleMeFade,
                             collapsedMaxHeight = 220.dp
                         ) {
                             Markdown(e.content.trim(), api = api, atts = e.atts)
@@ -4983,24 +5051,26 @@ private fun CommentItem(
                     if (sendingHint) "发送中…" else timeLabel(e.createdAt),
                     fontSize = 10.5.sp,
                     color = if (sendingHint) Brand.Navy else Brand.Subtle,
+                    style = TextStyle(fontFeatureSettings = "tnum"),
                     modifier = Modifier.padding(top = 3.dp, end = 4.dp)
                 )
             }
         }
-        // 智能体消息卡片（极简卡片，长按弹出飞书风格底部操作卡）
+        // 智能体消息卡片（柔白大圆角卡片 + 宽漫射影，长按弹出飞书风格底部操作卡）
         isAgent -> {
-            val cardShape = RoundedCornerShape(12.dp)
+            val cardShape = RoundedCornerShape(18.dp)
             Column(
                 Modifier
                     .fillMaxWidth()
+                    .shadow(3.dp, cardShape, ambientColor = Brand.CardAmbient, spotColor = Brand.CardSpot)
                     .clip(cardShape)
                     .background(Color.White)
-                    .border(0.6.dp, Color(0xFFE6E9F2), cardShape)
+                    .border(0.5.dp, Color(0x0A181E3E), cardShape)
                     .combinedClickable(
                         onClick = onTapContent,
                         onLongClick = triggerLongPress
                     )
-                    .padding(start = 12.dp, end = 12.dp, top = 9.dp, bottom = 10.dp)
+                    .padding(start = 15.dp, end = 15.dp, top = 12.dp, bottom = 13.dp)
             ) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     val canMentionThisAgent = AppState.canInvokeAgent(e.actorId)
@@ -5011,29 +5081,36 @@ private fun CommentItem(
                                 else Modifier
                             )
                     ) {
-                        ActorAvatar("agent", e.actorId, name, avatarUrl, size = 22.dp)
+                        ActorAvatar("agent", e.actorId, name, avatarUrl, size = 24.dp)
                     }
-                    Spacer(Modifier.width(7.dp))
+                    Spacer(Modifier.width(8.dp))
                     Text(
                         foldDisplayName(name, 16),
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = Brand.Muted,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Brand.InkSoft,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(Modifier.width(5.dp))
+                    Spacer(Modifier.width(6.dp))
                     Text(
                         "智能体",
-                        fontSize = 9.5.sp,
-                        color = Color(0xFF5A6578),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Brand.AgentBadgeFg,
                         style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
                         modifier = Modifier
-                            .background(Color(0xFFF1F3FA), RoundedCornerShape(4.dp))
-                            .padding(horizontal = 4.dp, vertical = 1.5.dp)
+                            .clip(CircleShape)
+                            .background(Brand.AgentBadgeBg)
+                            .padding(horizontal = 6.5.dp, vertical = 2.dp)
                     )
                     Spacer(Modifier.weight(1f))
-                    Text(timeLabel(e.createdAt), fontSize = 10.5.sp, color = Brand.Subtle)
+                    Text(
+                        timeLabel(e.createdAt),
+                        fontSize = 10.5.sp,
+                        color = Brand.Subtle,
+                        style = TextStyle(fontFeatureSettings = "tnum")
+                    )
                 }
                 Spacer(Modifier.height(6.dp))
                 if (thinkingSummary != null && thinkingSummary.first.isNotEmpty()) {
@@ -5069,32 +5146,54 @@ private fun CommentItem(
                 }
             }
         }
-        // 同事发的群聊气泡（左对齐，长按弹出飞书风格底部操作卡）
+        // 同事或系统消息气泡（左对齐，真人同事用低饱和雾青底与智能体全宽白卡分层）
         else -> {
+            val isHuman = e.actorType == "member"
+            val colBg = if (isHuman) Brand.BubbleHumanBg else Color(0xFFFAFAFC)
+            val colBorder = if (isHuman) Color(0x0C1E5640) else Color(0x0E181E3E)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-                Box(Modifier.clip(CircleShape).clickable { onQuickMention(MentionTarget("member", e.actorId, name, avatarUrl)) }) {
+                Box(Modifier.clip(CircleShape).clickable(enabled = isHuman) { onQuickMention(MentionTarget("member", e.actorId, name, avatarUrl)) }) {
                     Avatar(name, avatarUrl, size = 32.dp)
                 }
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(9.dp))
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(name, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Brand.InkSoft)
+                        Text(name, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Brand.InkSoft)
+                        if (isHuman) {
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                "同事",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Brand.HumanBadgeFg,
+                                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(Brand.HumanBadgeBg)
+                                    .padding(horizontal = 6.5.dp, vertical = 2.dp)
+                            )
+                        }
                         Spacer(Modifier.width(6.dp))
-                        Text(timeLabel(e.createdAt), fontSize = 10.5.sp, color = Brand.Subtle)
+                        Text(
+                            timeLabel(e.createdAt),
+                            fontSize = 10.5.sp,
+                            color = Brand.Subtle,
+                            style = TextStyle(fontFeatureSettings = "tnum")
+                        )
                     }
-                    Spacer(Modifier.height(3.dp))
+                    Spacer(Modifier.height(4.dp))
                     quote()
-                    val bubbleShape = RoundedCornerShape(5.dp, 16.dp, 16.dp, 16.dp)
+                    val bubbleShape = RoundedCornerShape(6.dp, 19.dp, 19.dp, 19.dp)
                     Column(
                         Modifier.widthIn(max = 290.dp)
                             .clip(bubbleShape)
-                            .background(Color.White, bubbleShape)
-                            .border(0.5.dp, Brand.Border, bubbleShape)
+                            .background(colBg, bubbleShape)
+                            .border(0.5.dp, colBorder, bubbleShape)
                             .combinedClickable(
                                 onClick = onTapContent,
                                 onLongClick = triggerLongPress
                             )
-                            .padding(horizontal = 12.dp, vertical = 9.dp)
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
                     ) {
                         if (e.content.isNotBlank() || e.atts.isEmpty()) {
                             val colBody = e.content.trim().ifEmpty { "（空）" }
@@ -5104,7 +5203,7 @@ private fun CommentItem(
                                 collapsible = isLongCol,
                                 expanded = colExpanded,
                                 onToggle = { colExpanded = !colExpanded },
-                                fadeColor = Color.White,
+                                fadeColor = colBg,
                                 collapsedMaxHeight = 220.dp
                             ) {
                                 Markdown(colBody, api = api, atts = e.atts)
@@ -6162,7 +6261,7 @@ private fun TaskOriginStreamCard(
             "${foldDisplayName(WorkText.actorName(iss.creatorType, iss.creatorId), 10)} 发起"
         } else ""
     }
-    val cardShape = RoundedCornerShape(14.dp)
+    val cardShape = RoundedCornerShape(18.dp)
     val openSheet = {
         view.tickHaptic()
         onBeforeOpenSheet()
@@ -6172,17 +6271,18 @@ private fun TaskOriginStreamCard(
     Column(
         Modifier
             .fillMaxWidth()
+            .shadow(3.dp, cardShape, ambientColor = Brand.CardAmbient, spotColor = Brand.CardSpot)
             .clip(cardShape)
             .background(Color.White)
-            .border(0.7.dp, Color(0xFFE3E7F0), cardShape)
+            .border(0.5.dp, Color(0x0A181E3E), cardShape)
             .then(
                 if (long) Modifier.clickable(onClick = openSheet) else Modifier
             )
             .padding(
-                start = 13.dp,
-                end = 13.dp,
-                top = 11.dp,
-                bottom = if (long) 6.dp else 11.dp
+                start = 15.dp,
+                end = 15.dp,
+                top = 13.dp,
+                bottom = if (long) 8.dp else 13.dp
             )
     ) {
         Row(

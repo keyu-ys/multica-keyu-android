@@ -32,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -50,21 +51,39 @@ import androidx.compose.ui.window.PopupProperties
 import kotlinx.coroutines.channels.Channel
 import kotlin.math.roundToInt
 
-/** 极客单色克制色系：墨黑 + 纯白 + 冷中性灰，仅用 Logo 淡紫 #B2BEE2 / 深靛 #1B2550 作极轻点缀。 */
+/** 极客单色克制色系：墨黑 + 纯白 + 冷中性灰，仅用 Logo 淡紫 #B2BEE2 / 深靛 #1B2550 作极轻点缀，辅以 3%～4% 低饱和温润微色温层次。 */
 object Brand {
-    val Ink = Color(0xFF0C0D10)
-    val InkSoft = Color(0xFF2E323B)
+    val Ink = Color(0xFF12141C)
+    val InkSoft = Color(0xFF282C38)
     val Lavender = Color(0xFFB2BEE2)
     val LavenderSoft = Color(0xFFF1F3FA)
     val Navy = Color(0xFF1B2550)
     val Muted = Color(0xFF7B818E)
-    val Subtle = Color(0xFFA0A6B3)
+    val Subtle = Color(0xFFA6ACBA)
     val Surface = Color(0xFFF5F6F8)
-    val SurfaceAlt = Color(0xFFF8F9FB)
-    val Border = Color(0xFFE8EAEF)
+    val SurfaceAlt = Color(0xFFF6F6F9)
+    val Border = Color(0xFFECEEF4)
     val Success = Color(0xFF1E8E5A)
     val SuccessSoft = Color(0xFFEDF7F2)
     val Danger = Color(0xFFD63B30)
+
+    // 精修质感与微色温语义色
+    val CanvasChat = Color(0xFFFDFDFE)
+    val CanvasWork = Color(0xFFF6F6F9)
+    val BubbleMeStart = Color(0xFFFCF3F0)
+    val BubbleMeEnd = Color(0xFFEFF1FC)
+    val BubbleMeFade = Color(0xFFF5F2F7)
+    val BubbleHumanBg = Color(0xFFEEF6F2)
+    val HumanBadgeBg = Color(0xFFDCEEE5)
+    val HumanBadgeFg = Color(0xFF1E5640)
+    val AgentBadgeBg = Color(0xFFF2EFFA)
+    val AgentBadgeFg = Color(0xFF665E98)
+    val Hairline = Color(0x0E14182C)
+    val CardAmbient = Color(0x16181E3E)
+    val CardSpot = Color(0x1E181E3E)
+    val AtPillBg = Color(0x121E2854)
+    val AtPillFg = Color(0xFF2C3768)
+    val BubbleMeBrush: Brush = Brush.linearGradient(listOf(BubbleMeStart, BubbleMeEnd))
 }
 
 /** 清晰高对比的文本选中样式：通透浅蓝底 + 亮蓝水滴手柄，避免默认黑色主色 40% 透明叠在黑字上发灰发虚。 */

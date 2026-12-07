@@ -67,6 +67,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -1839,7 +1840,7 @@ fun ChatHome(
                     )
                 }
             } else {
-            Column(Modifier.fillMaxSize().background(Color.White)) {
+            Column(Modifier.fillMaxSize().background(Brand.CanvasChat)) {
             // 第二层（方案 A 双胶囊）：左切智能体，右看状态并直达轻量基础设置
             Row(
                 Modifier
@@ -1851,18 +1852,20 @@ fun ChatHome(
                 Row(
                     Modifier
                         .weight(1f, fill = false)
-                        .height(30.dp)
-                        .clip(RoundedCornerShape(15.dp))
-                        .background(Color(0xFFF5F6F9))
+                        .height(32.dp)
+                        .shadow(2.dp, CircleShape, ambientColor = Brand.CardAmbient, spotColor = Brand.CardSpot)
+                        .clip(CircleShape)
+                        .background(Color.White)
+                        .border(0.5.dp, Color(0x10181E3E), CircleShape)
                         .clickable { dismissKeyboard(); showAgentSheet = true }
-                        .padding(start = 4.dp, end = 8.dp),
+                        .padding(start = 5.dp, end = 9.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     AgentAvatar(
                         agent = currentAgent,
                         fallbackName = currentAgent?.name ?: "M",
                         size = 22.dp,
-                        badgeSurfaceColor = Color(0xFFF5F6F9)
+                        badgeSurfaceColor = Color.White
                     )
                     Spacer(Modifier.width(7.dp))
                     Text(
@@ -1924,13 +1927,28 @@ fun ChatHome(
                     if (!sessionCurtain) ChatSyncSkeleton()
                 } else if (msgs.isEmpty() && pendingLocalMsg == null && !waiting) {
                     if (sessionId.isEmpty() || (listSettledForSession == sessionId && !sessionCurtain)) {
-                        Column(
-                            Modifier.align(Alignment.Center).padding(horizontal = 32.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .drawBehind {
+                                    drawRect(
+                                        brush = Brush.radialGradient(
+                                            colors = listOf(Color(0x26FCE2D6), Color(0x18DCE2FC), Color.Transparent),
+                                            center = Offset(size.width * 0.48f, size.height * 0.44f),
+                                            radius = size.minDimension * 0.65f
+                                        )
+                                    )
+                                },
+                            contentAlignment = Alignment.Center
                         ) {
-                            BuddyMascot3D(size = 94.dp)
-                            Spacer(Modifier.height(6.dp))
-                            Text("有什么可以帮你？", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = Brand.Ink)
+                            Column(
+                                Modifier.padding(horizontal = 32.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                BuddyMascot3D(size = 94.dp)
+                                Spacer(Modifier.height(6.dp))
+                                Text("有什么可以帮你？", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = Brand.Ink)
+                            }
                         }
                     }
                 } else {
@@ -2057,6 +2075,16 @@ fun ChatHome(
                         item(key = "bottom_anchor") { Spacer(Modifier.height(1.dp)) }
                     }
 
+                    if (chatListReady && listState.canScrollBackward) {
+                        Box(
+                            Modifier
+                                .align(Alignment.TopCenter)
+                                .fillMaxWidth()
+                                .height(14.dp)
+                                .background(Brush.verticalGradient(listOf(Brand.CanvasChat, Color.Transparent)))
+                        )
+                    }
+
                     val botView = LocalView.current
                     val showBackToBottom = chatListReady && !isAtBottom && (msgs.isNotEmpty() || waiting)
                     // 未在底部时，正文在输入框上方渐隐，居中的「回到底部」按钮落在淡出区里，不再压字
@@ -2072,7 +2100,7 @@ fun ChatHome(
                                 .fillMaxWidth()
                                 .height(64.dp)
                                 .graphicsLayer { alpha = fadeAlpha }
-                                .background(Brush.verticalGradient(0f to Color.White.copy(alpha = 0f), 0.62f to Color.White, 1f to Color.White))
+                                .background(Brush.verticalGradient(0f to Brand.CanvasChat.copy(alpha = 0f), 0.62f to Brand.CanvasChat, 1f to Brand.CanvasChat))
                         )
                     }
                     androidx.compose.animation.AnimatedVisibility(
@@ -2454,9 +2482,10 @@ fun ChatHome(
                     Modifier
                         .fillMaxWidth()
                         .padding(start = 12.dp, end = 12.dp, top = 5.dp, bottom = if (!imeVisible && sessions.isNotEmpty()) 2.dp else 8.dp)
+                        .shadow(3.5.dp, RoundedCornerShape(26.dp), ambientColor = Brand.CardAmbient, spotColor = Brand.CardSpot)
                         .clip(RoundedCornerShape(26.dp))
-                        .background(Brand.Surface)
-                        .border(0.7.dp, Brand.Border, RoundedCornerShape(26.dp))
+                        .background(Color.White)
+                        .border(0.6.dp, Color(0x12181E3E), RoundedCornerShape(26.dp))
                         .clickable(enabled = !agentPermissionDenied, interactionSource = remember { MutableInteractionSource() }, indication = null) {
                             focusAndShowKeyboard()
                         }
@@ -2554,7 +2583,7 @@ fun ChatHome(
                                     .padding(bottom = 9.dp, end = 2.dp)
                                     .size(30.dp)
                                     .clip(CircleShape)
-                                    .background(if (chatMentionPanelOpen) Color(0xFF2B5CE6) else Color(0xFFEDF3FF))
+                                    .background(if (chatMentionPanelOpen) Brand.Navy else Brand.AtPillBg)
                                     .clickable {
                                         if (chatMentionPanelOpen) {
                                             showChatMentionPicker = false
@@ -2571,7 +2600,7 @@ fun ChatHome(
                                     "@",
                                     fontSize = 13.5.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = if (chatMentionPanelOpen) Color.White else Color(0xFF2B5CE6),
+                                    color = if (chatMentionPanelOpen) Color.White else Brand.AtPillFg,
                                     style = TextStyle(platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false))
                                 )
                             }
@@ -3518,7 +3547,8 @@ fun MessageRow(
                 Modifier
                     .widthIn(max = 304.dp)
                     .clip(bubbleShape)
-                    .background(Brand.LavenderSoft, bubbleShape)
+                    .background(Brand.BubbleMeBrush, bubbleShape)
+                    .border(0.5.dp, Color(0x0D1B2550), bubbleShape)
                     .then(
                         // 长按自己的消息：弹出 App 自己的操作菜单（复制 / 重新编辑 / 引用 / 分享），不再落到系统选字
                         if (onLongPress != null) Modifier.combinedClickable(
@@ -3538,14 +3568,14 @@ fun MessageRow(
                         collapsible = isLongUser,
                         expanded = userExpanded,
                         onToggle = { userExpanded = !userExpanded },
-                        fadeColor = Brand.LavenderSoft,
+                        fadeColor = Brand.BubbleMeFade,
                         collapsedMaxHeight = 220.dp
                     ) {
                         if (onLongPress != null) {
-                            Text(styledText, fontSize = 15.sp, lineHeight = 22.sp, color = Brand.Ink)
+                            Text(styledText, fontSize = 15.sp, lineHeight = 22.5.sp, color = Brand.InkSoft)
                         } else {
                             SelectionContainer {
-                                Text(styledText, fontSize = 15.sp, lineHeight = 22.sp, color = Brand.Ink)
+                                Text(styledText, fontSize = 15.sp, lineHeight = 22.5.sp, color = Brand.InkSoft)
                             }
                         }
                     }

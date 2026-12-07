@@ -1323,18 +1323,18 @@ internal fun ReplyDigestView(
             }
         }
 
-        // 待决策区：极简浅灰容器 + 选项左侧单选圆环/勾选视觉暗示（不写任何操作解释文案）
+        // 待决策区：极简柔白容器 + 选项左侧单选圆环/勾选视觉暗示（不写任何操作解释文案）
         if (digest.decisions.isNotEmpty()) {
-            val boxShape = RoundedCornerShape(14.dp)
+            val boxShape = RoundedCornerShape(16.dp)
             val chosenCount = digest.decisions.count { picked.containsKey(it.id) }
             Column(
                 Modifier
                     .fillMaxWidth()
                     .padding(top = 2.dp)
                     .clip(boxShape)
-                    .background(Color(0xFFF5F6FA))
-                    .border(0.5.dp, Color(0xFFEAEDF3), boxShape)
-                    .padding(horizontal = 13.dp, vertical = 11.dp)
+                    .background(Color(0xFFF6F6FA))
+                    .border(0.5.dp, Color(0x0D181E3E), boxShape)
+                    .padding(horizontal = 13.dp, vertical = 12.dp)
             ) {
                 Row(
                     Modifier.fillMaxWidth(),
@@ -1449,8 +1449,8 @@ private fun DecisionOptionCard(
     modifier: Modifier = Modifier,
 ) {
     val isRec = opt.recommended
-    val accentBlue = Color(0xFF2453DB)
-    val optShape = RoundedCornerShape(11.dp)
+    val accentBlue = Brand.Navy
+    val optShape = RoundedCornerShape(13.dp)
     val bgColor by animateColorAsState(
         when {
             selected -> Brand.Ink
@@ -1462,14 +1462,14 @@ private fun DecisionOptionCard(
     val borderColor by animateColorAsState(
         when {
             selected -> Brand.Ink
-            isRec -> Color(0xFFBCD0FA)
-            else -> Color(0xFFE6E9F0)
+            isRec -> Color(0x281B2550)
+            else -> Color(0x12181E3E)
         },
         animationSpec = tween(150),
         label = "optBorder"
     )
     val recTint = remember {
-        Brush.horizontalGradient(listOf(Color(0xFFFFFFFF), Color(0xFFF6F9FF)))
+        Brush.horizontalGradient(listOf(Color(0xFFFAF9FE), Color(0xFFF1F2FC)))
     }
     val showRecBadge = isRec
     val density = LocalDensity.current
@@ -1483,10 +1483,10 @@ private fun DecisionOptionCard(
         modifier
             .then(
                 if (isRec && !selected) Modifier.shadow(
-                    elevation = 2.5.dp,
+                    elevation = 2.dp,
                     shape = optShape,
-                    ambientColor = Color(0x1E2453DB),
-                    spotColor = Color(0x282453DB)
+                    ambientColor = Color(0x141B2550),
+                    spotColor = Color(0x1C1B2550)
                 ) else Modifier
             )
             .clip(optShape)
@@ -1576,7 +1576,7 @@ private fun CornerRecommendedTag(
     modifier: Modifier = Modifier,
 ) {
     val tagBg by animateColorAsState(
-        if (selected) Color(0x26FFFFFF) else Color(0xFFE6EEFF),
+        if (selected) Color(0x26FFFFFF) else Color(0xFFEEF0FA),
         animationSpec = tween(150),
         label = "recTagBg"
     )
