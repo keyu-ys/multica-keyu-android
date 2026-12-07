@@ -69,7 +69,7 @@ import kotlin.math.roundToInt
  * 聊天长回复「极简纸张折缝」精读体系（配合工作区「结论前置 + 待决策」输出规范，兼容任意普通 Markdown）：
  * - 命中规范（开篇结论 + `---` 分隔线 / 首节为「结论」）：顶部结论原样完整直出，绝不机械截断；下方详情收进极简纸张折缝抽屉；
  * - 未命中规范的长文（历史消息 / 野生长文）：绝不强行切碎拼假摘要，改为前约 240dp 原文自然渐隐 + 纸张折缝展开全文与切节；
- * - 待决策区：仅严格识别显式 ` ```decision ` 或 `##/### 待决策` 规范小节（绝不把优缺点对比或普通文末问句误猜成待决策按钮）；
+ * - 待决策区：三层高包容零编造识别引擎（` ```decision ` 规范块 → 宽容显式待决策小节/加粗标题/子标题/多行选项 → 文末强信号结构化选择题），绝不凭空编造选项，绝不把普通问句或优缺点对比误判为待决策；
  * - 内联媒体、HTML/Mermaid 原型始终原样直出，不藏进抽屉。
  */
 
@@ -119,18 +119,131 @@ private object DigestCache {
 }
 
 private val CONCLUSION_HEADING_RE = Regex("^(?:核心)?(?:结论|总结|概览|结果|要点|摘要|TL;?DR)$", RegexOption.IGNORE_CASE)
-// 严格匹配规范待决策标题，避免把「方案对比 / 附取舍 / 优缺点」等普通内容节误吞为待决策按钮
-private val STRICT_DECISION_HEADING_RE = Regex(
-    "^(?:待决策|需要你拍板|待拍板|待你决定|需要你确认|待确认事项?)$"
+
+// 显式排除非决策的分析/总结型标题，避免误吞对比说明节
+private val NON_DECISION_HEADING_RE = Regex(
+    "(?:方案对比|优缺点|对比分析|利弊|风险(?:分析|评估|提示|点)|背景|背景说明|核心结论|结论|总结|概览|实施步骤|执行步骤|排查过程|验证结果|测试结果|改动清单|变更清单|主要改动|修改内容|涉及文件|注意事项|参考资料|待办事项|原因分析|根因)",
+    RegexOption.IGNORE_CASE
 )
+
+// 宽容匹配显式待决策小节标题（覆盖中英文及常见模型变体，配合 NON_DECISION_HEADING_RE 排除非决策分析节）
+private val DECISION_HEADING_RE = Regex(
+    "^(?:(?:关键|下一步|后续|本次|核心|主要|当前)?(?:待决策|待拍板|待你拍板|需要你拍板|需你拍板|请你拍板|请拍板|需要拍板|待你决定|需要你决定|需你决定|请你决定|请决定|需要你决策|需你决策|请你决策|需要决策|待你确认|需要你确认|需你确认|请你确认|请确认|待确认|待定|待选择|请你选择|需要你选择|决策)(?:事项|项|点|清单|选项|问题)?|下一步(?:怎么走|怎么推进|方向|选择|确认|拍板)|pending\\s+decisions?|open\\s+decisions?|decisions?(?:\\s+needed|\\s+required)?|need\\s+your\\s+decision|action\\s+required|next\\s+step\\s+decision)$",
+    RegexOption.IGNORE_CASE
+)
+
+private val LEADING_SYMBOL_RE = Regex("^[\\p{So}\\p{Sk}\\s•·📌🧭⚡❓👉🔹🔸✅☑☐🎯🔧🛠📋📝💡🚀✨⭐★]+")
+private val TRAILING_COUNT_PAREN_RE = Regex("\\s*[（(]\\s*(?:共\\s*)?\\d+\\s*(?:项|个|条|题|步)?\\s*[)）]\\s*$")
 private val BOLD_HEADING_LINE_RE = Regex("^\\*\\*([^*\\n]{2,36})\\*\\*[：:。]?$")
 private val NUMBERED_PREFIX_RE = Regex("^([一二三四五六七八九十]+、|\\d+[.、)）]\\s*)")
 private val MD_LINK_RE = Regex("\\[([^\\]]+)]\\([^)]+\\)")
 private val MD_IMG_RE = Regex("!\\[[^\\]]*]\\([^)]+\\)")
-private val PROGRESS_LINE_RE = Regex("^(?:收到[，,。]?\\s*)?(?:开始|正在|先看|先核对|先查|稍候|准备开始)|正在(?:运行|执行|检查|构建|编译|查询|拉取|打包|处理|验证)")
+private val PROGRESS_LINE_RE = Regex("^(?:收到[，,。]?\\s*)?(?:开始|正在|先看|先核对|先查|稍候|准备开始)|正在(?:运行|执行|检查|构建|编译|查询|拉取|打包|处理|验证|安装|测试|校准)")
+private val EN_PROGRESS_LINE_RE = Regex(
+    "^(?:I'm |I am |Let me |Now (?:I'll |let me |running|checking|installing|building|testing|capturing|calibrating|applying|verifying|inspecting)|Next,? (?:I'll |let me )|(?:Running|Checking|Building|Rebuilding|Installing|Calibrating|Capturing|Captured|Testing|Reading|Searching|Inspecting|Waiting|Applying|Fixing|Verifying|Compiling|Deploying|Fetching|Downloading|Uploading|Launching|Opening|Tapping|Scrolling|Starting|Restarting|Switching|Cleaning|Pulling|Pushing)\\b|The\\s+.*?(?:built cleanly|installed cleanly|compiled cleanly|succeeded).*?(?:Installing|Checking|Running|Testing|Capturing|Verifying|Calibrating|now\\b))",
+    RegexOption.IGNORE_CASE
+)
 private val TRAILING_PATH_PAREN_RE = Regex("\\s*[（(][^）)]*[/.\\\\][^）)]*[）)]\\s*$")
-private val REC_TAG_RE = Regex("\\s*[（(【\\[]\\s*推荐\\s*[）)】\\]]\\s*")
-private val REC_SPACE_SUFFIX_RE = Regex("\\s+推荐$")
+private val REC_TAG_RE = Regex(
+    "\\s*[（(【\\[]\\s*(?:强烈|默认|优先)?(?:推荐|建议|首选)(?:方案|项|选项)?\\s*[）)】\\]]\\s*|\\s*[（(【\\[]\\s*recommended\\s*[）)】\\]]\\s*",
+    RegexOption.IGNORE_CASE
+)
+private val REC_SPACE_SUFFIX_RE = Regex("(?:\\s*[—–-]\\s*|\\s+)(?:推荐|首选|recommended)\\s*$|\\s*[⭐★✅]\\s*推荐\\s*$", RegexOption.IGNORE_CASE)
+private val REC_PREFIX_RE = Regex("^(?:[⭐★✅]\\s*)?推荐[：:]\\s*")
+
+// 识别普通段落内软换行写出的显式选项行（支持 - / * / • / A. / 1、 / ① / 方案 A（推荐）：/ 选项 1：/ [ ] 等常见模型写法）
+private val INLINE_OPTION_LINE_RE = Regex(
+    "^(?:[-*+•·▪▫]\\s+|\\[[ xX]]\\s+|(?:[A-Fa-f]|[1-6]|[一二三四五六])(?:\\s*[（(【\\[][^）)】\\]]{1,8}[）)】\\]])?[\\.、)）:：]\\s+|[（(](?:[A-Fa-f]|[1-6])[)）]\\s*|[①②③④⑤⑥]\\s*|(?:\\*\\*)?(?:方案|选项|路线|路径|策略|做法|方式|Option)\\s*(?:[A-Fa-f]|[1-6]|[一二三四五六])?(?:\\s*[（(【\\[][^）)】\\]]{1,8}[）)】\\]])?(?:\\*\\*)?\\s*[：:·—-])(.+)$",
+    RegexOption.IGNORE_CASE
+)
+private val EXPLICIT_CHOICE_PREFIX_RE = Regex(
+    "^(?:(?:方案|选项|路线|路径|策略|做法|方式|Option)\\s*(?:[A-Fa-f]|[1-6]|[一二三四五六])?(?:\\s*[（(【\\[][^）)】\\]]{1,8}[）)】\\]])?\\s*[：:·—\\s]|(?:[A-Fa-f]|[①②③④⑤⑥])(?:\\s*[（(【\\[][^）)】\\]]{1,8}[）)】\\]])?[\\.、)）:：·]\\s+)",
+    RegexOption.IGNORE_CASE
+)
+private val PROS_CONS_OPT_RE = Regex("^(?:优点|缺点|优势|劣势|风险|原因|根因|结论|结果|状态|文件|路径|耗时|位置|影响|说明|备注)[：:]")
+private val CHOICE_PROMPT_STRONG_RE = Regex(
+    "(?:(?:你|您)(?:希望|想|更倾向|倾向|看|觉得|选|决定|打算)|请(?:你|您)?(?:拍板|确认|选择|决定|告诉)|(?:接下来|下一步|下面).*(?:怎么|如何|走哪|选哪|按哪|优先)|选哪|哪一种|哪种方式|哪条路|走哪条|还是.*[？?]|要不要.*还是|先.*还是|which\\s+option|how\\s+would\\s+you\\s+like|please\\s+(?:confirm|choose|decide))",
+    RegexOption.IGNORE_CASE
+)
+private val CHOICE_CONTEXT_RE = Regex(
+    "(?:[？?]|选择|拍板|确认|决定|决策|方案|方向|推进|处理|下一步|怎么|如何|哪|option|choose|prefer|decide|next)",
+    RegexOption.IGNORE_CASE
+)
+private val RECOMMEND_NOTE_RE = Regex(
+    "(?:建议|推荐|倾向|优先|首选).{0,16}(?:方案|选项|路线|方式|第)?\\s*([A-Fa-f1-6一二三四五六])",
+    RegexOption.IGNORE_CASE
+)
+
+private fun isLeadingProgressLine(rawLine: String): Boolean {
+    val s = stripMd(rawLine).trim()
+    if (s.isEmpty() || s.length > 240) return false
+    return PROGRESS_LINE_RE.containsMatchIn(s) || EN_PROGRESS_LINE_RE.containsMatchIn(s)
+}
+
+/** 逐行剥离开头连续的中英文工具过程播报（兼容单换行拼接在同一 Paragraph 内的多轮播报）。 */
+private fun stripLeadingProgressBlocks(blocks: List<MdBlock>): List<MdBlock> {
+    var i = 0
+    while (i < blocks.size) {
+        val b = blocks[i]
+        if (b !is MdBlock.Paragraph) break
+        val lines = b.text.lines()
+        var li = 0
+        while (li < lines.size && (lines[li].isBlank() || isLeadingProgressLine(lines[li]))) {
+            li++
+        }
+        if (li == 0) break
+        if (li < lines.size) {
+            val rest = lines.subList(li, lines.size).joinToString("\n").trim()
+            if (rest.isNotEmpty()) {
+                return listOf(MdBlock.Paragraph(rest)) + blocks.subList(i + 1, blocks.size)
+            }
+        }
+        i++
+    }
+    return if (i in 1 until blocks.size) blocks.subList(i, blocks.size) else blocks
+}
+
+/**
+ * 宽容识别待决策标题（支持 Heading / 加粗行 / 带 emoji / 带数量括号 / 带 `：问题` 副标题），
+ * 返回 `是否命中 to 内联问题副标题`。
+ */
+private fun matchDecisionHeader(raw: String): Pair<Boolean, String> {
+    var cleaned = stripMd(raw)
+        .trimStart('#', ' ')
+        .replace(LEADING_SYMBOL_RE, "")
+        .replace(NUMBERED_PREFIX_RE, "")
+        .trim()
+    if (cleaned.isEmpty() || cleaned.length > 56) return false to ""
+    var head = cleaned
+    var subtitle = ""
+    val sepIdx = cleaned.indexOfAny(charArrayOf('：', ':', '—'))
+    if (sepIdx in 2..18) {
+        val left = cleaned.substring(0, sepIdx).trim()
+        val right = cleaned.substring(sepIdx + 1).trim()
+        val leftClean = left.replace(TRAILING_COUNT_PAREN_RE, "").trim()
+        if (DECISION_HEADING_RE.matches(leftClean) && !NON_DECISION_HEADING_RE.containsMatchIn(leftClean)) {
+            return true to right
+        }
+    }
+    head = head.replace(TRAILING_COUNT_PAREN_RE, "").trim().trimEnd('：', ':', '？', '?', '。')
+    if (head.isEmpty() || NON_DECISION_HEADING_RE.containsMatchIn(head)) return false to ""
+    return DECISION_HEADING_RE.matches(head) to subtitle
+}
+
+/** 判断一个普通段落首行是否是独立的待决策标题（如 `**待决策**` 或 `**待决策**\n问题？`）。 */
+private fun matchParagraphDecisionHeader(rawParagraph: String): Triple<Boolean, String, List<String>> {
+    val lines = rawParagraph.lines().map { it.trim() }.filter { it.isNotEmpty() }
+    if (lines.isEmpty()) return Triple(false, "", emptyList())
+    val first = lines.first()
+    val plainFirst = stripMd(first)
+    if (plainFirst.length > 56) return Triple(false, "", emptyList())
+    val looksLikeHeaderLine = first.startsWith("**") || first.startsWith("__") || first.startsWith("#") ||
+        first.endsWith("：") || first.endsWith(":") ||
+        plainFirst.length <= 16
+    if (!looksLikeHeaderLine) return Triple(false, "", emptyList())
+    val (matched, sub) = matchDecisionHeader(first)
+    return if (matched) Triple(true, sub, lines.drop(1)) else Triple(false, "", emptyList())
+}
 
 private fun isInlinePassThrough(b: MdBlock): Boolean = when (b) {
     is MdBlock.Code -> b.closed && (b.lang == "html" || b.lang == "mermaid") && b.text.isNotBlank()
@@ -203,27 +316,33 @@ private fun shortTitleFromBlocks(blocks: List<MdBlock>, fallbackIdx: Int): Strin
     return "细节 $fallbackIdx"
 }
 
-private fun cleanDecisionOption(raw: String, key: String, question: String): DigestOption {
+private fun cleanDecisionOption(raw: String, key: String, question: String, extraDetail: String = ""): DigestOption {
     val plain = stripMd(raw)
-    val rec = REC_TAG_RE.containsMatchIn(plain) || REC_SPACE_SUFFIX_RE.containsMatchIn(plain)
+    val rec = REC_TAG_RE.containsMatchIn(plain) ||
+        REC_SPACE_SUFFIX_RE.containsMatchIn(plain) ||
+        REC_PREFIX_RE.containsMatchIn(plain)
     val full = plain
+        .replace(REC_PREFIX_RE, "")
         .replace(REC_TAG_RE, " ")
         .replace(REC_SPACE_SUFFIX_RE, "")
-        .replace(Regex("^([A-D]|[1-4])\\s*[：:]\\s*"), "$1 · ")
+        .replace(Regex("^([A-Fa-f]|[1-6])\\s*[：:]\\s*"), "$1 · ")
         .replace(Regex("\\s+"), " ")
         .trim()
         .trimEnd('。', '；', ';')
     // 绝不截断选项内容；若存在简明「标题：详细说明」结构，拆成主副两层排版方便扫读且完整展示
     val colonIdx = full.indexOfAny(charArrayOf('：', ':'))
-    val (label, detail) = if (colonIdx in 2..20 && colonIdx < full.length - 4) {
+    val (baseLabel, baseDetail) = if (colonIdx in 2..24 && colonIdx < full.length - 3) {
         val head = full.substring(0, colonIdx).trim()
         val tail = full.substring(colonIdx + 1).trim()
         // 避免误切 URL 或路径（如 https:// 或 file:line）
         if (tail.startsWith("//") || head.endsWith("http") || head.endsWith("https")) full to ""
         else head to tail
     } else full to ""
+    val extra = stripMd(extraDetail).trim().trimEnd('。', '；', ';')
+    val mergedDetail = listOf(baseDetail, extra).filter { it.isNotEmpty() }.joinToString("；")
+    val reply = if (extra.isNotEmpty() && !full.contains(extra)) "$full（$extra）" else full
     // 回填时只填干净的选项内容，不再把问题标题（如「下一步怎么处理：」）拼到正文前面
-    return DigestOption(key = key, label = label, detail = detail, recommended = rec, replyText = full)
+    return DigestOption(key = key, label = baseLabel, detail = mergedDetail, recommended = rec, replyText = reply)
 }
 
 /** 解析显式 ```decision 代码块（支持 JSON 数组或 `Q: / - A` 轻量文本格式）。 */
@@ -262,7 +381,7 @@ private fun parseDecisionFence(raw: String, startIdx: Int): List<DigestDecision>
                     }
                 }
                 if (opts.size >= 2) {
-                    out.add(DigestDecision("fd_${startIdx + out.size}", q, opts.take(4)))
+                    out.add(DigestDecision("fd_${startIdx + out.size}", q, opts.take(6)))
                 }
             }
         }
@@ -272,7 +391,7 @@ private fun parseDecisionFence(raw: String, startIdx: Int): List<DigestDecision>
     val curOpts = mutableListOf<DigestOption>()
     fun flush() {
         if (curOpts.size >= 2) {
-            out.add(DigestDecision("fd_${startIdx + out.size}", curQ, curOpts.take(4)))
+            out.add(DigestDecision("fd_${startIdx + out.size}", curQ, curOpts.take(6)))
         }
         curQ = ""; curOpts.clear()
     }
@@ -295,74 +414,466 @@ private fun parseDecisionFence(raw: String, startIdx: Int): List<DigestDecision>
     return out
 }
 
-/**
- * 严格解析 `## 待决策` / `### 待决策` 规范小节：
- * 支持：
- * 1) 问题段落 + 2~4 个列表选项（支持多组问题连续出现）
- * 2) 编号问题列表项 + 缩进子列表选项
- * 3) 直接在「待决策」标题下列出 2~4 个互斥选项（无单独问题行）
- */
-private fun parseExplicitDecisionSection(blocks: List<MdBlock>, idPrefix: String): List<DigestDecision> {
-    val body = blocks.filterNot { it is MdBlock.Heading || it is MdBlock.Divider }
-    val out = mutableListOf<DigestDecision>()
-    var i = 0
-    while (i < body.size) {
-        when (val b = body[i]) {
-            is MdBlock.Paragraph -> {
-                val q = stripMd(b.text)
-                val opts = mutableListOf<MdBlock.ListItem>()
-                var j = i + 1
-                while (j < body.size && body[j] is MdBlock.ListItem) {
-                    val li = body[j] as MdBlock.ListItem
-                    if (li.indent == 0) opts.add(li)
-                    j++
-                }
-                if (opts.size in 2..4) {
-                    val items = opts.mapIndexed { idx, li -> cleanDecisionOption(li.text, "${idx + 1}", q) }
-                    out.add(DigestDecision("${idPrefix}_${out.size}", q, items))
-                    i = j
-                } else {
-                    i++
+private sealed class DecToken {
+    data class SubHeading(val text: String) : DecToken()
+    data class Option(val indent: Int, val text: String, val rawPrefix: String = "", val isOrdered: Boolean = false) : DecToken()
+    data class TextLine(val text: String) : DecToken()
+    data object Break : DecToken()
+}
+
+private val ORDERED_OPT_LINE_RE = Regex("^(?:\\d+[\\.、)）]|[一二三四五六]、|[（(]\\d+[)）])\\s*")
+
+private fun parseOptionLine(line: String): Triple<String, String, Boolean>? {
+    val trimmed = line.trim()
+    if (trimmed.isEmpty()) return null
+    val m = INLINE_OPTION_LINE_RE.find(trimmed) ?: return null
+    val body = m.groupValues[1].trim()
+    if (body.isEmpty()) return null
+    val strippedPlain = stripMd(trimmed)
+    val keepWhole = EXPLICIT_CHOICE_PREFIX_RE.containsMatchIn(strippedPlain)
+    val ordered = ORDERED_OPT_LINE_RE.containsMatchIn(strippedPlain)
+    return Triple(if (keepWhole) trimmed else body, trimmed, ordered)
+}
+
+private fun tokenizeDecisionBlocks(blocks: List<MdBlock>, headerLevel: Int, extraLeadingLines: List<String> = emptyList()): List<DecToken> {
+    val tokens = mutableListOf<DecToken>()
+    fun appendLine(line: String) {
+        val t = line.trim()
+        if (t.isEmpty()) return
+        val opt = parseOptionLine(t)
+        if (opt != null) tokens.add(DecToken.Option(0, opt.first, opt.second, opt.third))
+        else tokens.add(DecToken.TextLine(t))
+    }
+    extraLeadingLines.forEach(::appendLine)
+    for (b in blocks) {
+        when (b) {
+            is MdBlock.Heading -> {
+                if (b.level > headerLevel) {
+                    val text = stripMd(b.text)
+                    if (text.isNotEmpty()) tokens.add(DecToken.SubHeading(text))
                 }
             }
+            is MdBlock.Divider, is MdBlock.Table, is MdBlock.Code -> tokens.add(DecToken.Break)
             is MdBlock.ListItem -> {
-                if (b.indent == 0) {
-                    // 情况 A：顶层编号问题 + 缩进子选项
-                    val subOpts = mutableListOf<MdBlock.ListItem>()
-                    var j = i + 1
-                    while (j < body.size && body[j] is MdBlock.ListItem && (body[j] as MdBlock.ListItem).indent > 0) {
-                        subOpts.add(body[j] as MdBlock.ListItem)
-                        j++
-                    }
-                    if (subOpts.size in 2..4) {
-                        val q = stripMd(b.text)
-                        val items = subOpts.mapIndexed { idx, li -> cleanDecisionOption(li.text, "${idx + 1}", q) }
-                        out.add(DigestDecision("${idPrefix}_${out.size}", q, items))
-                        i = j
-                    } else {
-                        // 情况 B：直接在「待决策」标题下放 2~4 个平级互斥选项
-                        val flatOpts = mutableListOf(b)
-                        var k = i + 1
-                        while (k < body.size && body[k] is MdBlock.ListItem && (body[k] as MdBlock.ListItem).indent == 0) {
-                            flatOpts.add(body[k] as MdBlock.ListItem)
-                            k++
-                        }
-                        if (flatOpts.size in 2..4) {
-                            val items = flatOpts.mapIndexed { idx, li -> cleanDecisionOption(li.text, "${idx + 1}", "") }
-                            out.add(DigestDecision("${idPrefix}_${out.size}", "", items))
-                            i = k
-                        } else {
-                            i++
-                        }
-                    }
-                } else {
-                    i++
-                }
+                val isOrd = b.bullet != "•"
+                val rawPrefix = if (isOrd) "${b.bullet} ${b.text}" else "- ${b.text}"
+                tokens.add(DecToken.Option(b.indent, b.text, rawPrefix, isOrdered = isOrd))
             }
-            else -> i++
+            is MdBlock.Paragraph -> {
+                b.text.lines().forEach(::appendLine)
+            }
+            is MdBlock.Quote -> {
+                b.lines.forEach(::appendLine)
+            }
+            else -> {}
         }
     }
-    return out.take(4)
+    return tokens
+}
+
+private fun applyTrailingRecommendation(options: List<DigestOption>, noteText: String): List<DigestOption> {
+    if (options.any { it.recommended }) return options
+    val plain = stripMd(noteText)
+    val m = RECOMMEND_NOTE_RE.find(plain) ?: return options
+    val ref = m.groupValues[1].uppercase()
+    val idxByRef = when (ref) {
+        "A", "1", "一" -> 0
+        "B", "2", "二" -> 1
+        "C", "3", "三" -> 2
+        "D", "4", "四" -> 3
+        "E", "5", "五" -> 4
+        "F", "6", "六" -> 5
+        else -> -1
+    }
+    if (idxByRef !in options.indices) return options
+    return options.mapIndexed { idx, opt -> if (idx == idxByRef) opt.copy(recommended = true) else opt }
+}
+
+private fun looksLikeQuestionPrompt(text: String): Boolean {
+    val s = stripMd(text).trim()
+    if (s.isEmpty() || s.length > 140) return false
+    return s.endsWith("？") || s.endsWith("?") || s.endsWith("：") || s.endsWith(":") ||
+        CHOICE_PROMPT_STRONG_RE.containsMatchIn(s)
+}
+
+/**
+ * 高包容解析显式待决策小节（支持：标准段落问题 + 列表、#### 子标题分组、编号问题 + 缩进子选项、
+ * 无单独问题行平铺 2~6 项、多行软换行 A./B./1、/①/方案A 选项、选项下带缩进说明段、小节内 `---` 分隔、尾行推荐建议）。
+ */
+private fun parseExplicitDecisionSection(
+    blocks: List<MdBlock>,
+    headerLevel: Int,
+    inlineSubtitle: String,
+    extraLeadingLines: List<String>,
+    idPrefix: String,
+): List<DigestDecision> {
+    val tokens = tokenizeDecisionBlocks(blocks, headerLevel, extraLeadingLines)
+    if (tokens.isEmpty()) return emptyList()
+    val out = mutableListOf<DigestDecision>()
+    var pendingQuestion = inlineSubtitle.trim()
+    var i = 0
+
+    fun countUpcomingOptions(start: Int, targetIndent: Int): Int {
+        var count = 0
+        var k = start
+        while (k < tokens.size) {
+            when (val tk = tokens[k]) {
+                is DecToken.Option -> {
+                    if (tk.indent == targetIndent) {
+                        count++
+                        k++
+                    } else if (tk.indent > targetIndent && count > 0) {
+                        k++
+                    } else break
+                }
+                is DecToken.TextLine -> {
+                    // 选项之间的简短续行说明（非新问题）允许继续往后看
+                    if (count > 0 && !looksLikeQuestionPrompt(tk.text) && stripMd(tk.text).length <= 120 &&
+                        k + 1 < tokens.size && tokens[k + 1] is DecToken.Option && (tokens[k + 1] as DecToken.Option).indent == targetIndent
+                    ) {
+                        k++
+                    } else break
+                }
+                else -> break
+            }
+        }
+        return count
+    }
+
+    while (i < tokens.size && out.size < 6) {
+        when (val tk = tokens[i]) {
+            is DecToken.Break -> {
+                pendingQuestion = ""
+                i++
+            }
+            is DecToken.SubHeading -> {
+                pendingQuestion = tk.text.replace(NUMBERED_PREFIX_RE, "").trim()
+                i++
+            }
+            is DecToken.TextLine -> {
+                val plain = stripMd(tk.text).trim()
+                if (plain.isNotEmpty()) {
+                    // 紧接上一组决策之后的「推荐方案 X」尾注直接回写到上一组
+                    if (out.isNotEmpty() && RECOMMEND_NOTE_RE.containsMatchIn(plain) && plain.length <= 80 &&
+                        countUpcomingOptions(i + 1, 0) < 2
+                    ) {
+                        val last = out.removeAt(out.lastIndex)
+                        out.add(last.copy(options = applyTrailingRecommendation(last.options, plain)))
+                    } else {
+                        pendingQuestion = plain.replace(NUMBERED_PREFIX_RE, "").trim()
+                    }
+                }
+                i++
+            }
+            is DecToken.Option -> {
+                // 情况 A：顶层编号/圆点问题 + 2~6 个缩进子选项
+                if (tk.indent == 0 && i + 1 < tokens.size && tokens[i + 1] is DecToken.Option &&
+                    (tokens[i + 1] as DecToken.Option).indent > 0
+                ) {
+                    val subIndent = (tokens[i + 1] as DecToken.Option).indent
+                    val subCount = countUpcomingOptions(i + 1, subIndent)
+                    if (subCount in 2..6) {
+                        val q = stripMd(tk.text).replace(NUMBERED_PREFIX_RE, "").trim()
+                        val rawOpts = mutableListOf<Pair<String, String>>()
+                        var j = i + 1
+                        while (j < tokens.size) {
+                            val cur = tokens[j]
+                            if (cur is DecToken.Option && cur.indent == subIndent) {
+                                rawOpts.add(cur.text to "")
+                                j++
+                            } else if (cur is DecToken.Option && cur.indent > subIndent && rawOpts.isNotEmpty()) {
+                                val prev = rawOpts.removeAt(rawOpts.lastIndex)
+                                val extra = listOf(prev.second, stripMd(cur.text)).filter { it.isNotEmpty() }.joinToString("；")
+                                rawOpts.add(prev.first to extra)
+                                j++
+                            } else break
+                        }
+                        val items = rawOpts.take(6).mapIndexed { idx, (optText, extra) ->
+                            cleanDecisionOption(optText, "${idx + 1}", q, extra)
+                        }
+                        if (items.size >= 2) {
+                            out.add(DigestDecision("${idPrefix}_${out.size}", q, items))
+                            pendingQuestion = ""
+                            i = j
+                            continue
+                        }
+                    }
+                }
+
+                // 情况 A2：顶层编号问题（1. 问题？）紧跟无缩进无序选项（- 选项 A / - 选项 B）
+                if (tk.indent == 0 && tk.isOrdered && looksLikeQuestionPrompt(tk.text) &&
+                    i + 1 < tokens.size && tokens[i + 1] is DecToken.Option &&
+                    !(tokens[i + 1] as DecToken.Option).isOrdered && (tokens[i + 1] as DecToken.Option).indent == 0
+                ) {
+                    pendingQuestion = stripMd(tk.text).replace(NUMBERED_PREFIX_RE, "").trim()
+                    i++
+                    continue
+                }
+
+                // 情况 B：连续 2~6 个平级选项（允许每项附带 1 条缩进子说明或简短续行解释）
+                val optIndent = tk.indent
+                val collected = mutableListOf<Pair<String, String>>()
+                var usedContinuationPara = false
+                var j = i
+                while (j < tokens.size && collected.size < 6) {
+                    val cur = tokens[j]
+                    when {
+                        cur is DecToken.Option && cur.indent == optIndent -> {
+                            // 若在无序选项组中遇到下一道编号问题（如 `2. 下一个问题？`），立即结束当前组
+                            if (collected.size >= 2 && !tk.isOrdered && cur.isOrdered && looksLikeQuestionPrompt(cur.text)) {
+                                break
+                            }
+                            collected.add(cur.text to "")
+                            j++
+                        }
+                        cur is DecToken.Option && cur.indent > optIndent && collected.isNotEmpty() -> {
+                            val prev = collected.removeAt(collected.lastIndex)
+                            val extra = listOf(prev.second, stripMd(cur.text)).filter { it.isNotEmpty() }.joinToString("；")
+                            collected.add(prev.first to extra)
+                            j++
+                        }
+                        cur is DecToken.TextLine && collected.isNotEmpty() -> {
+                            val plain = stripMd(cur.text).trim()
+                            val nextIsSameOpt = j + 1 < tokens.size &&
+                                tokens[j + 1] is DecToken.Option &&
+                                (tokens[j + 1] as DecToken.Option).indent == optIndent
+                            val looksLikeNewQuestion = collected.size >= 2 && looksLikeQuestionPrompt(plain) &&
+                                countUpcomingOptions(j + 1, optIndent) >= 2
+                            val isTailDetailForLastOpt = !nextIsSameOpt && usedContinuationPara &&
+                                !looksLikeQuestionPrompt(plain) && !RECOMMEND_NOTE_RE.containsMatchIn(plain) &&
+                                plain.length <= 120 && countUpcomingOptions(j + 1, optIndent) < 2
+                            if (!looksLikeNewQuestion && ((nextIsSameOpt && plain.length <= 120) || isTailDetailForLastOpt)) {
+                                val prev = collected.removeAt(collected.lastIndex)
+                                val extra = listOf(prev.second, plain).filter { it.isNotEmpty() }.joinToString("；")
+                                collected.add(prev.first to extra)
+                                usedContinuationPara = true
+                                j++
+                            } else break
+                        }
+                        else -> break
+                    }
+                }
+
+                if (collected.size in 2..6) {
+                    var items = collected.mapIndexed { idx, (optText, extra) ->
+                        cleanDecisionOption(optText, "${idx + 1}", pendingQuestion, extra)
+                    }
+                    // 若紧随其后有一行「建议选方案 X」，自动挂上推荐标记并消费该行
+                    if (j < tokens.size && tokens[j] is DecToken.TextLine) {
+                        val notePlain = stripMd((tokens[j] as DecToken.TextLine).text)
+                        if (RECOMMEND_NOTE_RE.containsMatchIn(notePlain) && notePlain.length <= 80 &&
+                            countUpcomingOptions(j + 1, optIndent) < 2
+                        ) {
+                            items = applyTrailingRecommendation(items, notePlain)
+                            j++
+                        }
+                    }
+                    out.add(DigestDecision("${idPrefix}_${out.size}", pendingQuestion, items))
+                    pendingQuestion = ""
+                    i = j
+                } else {
+                    // 单个无子项的条目，若本身像提问，记为待配问题
+                    val plain = stripMd(tk.text).trim()
+                    if (looksLikeQuestionPrompt(plain)) {
+                        pendingQuestion = plain.replace(NUMBERED_PREFIX_RE, "").trim()
+                    }
+                    i++
+                }
+            }
+        }
+    }
+    return out
+}
+
+/**
+ * 第 3 层（高精确文末结构化选择题兜底，零编造选项）：
+ * 仅当模型未写显式 `### 待决策` 标题，但在回复最末尾实际写出了「选择性问句 + 2~6 个真实可选方案」时才命中；
+ * 严格拒绝普通结论清单、优缺点对比与无选项反问句，绝不凭空编造「可以/先不用」按钮。
+ */
+private fun extractTailStructuredDecisions(contentBlocks: MutableList<MdBlock>): List<DigestDecision> {
+    if (contentBlocks.isEmpty()) return emptyList()
+    val extractedReversed = mutableListOf<DigestDecision>()
+    var endIdx = contentBlocks.size
+    var trailingNoteText = ""
+
+    // 允许回复最末尾存在 1 行简短收口/推荐建议（如「我建议选方案 A」「告诉我你的选择即可」）
+    if (endIdx > 1) {
+        val last = contentBlocks[endIdx - 1]
+        if (last is MdBlock.Paragraph && !last.text.contains('\n')) {
+            val plain = stripMd(last.text)
+            if (plain.length <= 72 && (RECOMMEND_NOTE_RE.containsMatchIn(plain) || CHOICE_PROMPT_STRONG_RE.containsMatchIn(plain)) &&
+                parseOptionLine(plain) == null
+            ) {
+                trailingNoteText = plain
+                endIdx--
+            }
+        }
+    }
+
+    var rounds = 0
+    while (rounds < 3 && endIdx > 0) {
+        // 向前收集末尾一组连续选项块（ListItem 或含显式选项行的 Paragraph，支持每项下带缩进说明）
+        val optEnd = endIdx
+        var optStart = optEnd
+        // Triple(optText, rawPrefix, extraDetail) — reversed order, fixed below
+        val rawOptions = mutableListOf<Triple<String, String, String>>()
+        var pendingDetailForPrevOpt = ""
+        var inlineLeadQuestion = ""
+        var splitParaPrefixLines: List<String> = emptyList()
+        var splitParaIndex = -1
+
+        var k = optEnd - 1
+        var collectedUnordered: Boolean? = null
+        while (k >= 0) {
+            when (val blk = contentBlocks[k]) {
+                is MdBlock.ListItem -> {
+                    if (blk.indent == 0) {
+                        val isOrd = blk.bullet != "•"
+                        // 若已收集到无序选项，向前遇到编号问题行（如 `1. 怎么推进？`），停下来交由它作为引导问题
+                        if (collectedUnordered == true && isOrd && looksLikeQuestionPrompt(blk.text)) {
+                            break
+                        }
+                        if (collectedUnordered == null) collectedUnordered = !isOrd
+                        val rawPrefix = if (isOrd) "${blk.bullet} ${blk.text}" else "- ${blk.text}"
+                        rawOptions.add(Triple(blk.text, rawPrefix, pendingDetailForPrevOpt))
+                        pendingDetailForPrevOpt = ""
+                        optStart = k
+                        k--
+                    } else if (blk.indent > 0 && k > 0 && contentBlocks[k - 1] is MdBlock.ListItem) {
+                        // 选项下方的缩进子说明行，向前合并给它的父级选项
+                        val note = stripMd(blk.text).trim()
+                        pendingDetailForPrevOpt = listOf(note, pendingDetailForPrevOpt).filter { it.isNotEmpty() }.joinToString("；")
+                        optStart = k
+                        k--
+                    } else break
+                }
+                is MdBlock.Paragraph -> {
+                    val lines = blk.text.lines().map { it.trim() }.filter { it.isNotEmpty() }
+                    val tailOpts = mutableListOf<Triple<String, String, String>>()
+                    var li = lines.lastIndex
+                    while (li >= 0) {
+                        val parsed = parseOptionLine(lines[li])
+                        if (parsed != null) {
+                            if (collectedUnordered == true && parsed.third && looksLikeQuestionPrompt(parsed.first)) break
+                            if (collectedUnordered == null) collectedUnordered = !parsed.third
+                            val d = if (tailOpts.isEmpty()) pendingDetailForPrevOpt else ""
+                            if (tailOpts.isEmpty()) pendingDetailForPrevOpt = ""
+                            tailOpts.add(Triple(parsed.first, parsed.second, d))
+                            li--
+                        } else break
+                    }
+                    if (tailOpts.isEmpty()) {
+                        // 选项下方的简短续行说明段（前一个块必须是 ListItem，且本段非提问）
+                        val plain = stripMd(blk.text).trim()
+                        if (lines.size == 1 && plain.length <= 120 && !looksLikeQuestionPrompt(plain) &&
+                            k > 0 && contentBlocks[k - 1] is MdBlock.ListItem && (contentBlocks[k - 1] as MdBlock.ListItem).indent == 0
+                        ) {
+                            pendingDetailForPrevOpt = listOf(plain, pendingDetailForPrevOpt).filter { it.isNotEmpty() }.joinToString("；")
+                            optStart = k
+                            k--
+                            continue
+                        }
+                        break
+                    }
+                    rawOptions.addAll(tailOpts)
+                    if (li < 0) {
+                        optStart = k
+                        k--
+                    } else {
+                        inlineLeadQuestion = stripMd(lines[li]).trim()
+                        splitParaPrefixLines = lines.subList(0, li)
+                        splitParaIndex = k
+                        optStart = k
+                        break
+                    }
+                }
+                else -> break
+            }
+        }
+
+        rawOptions.reverse()
+        if (rawOptions.size !in 2..6) break
+
+        // 找到选项前的引导问题块
+        var leadIdx = if (splitParaIndex >= 0) splitParaIndex else optStart - 1
+        var leadQuestion = inlineLeadQuestion
+        if (splitParaIndex < 0) {
+            if (leadIdx < 0) break
+            when (val lead = contentBlocks[leadIdx]) {
+                is MdBlock.Heading -> leadQuestion = stripMd(lead.text).replace(NUMBERED_PREFIX_RE, "").trim()
+                is MdBlock.ListItem -> {
+                    if (lead.indent == 0 && lead.bullet != "•" && looksLikeQuestionPrompt(lead.text)) {
+                        leadQuestion = stripMd(lead.text).replace(NUMBERED_PREFIX_RE, "").trim()
+                    } else break
+                }
+                is MdBlock.Paragraph -> {
+                    val lines = lead.text.lines().map { it.trim() }.filter { it.isNotEmpty() }
+                    if (lines.isEmpty()) break
+                    leadQuestion = stripMd(lines.last()).replace(NUMBERED_PREFIX_RE, "").trim()
+                    if (lines.size > 1) {
+                        splitParaIndex = leadIdx
+                        splitParaPrefixLines = lines.dropLast(1)
+                    }
+                }
+                else -> break
+            }
+        }
+
+        // ─── 严格反误判门禁 ───
+        val cleanOptTexts = rawOptions.map { stripMd(it.first).trim() }
+        if (cleanOptTexts.any { it.length !in 2..180 }) break
+        if (NON_DECISION_HEADING_RE.containsMatchIn(leadQuestion)) break
+        if (cleanOptTexts.count { PROS_CONS_OPT_RE.containsMatchIn(it) } >= 2) break
+
+        var builtOpts = rawOptions.mapIndexed { idx, (txt, _, extra) ->
+            cleanDecisionOption(txt, "${idx + 1}", leadQuestion, extra)
+        }
+        if (rounds == 0 && trailingNoteText.isNotEmpty()) {
+            builtOpts = applyTrailingRecommendation(builtOpts, trailingNoteText)
+        }
+
+        val hasRecTag = builtOpts.any { it.recommended }
+        val explicitChoiceLabelCount = rawOptions.count { (_, rawPrefix, _) ->
+            EXPLICIT_CHOICE_PREFIX_RE.containsMatchIn(stripMd(rawPrefix))
+        }
+
+        val passSignalA = hasRecTag && CHOICE_CONTEXT_RE.containsMatchIn(leadQuestion)
+        val passSignalB = explicitChoiceLabelCount >= 2 && CHOICE_CONTEXT_RE.containsMatchIn(leadQuestion)
+        val passSignalC = CHOICE_PROMPT_STRONG_RE.containsMatchIn(leadQuestion) &&
+            (leadQuestion.endsWith("？") || leadQuestion.endsWith("?") || leadQuestion.endsWith("：") || leadQuestion.endsWith(":")) &&
+            cleanOptTexts.all { it.length <= 110 }
+
+        if (!(passSignalA || passSignalB || passSignalC)) break
+
+        extractedReversed.add(DigestDecision("tail_dec_$rounds", leadQuestion, builtOpts))
+
+        // 从正文末尾剥离已提取的决策块（避免正文与卡片重复展示）
+        val removeFrom = if (splitParaIndex >= 0) splitParaIndex + 1 else leadIdx
+        val removeTo = if (rounds == 0 && trailingNoteText.isNotEmpty()) contentBlocks.size else optEnd
+        if (removeFrom < removeTo) {
+            contentBlocks.subList(removeFrom, removeTo).clear()
+        }
+        if (splitParaIndex >= 0) {
+            if (splitParaPrefixLines.isNotEmpty()) {
+                contentBlocks[splitParaIndex] = MdBlock.Paragraph(splitParaPrefixLines.joinToString("\n"))
+                endIdx = splitParaIndex + 1
+            } else {
+                contentBlocks.removeAt(splitParaIndex)
+                endIdx = splitParaIndex
+            }
+        } else {
+            endIdx = leadIdx
+        }
+        // 清理紧贴其前的孤立分隔线
+        if (endIdx > 0 && contentBlocks[endIdx - 1] is MdBlock.Divider) {
+            contentBlocks.removeAt(endIdx - 1)
+            endIdx--
+        }
+        trailingNoteText = ""
+        rounds++
+    }
+
+    return extractedReversed.reversed()
 }
 
 /** 从一段 Markdown 块中抽取章节目录（用于原生底部抽屉的下划线切节页签，绝不改写正文）。 */
@@ -456,19 +967,68 @@ internal fun buildReplyDigest(raw: String): ReplyDigest? = DigestCache.getOrPut(
         }
     }
 
-    // 1. 严格剥离显式 `## 待决策` / `### 待决策` 规范小节（绝不吞掉普通内容节）
+    // 1. 第 2 层：高包容剥离显式待决策小节（支持 # 标题、加粗标题、带计数/emoji/变体标题、内部 #### 子标题与 --- 分隔）
     val contentBlocks = mutableListOf<MdBlock>()
     var idx = 0
     while (idx < workBlocks.size) {
         val b = workBlocks[idx]
-        if (b is MdBlock.Heading && STRICT_DECISION_HEADING_RE.matches(cleanHeadingKey(b.text))) {
+        var headerMatched = false
+        var headerLevel = 6
+        var inlineSub = ""
+        var extraLeadingLines = emptyList<String>()
+        var startedByParagraph = false
+
+        when (b) {
+            is MdBlock.Heading -> {
+                val (ok, sub) = matchDecisionHeader(b.text)
+                if (ok) {
+                    headerMatched = true
+                    headerLevel = b.level
+                    inlineSub = sub
+                }
+            }
+            is MdBlock.Paragraph -> {
+                val (ok, sub, restLines) = matchParagraphDecisionHeader(b.text)
+                if (ok) {
+                    headerMatched = true
+                    headerLevel = 2
+                    inlineSub = sub
+                    extraLeadingLines = restLines
+                    startedByParagraph = true
+                }
+            }
+            else -> {}
+        }
+
+        if (headerMatched) {
             var end = idx + 1
             while (end < workBlocks.size) {
                 val nb = workBlocks[end]
-                if ((nb is MdBlock.Heading && nb.level <= b.level) || nb is MdBlock.Divider) break
+                if (nb is MdBlock.Heading) {
+                    if (startedByParagraph) {
+                        val hPlain = stripMd(nb.text)
+                        val isSubQuestion = nb.level >= 3 &&
+                            !NON_DECISION_HEADING_RE.containsMatchIn(hPlain) &&
+                            (looksLikeQuestionPrompt(hPlain) || NUMBERED_PREFIX_RE.containsMatchIn(hPlain))
+                        if (!isSubQuestion) break
+                    } else if (nb.level <= headerLevel) {
+                        break
+                    }
+                } else if (startedByParagraph && nb is MdBlock.Paragraph && !nb.text.contains('\n')) {
+                    val mBold = BOLD_HEADING_LINE_RE.find(nb.text.trim())
+                    if (mBold != null && !matchDecisionHeader(mBold.groupValues[1]).first &&
+                        NON_DECISION_HEADING_RE.containsMatchIn(mBold.groupValues[1])
+                    ) break
+                }
                 end++
             }
-            val parsed = parseExplicitDecisionSection(workBlocks.subList(idx, end), "dec_$idx")
+            val parsed = parseExplicitDecisionSection(
+                blocks = workBlocks.subList(idx + 1, end),
+                headerLevel = headerLevel,
+                inlineSubtitle = inlineSub,
+                extraLeadingLines = extraLeadingLines,
+                idPrefix = "dec_$idx",
+            )
             if (parsed.isNotEmpty()) {
                 decisions.addAll(parsed)
                 // 若待决策小节紧贴在一条尾部分隔线之后，同时去掉多余分隔线避免误判金字塔折缝
@@ -483,15 +1043,22 @@ internal fun buildReplyDigest(raw: String): ReplyDigest? = DigestCache.getOrPut(
         idx++
     }
 
+    // 1.5 第 3 层：当模型未写显式待决策标题、但在文末明确给出「选择性问题 + 2~6 个可选方案」时精准承接（绝不编造选项）
+    if (decisions.isEmpty()) {
+        decisions.addAll(extractTailStructuredDecisions(contentBlocks))
+    }
+
+    // 剥离开头连续的中英文工具过程播报（支持单换行合并在同一段落内的多轮播报），避免挤爆结论识别
+    val displayBlocks = stripLeadingProgressBlocks(contentBlocks)
+
     val totalContentChars = contentBlocks.sumOf { blockTextLen(it) }
     val contentHasHeavy = contentBlocks.any { it is MdBlock.Code || it is MdBlock.Table }
 
     // 2. 路径 A：命中工作区「结论前置 + `---` 分隔线 + 详述」规范
-    val firstDivIdx = contentBlocks.indexOfFirst { it is MdBlock.Divider }
-    if (firstDivIdx > 0 && firstDivIdx < contentBlocks.lastIndex) {
-        val beforeDiv = contentBlocks.subList(0, firstDivIdx)
-            .filterNot { it is MdBlock.Paragraph && PROGRESS_LINE_RE.containsMatchIn(stripMd(it.text)) }
-        val afterDiv = contentBlocks.subList(firstDivIdx + 1, contentBlocks.size)
+    val firstDivIdx = displayBlocks.indexOfFirst { it is MdBlock.Divider }
+    if (firstDivIdx > 0 && firstDivIdx < displayBlocks.lastIndex) {
+        val beforeDiv = stripLeadingProgressBlocks(displayBlocks.subList(0, firstDivIdx))
+        val afterDiv = displayBlocks.subList(firstDivIdx + 1, displayBlocks.size)
         val beforeChars = beforeDiv.sumOf { blockTextLen(it) }
         val afterChars = afterDiv.sumOf { blockTextLen(it) }
         val beforeHasHeavy = beforeDiv.any { it is MdBlock.Code || it is MdBlock.Table }
@@ -514,10 +1081,10 @@ internal fun buildReplyDigest(raw: String): ReplyDigest? = DigestCache.getOrPut(
     }
 
     // 3. 路径 B：首节为「核心结论 / 总结 / TL;DR」+ 其余详述节（无 `---` 亦无损承接）
-    val topSections = extractSheetSections(contentBlocks)
+    val topSections = extractSheetSections(displayBlocks)
     if (topSections.size >= 2) {
         val firstSec = topSections.first()
-        val firstHeadIdx = contentBlocks.indexOf(firstSec.blocks.firstOrNull())
+        val firstHeadIdx = displayBlocks.indexOf(firstSec.blocks.firstOrNull())
         val firstBody = firstSec.blocks.filterNot { it is MdBlock.Heading || it is MdBlock.Divider }
         val firstChars = firstBody.sumOf { blockTextLen(it) }
         val firstHasHeavy = firstBody.any { it is MdBlock.Code || it is MdBlock.Table }
@@ -528,7 +1095,7 @@ internal fun buildReplyDigest(raw: String): ReplyDigest? = DigestCache.getOrPut(
         if (firstHeadIdx in 0..1 && CONCLUSION_HEADING_RE.matches(cleanHeadingKey(firstSec.title)) &&
             firstChars in 20..520 && !firstHasHeavy && (restChars >= 260 || restHasHeavy)
         ) {
-            val leadBlocks = if (firstHeadIdx == 1) listOf(contentBlocks.first()) + firstSec.blocks else firstSec.blocks
+            val leadBlocks = if (firstHeadIdx == 1) listOf(displayBlocks.first()) + firstSec.blocks else firstSec.blocks
             return@getOrPut ReplyDigest(
                 layout = DigestLayout.PYRAMID,
                 leadInlineBlocks = leadBlocks,
@@ -544,12 +1111,12 @@ internal fun buildReplyDigest(raw: String): ReplyDigest? = DigestCache.getOrPut(
         }
     }
 
-    // 4. 路径 C：非规范长文（历史消息 / 野生长文）→ 原文 240dp 自然渐隐预览 + 折缝展开（绝不机械切碎假摘要）
+    // 4. 路径 C：非规范长文（历史消息 / 野生长文）→ 原文 240dp 自然渐隐预览 + 折缝展开（跳过顶部工具过程播报）
     if (totalContentChars >= 680 || (contentHasHeavy && totalContentChars >= 520)) {
         return@getOrPut ReplyDigest(
             layout = DigestLayout.FREEFORM_FADE,
             leadInlineBlocks = emptyList(),
-            previewBlocks = contentBlocks.take(6),
+            previewBlocks = displayBlocks.take(6),
             hasDetail = true,
             creasePrimaryLabel = "阅读全文",
             creaseMetaLabel = approxCharsLabel(totalContentChars),
@@ -560,11 +1127,11 @@ internal fun buildReplyDigest(raw: String): ReplyDigest? = DigestCache.getOrPut(
         )
     }
 
-    // 5. 路径 D：短/中篇回复但包含显式「待决策」规范块 → 正文完整直出（不折叠）+ 底部原生待决策容器
+    // 5. 路径 D：短/中篇回复但包含显式/结构化「待决策」→ 正文完整直出（不折叠）+ 底部原生待决策容器
     if (decisions.isNotEmpty()) {
         return@getOrPut ReplyDigest(
             layout = DigestLayout.PYRAMID,
-            leadInlineBlocks = contentBlocks,
+            leadInlineBlocks = displayBlocks,
             previewBlocks = emptyList(),
             hasDetail = false,
             creasePrimaryLabel = "",

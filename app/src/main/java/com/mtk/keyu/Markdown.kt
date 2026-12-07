@@ -281,6 +281,7 @@ internal fun parseMarkdown(raw: String): List<MdBlock> {
                     while (i < lines.size) {
                         val t = lines[i].trim()
                         if (t.isEmpty() || t.startsWith("```") || t.startsWith("~~~") || t.startsWith(">") || Regex("^#{1,6}\\s").containsMatchIn(t) ||
+                            t.matches(Regex("^(-\\s*){3,}$|^(\\*\\s*){3,}$|^(_\\s*){3,}$")) ||
                             t.startsWith("|") || Regex("^([-*+]|\\d+[.)])\\s+").containsMatchIn(t) || mediaOnlyLine(t) != null ||
                             RAW_HTML_START.containsMatchIn(t) || (t.contains('|') && i + 1 < lines.size && isDelimRow(lines[i + 1]))
                         ) break
