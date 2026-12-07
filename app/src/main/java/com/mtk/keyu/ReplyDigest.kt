@@ -276,6 +276,13 @@ private fun blockTextLen(b: MdBlock): Int = when (b) {
     else -> 0
 }
 
+/** 仅较大表格（≥7行）或较长代码块（≥24行）才按重块降低折叠字数门槛，3~5 行紧凑对比表不轻易折叠。 */
+private fun isSubstantialHeavyBlock(b: MdBlock): Boolean = when (b) {
+    is MdBlock.Table -> b.rows.size >= 7
+    is MdBlock.Code -> !isInlinePassThrough(b) && !isDecisionFence(b) && b.text.lines().size >= 24
+    else -> false
+}
+
 private fun cleanHeadingKey(rawTitle: String): String =
     stripMd(rawTitle)
         .replace(NUMBERED_PREFIX_RE, "")
@@ -1053,6 +1060,7 @@ internal fun buildReplyDigest(raw: String): ReplyDigest? = DigestCache.getOrPut(
 
     val totalContentChars = contentBlocks.sumOf { blockTextLen(it) }
     val contentHasHeavy = contentBlocks.any { it is MdBlock.Code || it is MdBlock.Table }
+    val contentHasSubstantialHeavy = contentBlocks.any { isSubstantialHeavyBlock(it) }
 
     // 2. 路径 A：命中工作区「结论前置 + `---` 分隔线 + 详述」规范
     val firstDivIdx = displayBlocks.indexOfFirst { it is MdBlock.Divider }
@@ -1064,7 +1072,10 @@ internal fun buildReplyDigest(raw: String): ReplyDigest? = DigestCache.getOrPut(
         val beforeHasHeavy = beforeDiv.any { it is MdBlock.Code || it is MdBlock.Table }
         val afterHasHeavy = afterDiv.any { it is MdBlock.Code || it is MdBlock.Table }
 
-        if (beforeDiv.isNotEmpty() && !beforeHasHeavy && beforeChars in 20..620 && (afterChars >= 220 || afterHasHeavy)) {
+        if (beforeDiv.isNotEmpty() && !beforeHasHeavy && beforeChars in 20..620 &&
+            totalContentChars >= 580 &&
+            (afterChars >= 420 || (afterHasHeavy && afterChars >= 280) || afterDiv.any { isSubstantialHeavyBlock(it) })
+        ) {
             return@getOrPut ReplyDigest(
                 layout = DigestLayout.PYRAMID,
                 leadInlineBlocks = beforeDiv,
@@ -1093,7 +1104,8 @@ internal fun buildReplyDigest(raw: String): ReplyDigest? = DigestCache.getOrPut(
         val restHasHeavy = restSections.any { s -> s.blocks.any { it is MdBlock.Code || it is MdBlock.Table } }
 
         if (firstHeadIdx in 0..1 && CONCLUSION_HEADING_RE.matches(cleanHeadingKey(firstSec.title)) &&
-            firstChars in 20..520 && !firstHasHeavy && (restChars >= 260 || restHasHeavy)
+            firstChars in 20..520 && !firstHasHeavy && totalContentChars >= 620 &&
+            (restChars >= 450 || (restHasHeavy && restChars >= 300) || restSections.any { s -> s.blocks.any { isSubstantialHeavyBlock(it) } })
         ) {
             val leadBlocks = if (firstHeadIdx == 1) listOf(displayBlocks.first()) + firstSec.blocks else firstSec.blocks
             return@getOrPut ReplyDigest(
@@ -1111,8 +1123,8 @@ internal fun buildReplyDigest(raw: String): ReplyDigest? = DigestCache.getOrPut(
         }
     }
 
-    // 4. 路径 C：非规范长文（历史消息 / 野生长文）→ 原文 240dp 自然渐隐预览 + 折缝展开（跳过顶部工具过程播报）
-    if (totalContentChars >= 680 || (contentHasHeavy && totalContentChars >= 520)) {
+    // 4. 路径 C：非规范长文（≥ 1050 字，或含长表/长代码块）→ 原文 320dp 自然渐隐预览 + 折缝展开（跳过顶部工具过程播报）
+    if (totalContentChars >= 1050 || (contentHasSubstantialHeavy && totalContentChars >= 780) || (contentHasHeavy && totalContentChars >= 880)) {
         return@getOrPut ReplyDigest(
             layout = DigestLayout.FREEFORM_FADE,
             leadInlineBlocks = emptyList(),
@@ -1248,15 +1260,20 @@ internal fun ReplyDigestView(
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(9.dp)) {
         if (digest.layout == DigestLayout.FREEFORM_FADE) {
-            // 非规范长文：前约 240dp 原文自然渐隐 + 极简纸张折缝收口（绝不机械切碎假摘要）
+            // 非规范长文：前约 320dp 原文顶边锚定自然渐隐 + 极简纸张折缝收口（绝不机械切碎假摘要或顶边裁切表格）
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Box(
                     Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 240.dp)
+                        .heightIn(max = 320.dp)
                         .clipToBounds()
                 ) {
-                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .wrapContentHeight(align = Alignment.Top, unbounded = true),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         digest.previewBlocks.forEach { b -> MdBlockView(b, api, atts) }
                     }
                     Box(
