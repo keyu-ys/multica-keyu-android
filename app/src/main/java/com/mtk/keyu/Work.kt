@@ -3467,13 +3467,13 @@ fun IssueScreen(
                             )
                         }
                         Spacer(Modifier.weight(1f))
-                        // 极简图标停止钮：不抢右下角持续发送按钮，无粉底文字胶囊，保持全站冷灰+深墨克制调性
+                        // 极简图标停止钮：不抢右下角持续发送按钮，保持冰瓷浅底+冷靛方标克制调性
                         Box(
                             Modifier
                                 .size(28.dp)
                                 .clip(CircleShape)
-                                .background(Color(0xFFF3F4F8))
-                                .border(0.7.dp, Color(0xFFE1E4EE), CircleShape)
+                                .background(Color(0xFFEDF1FC))
+                                .border(0.75.dp, Color(0x282B4BE6), CircleShape)
                                 .clickable(enabled = !stopping) {
                                     pullView.tickHaptic()
                                     stopping = true
@@ -3496,9 +3496,9 @@ fun IssueScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             if (stopping) {
-                                CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.6.dp, color = Brand.InkSoft)
+                                CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.6.dp, color = Brand.Navy)
                             } else {
-                                Box(Modifier.size(8.5.dp).clip(RoundedCornerShape(2.dp)).background(Brand.InkSoft))
+                                Box(Modifier.size(8.5.dp).clip(RoundedCornerShape(2.dp)).background(Brand.Navy))
                             }
                         }
                     }
@@ -3690,7 +3690,24 @@ fun IssueScreen(
                     Spacer(Modifier.width(6.dp))
                     val canSend = (input.isNotBlank() || images.isNotEmpty()) && !sending && iss != null
                     Box(
-                        Modifier.size(36.dp).clip(CircleShape).background(if (canSend) Brand.Ink else Color(0xFFD6DAE2))
+                        (if (canSend) {
+                            Modifier
+                                .size(36.dp)
+                                .shadow(
+                                    elevation = 3.dp,
+                                    shape = CircleShape,
+                                    ambientColor = Brand.PrimaryActionAmbient,
+                                    spotColor = Brand.PrimaryActionSpot
+                                )
+                                .clip(CircleShape)
+                                .background(Brand.PrimaryActionBrush)
+                                .border(0.75.dp, Brand.PrimaryActionRim, CircleShape)
+                        } else {
+                            Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(Brand.PrimaryActionDisabled)
+                        })
                             .clickable(enabled = canSend) {
                                 val rawText = input.trim()
                                 val imgs = images
@@ -5024,16 +5041,25 @@ private fun CommentItem(
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
                 Box(Modifier.widthIn(max = 280.dp)) { quote() }
                 val bubbleShape = RoundedCornerShape(19.dp, 19.dp, 6.dp, 19.dp)
+                val innerShape = RoundedCornerShape(18.25.dp, 18.25.dp, 5.25.dp, 18.25.dp)
                 Column(
                     Modifier.widthIn(max = 300.dp)
+                        .shadow(
+                            elevation = 2.dp,
+                            shape = bubbleShape,
+                            ambientColor = Brand.BubbleMeShadowAmbient,
+                            spotColor = Brand.BubbleMeShadowSpot
+                        )
                         .clip(bubbleShape)
                         .background(Brand.BubbleMeBrush, bubbleShape)
-                        .border(0.5.dp, Color(0x0D1B2550), bubbleShape)
+                        .border(0.75.dp, Brand.BubbleMeBorder, bubbleShape)
                         .combinedClickable(
                             onClick = onTapContent,
                             onLongClick = triggerLongPress
                         )
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .padding(0.75.dp)
+                        .border(0.8.dp, Brand.BubbleMeHighlight, innerShape)
+                        .padding(horizontal = 13.25.dp, vertical = 9.25.dp)
                 ) {
                     if (text.isNotEmpty() && text != "（见图片）") {
                         val isLongMine = text.length > 420 || text.count { it == '\n' } > 12

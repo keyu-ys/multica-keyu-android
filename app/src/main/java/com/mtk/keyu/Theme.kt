@@ -51,7 +51,7 @@ import androidx.compose.ui.window.PopupProperties
 import kotlinx.coroutines.channels.Channel
 import kotlin.math.roundToInt
 
-/** 极客单色克制色系：墨黑 + 纯白 + 冷中性灰，仅用 Logo 淡紫 #B2BEE2 / 深靛 #1B2550 作极轻点缀，辅以 3%～4% 低饱和温润微色温层次。 */
+/** 极客单色克制色系：墨黑 + 纯白 + 冷中性灰，搭配冷雾冰瓷（#E8EEFD～#F4F6FC）与深靛瓷釉（#1A2347～#2D3F82）统一语义层次。 */
 object Brand {
     val Ink = Color(0xFF12141C)
     val InkSoft = Color(0xFF282C38)
@@ -67,12 +67,18 @@ object Brand {
     val SuccessSoft = Color(0xFFEDF7F2)
     val Danger = Color(0xFFD63B30)
 
-    // 精修质感与微色温语义色
+    // 精修质感与冰瓷同源语义色
     val CanvasChat = Color(0xFFFDFDFE)
     val CanvasWork = Color(0xFFF6F6F9)
-    val BubbleMeStart = Color(0xFFFCF3F0)
-    val BubbleMeEnd = Color(0xFFEFF1FC)
-    val BubbleMeFade = Color(0xFFF5F2F7)
+    val BubbleMeStart = Color(0xFFE8EEFD)
+    val BubbleMeMid = Color(0xFFF1F4FE)
+    val BubbleMeEnd = Color(0xFFEAEFFD)
+    val BubbleMeFade = Color(0xFFEEF2FD)
+    val BubbleMeBorder = Color(0x242B4BE6)
+    val BubbleMeHighlight = Color(0xDCFFFFFF)
+    val BubbleMeInk = Color(0xFF151B2E)
+    val BubbleMeShadowAmbient = Color(0x101B2550)
+    val BubbleMeShadowSpot = Color(0x161B2550)
     val BubbleHumanBg = Color(0xFFEEF6F2)
     val HumanBadgeBg = Color(0xFFDCEEE5)
     val HumanBadgeFg = Color(0xFF1E5640)
@@ -83,7 +89,20 @@ object Brand {
     val CardSpot = Color(0x1E181E3E)
     val AtPillBg = Color(0x121E2854)
     val AtPillFg = Color(0xFF2C3768)
-    val BubbleMeBrush: Brush = Brush.linearGradient(listOf(BubbleMeStart, BubbleMeEnd))
+    val BubbleMeBrush: Brush = Brush.linearGradient(
+        0f to BubbleMeStart,
+        0.58f to BubbleMeMid,
+        1f to BubbleMeEnd
+    )
+
+    // 主操作圆钮深靛瓷釉色阶（与待决策已选态同源）
+    val PrimaryActionStart = Color(0xFF1A2347)
+    val PrimaryActionEnd = Color(0xFF2D3F82)
+    val PrimaryActionBrush: Brush = Brush.linearGradient(listOf(PrimaryActionStart, PrimaryActionEnd))
+    val PrimaryActionRim = Color(0x38FFFFFF)
+    val PrimaryActionDisabled = Color(0xFFD4DCF0)
+    val PrimaryActionAmbient = Color(0x261A2347)
+    val PrimaryActionSpot = Color(0x361A2347)
 }
 
 /** 清晰高对比的文本选中样式：通透浅蓝底 + 亮蓝水滴手柄，避免默认黑色主色 40% 透明叠在黑字上发灰发虚。 */
