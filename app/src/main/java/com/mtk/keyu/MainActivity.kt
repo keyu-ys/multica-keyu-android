@@ -2477,362 +2477,195 @@ fun ChatHome(
                             }
                         }
                 ) {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(start = 12.dp, end = 12.dp, top = 5.dp, bottom = if (!imeVisible && sessions.isNotEmpty()) 2.dp else 8.dp)
-                        .shadow(3.5.dp, RoundedCornerShape(26.dp), ambientColor = Brand.CardAmbient, spotColor = Brand.CardSpot)
-                        .clip(RoundedCornerShape(26.dp))
-                        .background(Color.White)
-                        .border(0.6.dp, Color(0x1A1B2550), RoundedCornerShape(26.dp))
-                        .clickable(enabled = !agentPermissionDenied, interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                            focusAndShowKeyboard()
+                UnifiedComposerCapsule(
+                    value = chatFieldValue,
+                    onValueChange = { next ->
+                        inputTfv = next
+                        input = next.text
+                        if (dismissedChatAtInput != null && dismissedChatAtInput != next.text) {
+                            dismissedChatAtInput = null
                         }
-                        .padding(horizontal = 6.dp, vertical = 5.dp)
-                ) {
-                    AnimatedVisibility(visible = quoteText != null) {
-                        val q = quoteText.orEmpty()
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(start = 8.dp, end = 4.dp, top = 6.dp, bottom = 2.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(Color.White)
-                                .padding(start = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            AppIcons.ReplyArrow(Brand.Navy, 14.dp)
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                q.replace('\n', ' '),
-                                fontSize = 12.5.sp,
-                                color = Brand.Muted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f).padding(vertical = 7.dp)
-                            )
-                            Box(
-                                Modifier.size(30.dp).clip(CircleShape).clickable { quoteText = null },
-                                contentAlignment = Alignment.Center
-                            ) { Icon(Icons.Default.Close, "取消引用", tint = Brand.Subtle, modifier = Modifier.size(15.dp)) }
-                        }
-                    }
-                    AnimatedVisibility(visible = images.isNotEmpty()) {
-                        LazyRow(
-                            Modifier
-                                .fillMaxWidth()
-                                .claimHorizontalGestures(enabled = true)
-                                .padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            items(images, key = { it.toString() }) { uri ->
-                                PickedImageThumb(uri) { images = images - uri }
-                            }
-                        }
-                    }
-
-                    Row(verticalAlignment = Alignment.Bottom) {
-                        IconButton(
-                            enabled = !agentPermissionDenied,
-                            onClick = {
-                                dismissKeyboard()
-                                if (images.size >= 6) AppState.showToast("最多 6 张", MicroToastIcon.INFO) else showPhotoSheet = true
-                            }
-                        ) {
-                            Icon(Icons.Default.Add, "图片", tint = if (agentPermissionDenied) Brand.Subtle else Brand.InkSoft)
-                        }
-                        Box(
-                            Modifier
-                                .weight(1f)
-                                .heightIn(min = 42.dp)
-                                .clickable(enabled = !agentPermissionDenied, interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                                    focusAndShowKeyboard()
-                                }
-                                .padding(vertical = 10.dp),
-                            contentAlignment = Alignment.CenterStart
-                        ) {
-                            if (agentPermissionDenied) {
-                                Text("暂无权限与该智能体对话", color = Brand.Subtle, fontSize = 14.sp)
-                            } else {
-                                if (input.isEmpty()) {
-                                    Text(if (waiting) "继续发消息将自动排队…" else "发消息…", color = Brand.Subtle, fontSize = 15.5.sp)
-                                }
-                                // 外部改写输入（重新编辑、恢复草稿）时光标落到末尾；自己打字时保留光标与输入法组字状态
-                                BasicTextField(
-                                    value = chatFieldValue,
-                                    onValueChange = { next ->
-                                        inputTfv = next
-                                        input = next.text
-                                        if (dismissedChatAtInput != null && dismissedChatAtInput != next.text) {
-                                            dismissedChatAtInput = null
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxWidth().focusRequester(inputFocus),
-                                    textStyle = TextStyle(fontSize = 15.5.sp, lineHeight = 22.sp, color = Brand.Ink),
-                                    cursorBrush = SolidColor(Brand.Ink),
-                                    visualTransformation = chatMentionVisual,
-                                    maxLines = 6
-                                )
-                            }
-                        }
-
-                        if (!agentPermissionDenied) {
-                            Box(
-                                Modifier
-                                    .padding(bottom = 9.dp, end = 2.dp)
-                                    .size(30.dp)
-                                    .clip(CircleShape)
-                                    .background(if (chatMentionPanelOpen) Brand.Navy else Brand.AtPillBg)
-                                    .clickable {
-                                        if (chatMentionPanelOpen) {
-                                            showChatMentionPicker = false
-                                            dismissedChatAtInput = input
-                                        } else {
-                                            dismissKeyboard()
-                                            dismissedChatAtInput = null
-                                            showChatMentionPicker = true
-                                        }
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    "@",
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (chatMentionPanelOpen) Color.White else Brand.AtPillFg,
-                                    style = TextStyle(platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false))
-                                )
-                            }
-                        }
-
-                        if (showStopBtn) {
-                            IconButton(enabled = !stopping, onClick = { stopCurrentTask() }) {
-                                Box(
-                                    Modifier
-                                        .size(34.dp)
-                                        .shadow(
-                                            elevation = 3.dp,
-                                            shape = CircleShape,
-                                            ambientColor = Brand.PrimaryActionAmbient,
-                                            spotColor = Brand.PrimaryActionSpot
-                                        )
-                                        .clip(CircleShape)
-                                        .background(Brand.PrimaryActionBrush)
-                                        .border(0.75.dp, Brand.PrimaryActionRim, CircleShape),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (stopping) {
-                                        CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = Color.White)
-                                    } else {
-                                        Box(Modifier.size(11.dp).clip(RoundedCornerShape(2.5.dp)).background(Color.White))
-                                    }
-                                }
-                            }
+                    },
+                    placeholder = if (waiting) "继续发消息将自动排队…" else "发消息…",
+                    focusRequester = inputFocus,
+                    onFocusAndShowKeyboard = { focusAndShowKeyboard() },
+                    visualTransformation = chatMentionVisual,
+                    enabled = !agentPermissionDenied,
+                    disabledHint = "暂无权限与该智能体对话",
+                    quoteLabel = quoteText,
+                    onClearQuote = { quoteText = null },
+                    images = images,
+                    onRemoveImage = { uri -> images = images - uri },
+                    onPlusClick = {
+                        dismissKeyboard()
+                        if (images.size >= 6) AppState.showToast("最多 6 张", MicroToastIcon.INFO) else showPhotoSheet = true
+                    },
+                    showAtButton = true,
+                    atActive = chatMentionPanelOpen,
+                    onAtClick = {
+                        if (chatMentionPanelOpen) {
+                            showChatMentionPicker = false
+                            dismissedChatAtInput = input
                         } else {
-                            IconButton(
-                                enabled = canSend,
-                                onClick = {
-                                    val quoted = quoteText
-                                    val typed = input.trim()
-                                    val pickedSnap = chatPickedMentions
-                                    val resolvedTyped = resolveMentionsForProtocol(
-                                        rawText = typed,
-                                        picked = pickedSnap,
-                                        knownTargets = allKnownChatTargets,
-                                        allowAll = false
-                                    )
-                                    // 引用回复：以 Markdown 引用块带上被引用的原话，智能体和网页端都能看懂
-                                    val text = if (quoted != null && resolvedTyped.isNotEmpty()) {
-                                        quoted.trim().lines().joinToString("\n") { "> $it" } + "\n\n" + resolvedTyped
-                                    } else resolvedTyped
-                                    // 新会话首条标题清洗 mention:// 协议串，保持侧边栏标题干净可读
-                                    val sessionTitleHint = stripMentionProtocolForDisplay(typed).ifEmpty { "截图意见" }.take(24)
-                                    val imgs = images
-                                    val wasWaiting = waiting
-                                    val outgoingText = text.ifEmpty { "（见图片）" }
-                                    input = ""
-                                    inputTfv = TextFieldValue("")
-                                    images = emptyList()
-                                    quoteText = null
-                                    chatPickedMentions = emptyMap()
-                                    showChatMentionPicker = false
-                                    dismissedChatAtInput = null
-                                    sending = true
-                                    status = ""
-                                    lastLocalSendAtMs = System.currentTimeMillis()
-                                    if (!wasWaiting) {
-                                        pendingLocalMsg = Msg(
-                                            id = "local_${System.currentTimeMillis()}",
-                                            role = "user",
-                                            content = outgoingText,
-                                            createdAt = "",
-                                            failed = false,
-                                            elapsedMs = null,
-                                            atts = emptyList()
-                                        )
-                                        waiting = true
-                                    } else {
-                                        pendingLocalQueued = outgoingText
-                                    }
-                                    val targetAgentId = agentId
-                                    val startSid = sessionId
-                                    // 滚动放独立协程，绝不因列表滚动被用户或实时同步打断（CancellationException）导致 sending 卡死转圈
-                                    scope.launch { runCatching { delay(25); scrollToBottom(animate = true) } }
-                                    scope.launch {
-                                        try {
-                                            val sendRes = io {
-                                                var sid = startSid
-                                                var created = sid.isEmpty()
-                                                if (!created && AppState.sessionsSynced && !AppState.isSessionActiveLocally(sid, targetAgentId)) {
-                                                    if (api.isSessionActive(sid) == false) {
-                                                        AppState.markSessionArchivedLocally(prefs, sid, targetAgentId)
-                                                        sid = ""
-                                                        created = true
-                                                    }
-                                                }
-                                                if (created) sid = api.createSession(targetAgentId, sessionTitleHint)
-                                                fun uploadAndSend(targetSid: String) {
-                                                    val ids = imgs.mapIndexed { i, u ->
-                                                        val name = ctx.contentResolver.query(u, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                                                            if (c.moveToFirst()) c.getString(0) else null
-                                                        } ?: "image_$i.jpg"
-                                                        val mime = ctx.contentResolver.getType(u) ?: "image/jpeg"
-                                                        api.upload(targetSid, name, mime, ctx.contentResolver.openInputStream(u)!!.use { it.readBytes() })
-                                                    }
-                                                    api.send(targetSid, outgoingText, ids, steer = false)
-                                                }
-                                                try {
-                                                    uploadAndSend(sid)
-                                                } catch (e: Throwable) {
-                                                    // 若发送瞬间原会话刚在其它端被归档（400/404），自动建新会话并重发
-                                                    if (!created && api.isArchivedOrInvalidSessionError(e) && api.isSessionActive(sid) == false) {
-                                                        AppState.markSessionArchivedLocally(prefs, sid, targetAgentId)
-                                                        sid = api.createSession(targetAgentId, sessionTitleHint)
-                                                        created = true
-                                                        uploadAndSend(sid)
-                                                    } else {
-                                                        throw e
-                                                    }
-                                                }
-                                                LocalStore.saveDraft(scopeKey, "chat:$sid", "")
-                                                LocalStore.saveDraft(scopeKey, "chat:", "")
-                                                sid to created
-                                            }
-                                            // 发送请求完成后立即释放按钮，允许进行中继续连续插入排队消息
-                                            sending = false
-                                            sendRes.onSuccess { (sid, created) ->
-                                                if (created) {
-                                                    launch { io { api.sessions() } }
-                                                }
-                                                // 若发送期间用户已切去别的智能体或会话，不抢回前台焦点
-                                                if (agentId != targetAgentId || sessionId != startSid) return@onSuccess
-                                                lastLocalSendAtMs = System.currentTimeMillis()
-                                                waiting = true
-                                                AppState.rememberAgentSession(prefs, targetAgentId, sid)
-                                                if (sid != sessionId) {
-                                                    pendingLocalMsg = null
-                                                    pendingLocalQueued = null
-                                                    if (created) {
-                                                        msgs = emptyList()
-                                                        hasMoreOlder = false
-                                                        nextOlderCreatedAt = null
-                                                        nextOlderId = null
-                                                        pendingTask = null
-                                                        pendingTaskId = null
-                                                        liveTaskMsgs = emptyList()
-                                                        liveTaskId = ""
-                                                    }
-                                                    sessionId = sid
-                                                } else {
-                                                    io { api.messages(sid) to api.pendingTask(sid) }.onSuccess { (m, p) ->
-                                                        if (sessionId != sid) return@onSuccess
-                                                        pendingLocalMsg = null
-                                                        pendingLocalQueued = null
-                                                        msgs = m
-                                                        pendingTask = p
-                                                        pendingTaskId = p?.taskId
-                                                        AppState.setSessionTask(sid, p?.taskId)
-                                                    }
-                                                    launch { runCatching { delay(45); scrollToBottom(animate = true) } }
-                                                }
-                                            }.onFailure { e ->
-                                                if (agentId != targetAgentId || sessionId != startSid) {
-                                                    fail(e)
-                                                    return@onFailure
-                                                }
-                                                pendingLocalMsg = null
-                                                pendingLocalQueued = null
-                                                if (!wasWaiting) waiting = false
-                                                if (input.isEmpty()) input = typed
-                                                if (chatPickedMentions.isEmpty()) chatPickedMentions = pickedSnap
-                                                if (quoteText == null) quoteText = quoted
-                                                if (images.isEmpty()) images = imgs
-                                                fail(e)
-                                            }
-                                        } finally {
-                                            sending = false
+                            dismissKeyboard()
+                            dismissedChatAtInput = null
+                            showChatMentionPicker = true
+                        }
+                    },
+                    showStopInActionSlot = showStopBtn,
+                    stopping = stopping,
+                    onStopClick = { stopCurrentTask() },
+                    canSend = canSend,
+                    sending = sending,
+                    onSendClick = {
+                        val quoted = quoteText
+                        val typed = input.trim()
+                        val pickedSnap = chatPickedMentions
+                        val resolvedTyped = resolveMentionsForProtocol(
+                            rawText = typed,
+                            picked = pickedSnap,
+                            knownTargets = allKnownChatTargets,
+                            allowAll = false
+                        )
+                        // 引用回复：以 Markdown 引用块带上被引用的原话，智能体和网页端都能看懂
+                        val text = if (quoted != null && resolvedTyped.isNotEmpty()) {
+                            quoted.trim().lines().joinToString("\n") { "> $it" } + "\n\n" + resolvedTyped
+                        } else resolvedTyped
+                        // 新会话首条标题清洗 mention:// 协议串，保持侧边栏标题干净可读
+                        val sessionTitleHint = stripMentionProtocolForDisplay(typed).ifEmpty { "截图意见" }.take(24)
+                        val imgs = images
+                        val wasWaiting = waiting
+                        val outgoingText = text.ifEmpty { "（见图片）" }
+                        input = ""
+                        inputTfv = TextFieldValue("")
+                        images = emptyList()
+                        quoteText = null
+                        chatPickedMentions = emptyMap()
+                        showChatMentionPicker = false
+                        dismissedChatAtInput = null
+                        sending = true
+                        status = ""
+                        lastLocalSendAtMs = System.currentTimeMillis()
+                        if (!wasWaiting) {
+                            pendingLocalMsg = Msg(
+                                id = "local_${System.currentTimeMillis()}",
+                                role = "user",
+                                content = outgoingText,
+                                createdAt = "",
+                                failed = false,
+                                elapsedMs = null,
+                                atts = emptyList()
+                            )
+                            waiting = true
+                        } else {
+                            pendingLocalQueued = outgoingText
+                        }
+                        val targetAgentId = agentId
+                        val startSid = sessionId
+                        // 滚动放独立协程，绝不因列表滚动被用户或实时同步打断（CancellationException）导致 sending 卡死转圈
+                        scope.launch { runCatching { delay(25); scrollToBottom(animate = true) } }
+                        scope.launch {
+                            try {
+                                val sendRes = io {
+                                    var sid = startSid
+                                    var created = sid.isEmpty()
+                                    if (!created && AppState.sessionsSynced && !AppState.isSessionActiveLocally(sid, targetAgentId)) {
+                                        if (api.isSessionActive(sid) == false) {
+                                            AppState.markSessionArchivedLocally(prefs, sid, targetAgentId)
+                                            sid = ""
+                                            created = true
                                         }
                                     }
-                                }
-                            ) {
-                                Box(
-                                    if (canSend) {
-                                        Modifier
-                                            .size(34.dp)
-                                            .shadow(
-                                                elevation = 3.dp,
-                                                shape = CircleShape,
-                                                ambientColor = Brand.PrimaryActionAmbient,
-                                                spotColor = Brand.PrimaryActionSpot
-                                            )
-                                            .clip(CircleShape)
-                                            .background(Brand.PrimaryActionBrush)
-                                            .border(0.75.dp, Brand.PrimaryActionRim, CircleShape)
-                                    } else {
-                                        Modifier
-                                            .size(34.dp)
-                                            .clip(CircleShape)
-                                            .background(Brand.PrimaryActionDisabled)
-                                    },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (sending) {
-                                        CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = Color.White)
-                                    } else {
-                                        Icon(Icons.Default.KeyboardArrowUp, "发送", tint = Color.White, modifier = Modifier.size(21.dp))
+                                    if (created) sid = api.createSession(targetAgentId, sessionTitleHint)
+                                    fun uploadAndSend(targetSid: String) {
+                                        val ids = imgs.mapIndexed { i, u ->
+                                            val name = ctx.contentResolver.query(u, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                                                if (c.moveToFirst()) c.getString(0) else null
+                                            } ?: "image_$i.jpg"
+                                            val mime = ctx.contentResolver.getType(u) ?: "image/jpeg"
+                                            api.upload(targetSid, name, mime, ctx.contentResolver.openInputStream(u)!!.use { it.readBytes() })
+                                        }
+                                        api.send(targetSid, outgoingText, ids, steer = false)
                                     }
+                                    try {
+                                        uploadAndSend(sid)
+                                    } catch (e: Throwable) {
+                                        // 若发送瞬间原会话刚在其它端被归档（400/404），自动建新会话并重发
+                                        if (!created && api.isArchivedOrInvalidSessionError(e) && api.isSessionActive(sid) == false) {
+                                            AppState.markSessionArchivedLocally(prefs, sid, targetAgentId)
+                                            sid = api.createSession(targetAgentId, sessionTitleHint)
+                                            created = true
+                                            uploadAndSend(sid)
+                                        } else {
+                                            throw e
+                                        }
+                                    }
+                                    LocalStore.saveDraft(scopeKey, "chat:$sid", "")
+                                    LocalStore.saveDraft(scopeKey, "chat:", "")
+                                    sid to created
                                 }
+                                // 发送请求完成后立即释放按钮，允许进行中继续连续插入排队消息
+                                sending = false
+                                sendRes.onSuccess { (sid, created) ->
+                                    if (created) {
+                                        launch { io { api.sessions() } }
+                                    }
+                                    // 若发送期间用户已切去别的智能体或会话，不抢回前台焦点
+                                    if (agentId != targetAgentId || sessionId != startSid) return@onSuccess
+                                    lastLocalSendAtMs = System.currentTimeMillis()
+                                    waiting = true
+                                    AppState.rememberAgentSession(prefs, targetAgentId, sid)
+                                    if (sid != sessionId) {
+                                        pendingLocalMsg = null
+                                        pendingLocalQueued = null
+                                        if (created) {
+                                            msgs = emptyList()
+                                            hasMoreOlder = false
+                                            nextOlderCreatedAt = null
+                                            nextOlderId = null
+                                            pendingTask = null
+                                            pendingTaskId = null
+                                            liveTaskMsgs = emptyList()
+                                            liveTaskId = ""
+                                        }
+                                        sessionId = sid
+                                    } else {
+                                        io { api.messages(sid) to api.pendingTask(sid) }.onSuccess { (m, p) ->
+                                            if (sessionId != sid) return@onSuccess
+                                            pendingLocalMsg = null
+                                            pendingLocalQueued = null
+                                            msgs = m
+                                            pendingTask = p
+                                            pendingTaskId = p?.taskId
+                                            AppState.setSessionTask(sid, p?.taskId)
+                                        }
+                                        launch { runCatching { delay(45); scrollToBottom(animate = true) } }
+                                    }
+                                }.onFailure { e ->
+                                    if (agentId != targetAgentId || sessionId != startSid) {
+                                        fail(e)
+                                        return@onFailure
+                                    }
+                                    pendingLocalMsg = null
+                                    pendingLocalQueued = null
+                                    if (!wasWaiting) waiting = false
+                                    if (input.isEmpty()) input = typed
+                                    if (chatPickedMentions.isEmpty()) chatPickedMentions = pickedSnap
+                                    if (quoteText == null) quoteText = quoted
+                                    if (images.isEmpty()) images = imgs
+                                    fail(e)
+                                }
+                            } finally {
+                                sending = false
                             }
                         }
-                    }
-                }
+                    },
+                    bottomPadding = if (!imeVisible && sessions.isNotEmpty()) 2.dp else 8.dp
+                )
                 if (!imeVisible && sessions.isNotEmpty()) {
-                    // 底部极简微条（视觉提示 + 轻点直开）
-                    val handleW by animateDpAsState(
-                        targetValue = if (spaceDragging) 54.dp else 40.dp,
-                        animationSpec = spring(dampingRatio = 0.78f, stiffness = 520f),
-                        label = "spaceHandleW"
-                    )
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) {
-                                pullView.tickHaptic()
-                                openSpaceDeck()
-                            }
-                            .padding(top = 6.dp, bottom = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Box(
-                            Modifier
-                                .width(handleW)
-                                .height(3.5.dp)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(if (spaceDragging) Brand.Ink.copy(alpha = 0.55f) else Color(0xFFCFD4DF))
-                        )
+                    ComposerPullHandle(dragging = spaceDragging) {
+                        pullView.tickHaptic()
+                        openSpaceDeck()
                     }
                 }
                 }

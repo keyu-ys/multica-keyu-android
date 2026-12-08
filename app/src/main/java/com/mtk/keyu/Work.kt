@@ -1942,8 +1942,24 @@ fun IssueScreen(
         onDispose { if (AppState.foregroundIssueId == issueId) AppState.foregroundIssueId = null }
     }
 
+    var showPhotoSheet by remember { mutableStateOf(false) }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(4)) { uris ->
         images = (images + uris).distinct().take(6)
+    }
+    var cameraUri by remember { mutableStateOf<Uri?>(null) }
+    val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val u = cameraUri
+        if (ok && u != null) images = (images + u).distinct().take(6)
+        cameraUri = null
+    }
+    fun launchCamera() {
+        runCatching {
+            val dir = java.io.File(ctx.cacheDir, "files").apply { mkdirs() }
+            val f = java.io.File(dir, "camera_${System.currentTimeMillis()}.jpg")
+            val u = androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f)
+            cameraUri = u
+            takePhoto.launch(u)
+        }.onFailure { AppState.showToast("无法打开相机", MicroToastIcon.INFO) }
     }
 
     // 订阅 WebSocket 实时事件：按事件类型分流唤醒，高频流式消息只推思考进度，绝不打断时间线与运行态拉取
@@ -2561,7 +2577,7 @@ fun IssueScreen(
     Box(
         Modifier
             .fillMaxSize()
-            .background(if (recessP > 0.004f || workDeckOpen || (showRoundtable && !directRootMode)) Color(0xFF141720) else Color.White)
+            .background(if (recessP > 0.004f || workDeckOpen || (showRoundtable && !directRootMode)) Color(0xFF141720) else Brand.CanvasWork)
     ) {
         Column(
             Modifier
@@ -2577,15 +2593,17 @@ fun IssueScreen(
                         clip = true
                     }
                 }
-                .background(Color.White)
+                .background(Brand.CanvasWork)
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { }
-                .systemBarsPadding()
+                .navigationBarsPadding()
                 .imePadding()
         ) {
             // 极简群聊顶栏：返回 + 标题 + 参与头像叠层 + ⋯（已去掉状态行和详情行）
             Row(
                 Modifier
                     .fillMaxWidth()
+                    .background(Color.White)
+                    .statusBarsPadding()
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { dismissKeyboard() }
                     .padding(start = 4.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -3353,8 +3371,7 @@ fun IssueScreen(
                 )
             }
 
-            // 底部：按需补充模式芯片 + 触发预览条 + 输入框 + 底栏上拉呼出 72% 活跃工作
-            HorizontalDivider(color = Brand.Border, thickness = 0.5.dp)
+            // 底部：按需轻浮补充模式芯片 + 触发预览条 + 统一 26dp 悬浮大胶囊 + 底栏上拉呼出 72% 活跃工作
             val pullDensity = LocalDensity.current
             val pullView = LocalView.current
             val imeVisible = WindowInsets.ime.getBottom(pullDensity) > 0
@@ -3363,7 +3380,7 @@ fun IssueScreen(
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .background(Color.White)
+                    .background(Brand.CanvasWork)
                     .pointerInput(issueId) {
                         val capsuleLockY = 26.dp.toPx()
                         val handleLockY = 12.dp.toPx()
@@ -3424,7 +3441,7 @@ fun IssueScreen(
                             }
                         }
                     }
-                    .padding(start = 10.dp, end = 10.dp, top = 7.dp, bottom = 4.dp)
+                    .padding(top = 4.dp)
             ) {
                 val act = active
                 val explicitMentions = remember(previewResolvedContent) {
@@ -3450,7 +3467,7 @@ fun IssueScreen(
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .padding(start = 2.dp, end = 2.dp, bottom = 6.dp),
+                            .padding(start = 16.dp, end = 16.dp, bottom = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (runningAgentTargeted) {
@@ -3513,7 +3530,7 @@ fun IssueScreen(
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .padding(bottom = 6.dp)
+                            .padding(start = 16.dp, end = 16.dp, bottom = 6.dp)
                             .horizontalScroll(rememberScrollState()),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -3596,244 +3613,158 @@ fun IssueScreen(
                     }
                 }
 
-                replyTo?.let { r ->
-                    Row(
-                        Modifier.fillMaxWidth().padding(bottom = 6.dp).background(Brand.Surface, RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            "回复 ${WorkText.actorName(r.actorType, r.actorId, r.actorName)}：${Notify.cleanSummary(r.content, false, 0)}",
-                            fontSize = 11.sp, color = Brand.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
-                        )
-                        Text("✕", fontSize = 12.sp, color = Brand.Subtle, modifier = Modifier.padding(start = 8.dp).pressOutset(5.dp, 3.dp, RoundedCornerShape(6.dp)) { replyTo = null })
-                    }
+                val placeholder = when {
+                    replyTo != null -> "回复 ${foldDisplayName(WorkText.actorName(replyTo!!.actorType, replyTo!!.actorId, replyTo!!.actorName), 8)}…"
+                    assigneeAgent != null || assigneeSquad != null -> "发消息，@ 可提及他人…"
+                    else -> "输入消息，@ 可提及智能体或同事…"
                 }
-                if (images.isNotEmpty()) {
-                    Row(Modifier.padding(bottom = 6.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        images.forEach { u -> PickedImageThumb(u) { images = images - u } }
-                    }
+                val workMentionVisual = remember(knownTargetNames) {
+                    MentionHighlightTransformation(knownTargetNames.distinct().sortedByDescending { it.length })
                 }
-                Row(verticalAlignment = Alignment.Bottom) {
-                    Box(
-                        Modifier.size(36.dp).clip(CircleShape).clickable {
-                            dismissKeyboard()
-                            pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                        },
-                        contentAlignment = Alignment.Center
-                    ) { Icon(Icons.Default.Add, "图片", tint = Brand.Muted, modifier = Modifier.size(22.dp)) }
-                    Spacer(Modifier.width(4.dp))
-                    val placeholder = when {
-                        replyTo != null -> "回复 ${foldDisplayName(WorkText.actorName(replyTo!!.actorType, replyTo!!.actorId, replyTo!!.actorName), 8)}…"
-                        assigneeAgent != null || assigneeSquad != null -> "发消息，@ 可提及他人…"
-                        else -> "输入消息，@ 可提及智能体或同事…"
-                    }
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .heightIn(min = 38.dp)
-                            .shadow(2.5.dp, RoundedCornerShape(20.dp), ambientColor = Brand.CardAmbient, spotColor = Brand.CardSpot)
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(Color.White, RoundedCornerShape(20.dp))
-                            .border(0.5.dp, Color(0x10181E3E), RoundedCornerShape(20.dp))
-                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                                focusAndShowKeyboard()
-                            }
-                            .padding(horizontal = 14.dp, vertical = 9.dp),
-                        contentAlignment = Alignment.CenterStart
-                    ) {
-                        if (input.isEmpty()) Text(placeholder, fontSize = 13.5.sp, color = Brand.Subtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        val workMentionVisual = remember(knownTargetNames) {
-                            MentionHighlightTransformation(knownTargetNames.distinct().sortedByDescending { it.length })
+                val canSend = (input.isNotBlank() || images.isNotEmpty()) && !sending && iss != null
+                UnifiedComposerCapsule(
+                    value = inputField,
+                    onValueChange = { next ->
+                        inputField = next
+                        if (dismissedAtInput != null && dismissedAtInput != next.text) {
+                            dismissedAtInput = null
                         }
-                        BasicTextField(
-                            value = inputField,
-                            onValueChange = { next ->
-                                inputField = next
-                                if (dismissedAtInput != null && dismissedAtInput != next.text) {
-                                    dismissedAtInput = null
-                                }
-                            },
-                            textStyle = TextStyle(fontSize = 14.sp, color = Brand.Ink, lineHeight = 20.sp),
-                            cursorBrush = SolidColor(Brand.Navy),
-                            visualTransformation = workMentionVisual,
-                            maxLines = 6,
-                            modifier = Modifier.fillMaxWidth().focusRequester(inputFocus)
-                        )
-                    }
-                    Spacer(Modifier.width(6.dp))
-                    Box(
-                        Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(if (mentionPanelOpen) Brand.Navy else Brand.AtPillBg)
-                            .clickable {
-                                if (mentionPanelOpen) {
-                                    showMentionPicker = false
-                                    dismissedAtInput = input
-                                } else {
-                                    dismissKeyboard()
-                                    dismissedAtInput = null
-                                    showMentionPicker = true
-                                }
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            "@",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (mentionPanelOpen) Color.White else Brand.AtPillFg,
-                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
-                        )
-                    }
-                    Spacer(Modifier.width(6.dp))
-                    val canSend = (input.isNotBlank() || images.isNotEmpty()) && !sending && iss != null
-                    Box(
-                        (if (canSend) {
-                            Modifier
-                                .size(36.dp)
-                                .shadow(
-                                    elevation = 3.dp,
-                                    shape = CircleShape,
-                                    ambientColor = Brand.PrimaryActionAmbient,
-                                    spotColor = Brand.PrimaryActionSpot
-                                )
-                                .clip(CircleShape)
-                                .background(Brand.PrimaryActionBrush)
-                                .border(0.75.dp, Brand.PrimaryActionRim, CircleShape)
+                    },
+                    placeholder = placeholder,
+                    focusRequester = inputFocus,
+                    onFocusAndShowKeyboard = { focusAndShowKeyboard() },
+                    visualTransformation = workMentionVisual,
+                    quoteLabel = replyTo?.let { r ->
+                        "回复 ${WorkText.actorName(r.actorType, r.actorId, r.actorName)}：${Notify.cleanSummary(r.content, false, 0)}"
+                    },
+                    onClearQuote = { replyTo = null },
+                    images = images,
+                    onRemoveImage = { u -> images = images - u },
+                    onPlusClick = {
+                        dismissKeyboard()
+                        if (images.size >= 6) AppState.showToast("最多 6 张", MicroToastIcon.INFO) else showPhotoSheet = true
+                    },
+                    showAtButton = true,
+                    atActive = mentionPanelOpen,
+                    onAtClick = {
+                        if (mentionPanelOpen) {
+                            showMentionPicker = false
+                            dismissedAtInput = input
                         } else {
-                            Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .background(Brand.PrimaryActionDisabled)
-                        })
-                            .clickable(enabled = canSend) {
-                                val rawText = input.trim()
-                                val imgs = images
-                                // 透传精确的被回复评论 ID，不折叠到线程首条，保留服务端 thread_parent 触发信号
-                                val parent = replyTo?.id
-                                val resolvedContent = resolveMentionsForProtocol(
-                                    rawText = rawText,
-                                    picked = pickedMentions,
-                                    knownTargets = allKnownTargets
-                                )
-                                val sendContent = resolvedContent.ifEmpty { "（见图片）" }
-                                // 仅在用户主动点 × 跳过预览芯片时传 suppress_agent_ids，否则完全遵循服务端原生规则
-                                val suppressIds = suppressedAgentIds.filter { sid ->
-                                    triggerPreview.agents.any { it.id == sid }
-                                }
-                                val sendMentions = MENTION_LINK_RE.findAll(sendContent).map { it.groupValues[2] to it.groupValues[3] }.toList()
-                                val steerTargetMatch = when {
-                                    active?.canSupplement != true -> false
-                                    triggerPreview.agents.isNotEmpty() ->
-                                        triggerPreview.agents.any { it.id == active.chatSessionId && it.id !in suppressIds }
-                                    sendMentions.isNotEmpty() ->
-                                        sendMentions.any { (type, id) -> type == "agent" && id == active.chatSessionId }
-                                    else -> true
-                                }
-                                val steer = steerTargetMatch && steerMode
-                                val hasOnlyHumanMention = MENTION_LINK_RE.findAll(sendContent).toList().let { list ->
-                                    list.any { it.groupValues[2] == "member" || it.groupValues[2] == "all" } &&
-                                        list.none { it.groupValues[2] == "agent" || it.groupValues[2] == "squad" }
-                                }
-                                val previewExpectsTrigger = triggerPreview.agents.any { it.id !in suppressIds } ||
-                                    (triggerPreview.agents.isEmpty() && !hasOnlyHumanMention && (assigneeAgent != null || assigneeSquad != null) && !NOTE_PREFIX_RE.containsMatchIn(sendContent))
-                                val sentMentionLabels = extractMentionLabels(sendContent)
-                                val optimistic = TimelineEntry(
-                                    id = "local_pending_${System.currentTimeMillis()}",
-                                    kind = "comment",
-                                    actorType = "member",
-                                    actorId = myId,
-                                    actorName = myName,
-                                    actorAvatar = "",
-                                    createdAt = java.time.OffsetDateTime.now().toString(),
-                                    action = "",
-                                    details = "",
-                                    content = sendContent,
-                                    parentId = parent.orEmpty(),
-                                    deleted = false,
-                                    atts = emptyList()
-                                )
-                                pendingLocalComment = optimistic
-                                inputField = TextFieldValue("")
-                                images = emptyList()
-                                replyTo = null
-                                suppressedAgentIds = emptySet()
-                                triggerPreview = CommentTriggerPreview()
-                                pickedMentions = emptyMap()
-                                showMentionPicker = false
-                                dismissedAtInput = null
-                                sending = true
-                                scope.launch { runCatching { listState.animateScrollToItem(0) } }
-                                scope.launch {
-                                    try {
-                                        io {
-                                            LocalStore.saveDraft(scopeKey, "issue:$issueId", "")
-                                            val ids = imgs.mapIndexed { idx, u ->
-                                                val name = ctx.contentResolver.query(u, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                                                    if (c.moveToFirst()) c.getString(0) else null
-                                                } ?: "image_$idx.jpg"
-                                                val mime = ctx.contentResolver.getType(u) ?: "image/jpeg"
-                                                api.uploadForIssue(issueId, name, mime, ctx.contentResolver.openInputStream(u)!!.use { it.readBytes() })
-                                            }
-                                            api.comment(issueId, sendContent, ids, steer, parent, suppressIds)
-                                        }.onSuccess { postRes ->
-                                            val blocked = postRes.triggerOutcomes.filter { it.status == "blocked" }
-                                            val triggered = postRes.triggerOutcomes.any {
-                                                it.status in setOf("queued", "coalesced", "deferred", "steered")
-                                            }
-                                            if (blocked.isNotEmpty()) {
-                                                val first = blocked.first()
-                                                val name = foldDisplayName(resolveOutcomeTargetName(first, sentMentionLabels), 10)
-                                                val reason = blockedShortReason(first.reasonCode)
-                                                AppState.showToast("未触发 $name：$reason", MicroToastIcon.INFO, danger = true)
-                                            }
-                                            if (triggered || (previewExpectsTrigger && blocked.isEmpty())) {
-                                                expectActiveUntilMs = System.currentTimeMillis() + 12_000L
-                                            }
-                                            triggerReload()
-                                        }.onFailure { e ->
-                                            pendingLocalComment = null
-                                            if (inputField.text.isBlank() && rawText.isNotEmpty()) {
-                                                inputField = TextFieldValue(rawText, TextRange(rawText.length))
-                                            }
-                                            if (images.isEmpty() && imgs.isNotEmpty()) images = imgs
-                                            if (e is AuthExpired) onAuthExpired()
-                                            else AppState.showToast("发送失败：${e.message}", MicroToastIcon.INFO, danger = true)
-                                        }
-                                    } finally {
-                                        sending = false
+                            dismissKeyboard()
+                            dismissedAtInput = null
+                            showMentionPicker = true
+                        }
+                    },
+                    showStopInActionSlot = false,
+                    canSend = canSend,
+                    sending = sending,
+                    onSendClick = {
+                        val rawText = input.trim()
+                        val imgs = images
+                        // 透传精确的被回复评论 ID，不折叠到线程首条，保留服务端 thread_parent 触发信号
+                        val parent = replyTo?.id
+                        val resolvedContent = resolveMentionsForProtocol(
+                            rawText = rawText,
+                            picked = pickedMentions,
+                            knownTargets = allKnownTargets
+                        )
+                        val sendContent = resolvedContent.ifEmpty { "（见图片）" }
+                        // 仅在用户主动点 × 跳过预览芯片时传 suppress_agent_ids，否则完全遵循服务端原生规则
+                        val suppressIds = suppressedAgentIds.filter { sid ->
+                            triggerPreview.agents.any { it.id == sid }
+                        }
+                        val sendMentions = MENTION_LINK_RE.findAll(sendContent).map { it.groupValues[2] to it.groupValues[3] }.toList()
+                        val steerTargetMatch = when {
+                            active?.canSupplement != true -> false
+                            triggerPreview.agents.isNotEmpty() ->
+                                triggerPreview.agents.any { it.id == active.chatSessionId && it.id !in suppressIds }
+                            sendMentions.isNotEmpty() ->
+                                sendMentions.any { (type, id) -> type == "agent" && id == active.chatSessionId }
+                            else -> true
+                        }
+                        val steer = steerTargetMatch && steerMode
+                        val hasOnlyHumanMention = MENTION_LINK_RE.findAll(sendContent).toList().let { list ->
+                            list.any { it.groupValues[2] == "member" || it.groupValues[2] == "all" } &&
+                                list.none { it.groupValues[2] == "agent" || it.groupValues[2] == "squad" }
+                        }
+                        val previewExpectsTrigger = triggerPreview.agents.any { it.id !in suppressIds } ||
+                            (triggerPreview.agents.isEmpty() && !hasOnlyHumanMention && (assigneeAgent != null || assigneeSquad != null) && !NOTE_PREFIX_RE.containsMatchIn(sendContent))
+                        val sentMentionLabels = extractMentionLabels(sendContent)
+                        val optimistic = TimelineEntry(
+                            id = "local_pending_${System.currentTimeMillis()}",
+                            kind = "comment",
+                            actorType = "member",
+                            actorId = myId,
+                            actorName = myName,
+                            actorAvatar = "",
+                            createdAt = java.time.OffsetDateTime.now().toString(),
+                            action = "",
+                            details = "",
+                            content = sendContent,
+                            parentId = parent.orEmpty(),
+                            deleted = false,
+                            atts = emptyList()
+                        )
+                        pendingLocalComment = optimistic
+                        inputField = TextFieldValue("")
+                        images = emptyList()
+                        replyTo = null
+                        suppressedAgentIds = emptySet()
+                        triggerPreview = CommentTriggerPreview()
+                        pickedMentions = emptyMap()
+                        showMentionPicker = false
+                        dismissedAtInput = null
+                        sending = true
+                        scope.launch { runCatching { listState.animateScrollToItem(0) } }
+                        scope.launch {
+                            try {
+                                io {
+                                    LocalStore.saveDraft(scopeKey, "issue:$issueId", "")
+                                    val ids = imgs.mapIndexed { idx, u ->
+                                        val name = ctx.contentResolver.query(u, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                                            if (c.moveToFirst()) c.getString(0) else null
+                                        } ?: "image_$idx.jpg"
+                                        val mime = ctx.contentResolver.getType(u) ?: "image/jpeg"
+                                        api.uploadForIssue(issueId, name, mime, ctx.contentResolver.openInputStream(u)!!.use { it.readBytes() })
                                     }
+                                    api.comment(issueId, sendContent, ids, steer, parent, suppressIds)
+                                }.onSuccess { postRes ->
+                                    val blocked = postRes.triggerOutcomes.filter { it.status == "blocked" }
+                                    val triggered = postRes.triggerOutcomes.any {
+                                        it.status in setOf("queued", "coalesced", "deferred", "steered")
+                                    }
+                                    if (blocked.isNotEmpty()) {
+                                        val first = blocked.first()
+                                        val name = foldDisplayName(resolveOutcomeTargetName(first, sentMentionLabels), 10)
+                                        val reason = blockedShortReason(first.reasonCode)
+                                        AppState.showToast("未触发 $name：$reason", MicroToastIcon.INFO, danger = true)
+                                    }
+                                    if (triggered || (previewExpectsTrigger && blocked.isEmpty())) {
+                                        expectActiveUntilMs = System.currentTimeMillis() + 12_000L
+                                    }
+                                    triggerReload()
+                                }.onFailure { e ->
+                                    pendingLocalComment = null
+                                    if (inputField.text.isBlank() && rawText.isNotEmpty()) {
+                                        inputField = TextFieldValue(rawText, TextRange(rawText.length))
+                                    }
+                                    if (images.isEmpty() && imgs.isNotEmpty()) images = imgs
+                                    if (e is AuthExpired) onAuthExpired()
+                                    else AppState.showToast("发送失败：${e.message}", MicroToastIcon.INFO, danger = true)
                                 }
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (sending) CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = Color.White)
-                        else Icon(Icons.Default.KeyboardArrowUp, "发送", tint = Color.White, modifier = Modifier.size(21.dp))
-                    }
-                }
+                            } finally {
+                                sending = false
+                            }
+                        }
+                    },
+                    bottomPadding = if (!imeVisible) 2.dp else 8.dp
+                )
                 // 底部微条（键盘收起时显现，轻点或上拉唤出 72% 活跃工作快切浮层）
                 if (!imeVisible) {
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) {
-                                pullView.tickHaptic()
-                                openWorkDeck()
-                            }
-                            .padding(top = 6.dp, bottom = 2.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Box(
-                            Modifier
-                                .width(36.dp)
-                                .height(3.5.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFFD5D9E4))
-                        )
+                    ComposerPullHandle(dragging = workDeckDragging) {
+                        pullView.tickHaptic()
+                        openWorkDeck()
                     }
                 }
             }
@@ -4224,6 +4155,18 @@ fun IssueScreen(
             FreeTextSelectSheet(
                 text = textToSelect,
                 onDismiss = { selectTextContent = null }
+            )
+        }
+
+        if (showPhotoSheet) {
+            PhotoQuickSheet(
+                maxCount = (6 - images.size).coerceAtLeast(0),
+                onDone = { picked ->
+                    if (picked.isNotEmpty()) images = (images + picked).distinct().take(6)
+                    showPhotoSheet = false
+                },
+                onCamera = { launchCamera() },
+                onAlbum = { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
             )
         }
 
@@ -4964,14 +4907,16 @@ private fun IssueRightDrawer(
 @Composable
 private fun ModeChip(text: String, selected: Boolean, onClick: () -> Unit) {
     Text(
-        text, fontSize = 11.sp,
+        text,
+        fontSize = 11.5.sp,
         color = if (selected) Brand.Navy else Brand.Muted,
         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
         modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
-            .border(0.8.dp, if (selected) Brand.Navy else Brand.Border, RoundedCornerShape(10.dp))
+            .clip(CircleShape)
+            .background(Color.White)
+            .border(0.8.dp, if (selected) Brand.Navy else Color(0xFFE2E6F0), CircleShape)
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 3.dp)
+            .padding(horizontal = 10.dp, vertical = 4.5.dp)
     )
 }
 
