@@ -1,5 +1,6 @@
 package com.mtk.keyu
 
+import android.os.SystemClock
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -13,12 +14,16 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -240,4 +245,34 @@ fun CollapsibleContentBox(
             )
         }
     }
+}
+
+/**
+ * 防闪烁骨架屏可见性控制：
+ * - 加载在 [showDelayMs] 内完成时不闪骨架屏；
+ * - 一旦显示骨架屏，至少保持 [minDwellMs] 再退出，避免 1~2 帧一闪而过。
+ */
+@Composable
+fun rememberSmoothLoadingVisible(
+    rawLoading: Boolean,
+    showDelayMs: Long = 120L,
+    minDwellMs: Long = 240L,
+): Boolean {
+    var visible by remember { mutableStateOf(false) }
+    var shownAtMs by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(rawLoading) {
+        if (rawLoading) {
+            if (!visible) {
+                delay(showDelayMs)
+                shownAtMs = SystemClock.uptimeMillis()
+                visible = true
+            }
+        } else if (visible) {
+            val elapsed = SystemClock.uptimeMillis() - shownAtMs
+            val wait = (minDwellMs - elapsed).coerceAtLeast(0L)
+            if (wait > 0L) delay(wait)
+            visible = false
+        }
+    }
+    return visible
 }

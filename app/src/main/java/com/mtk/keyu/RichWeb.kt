@@ -13,6 +13,8 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -34,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
@@ -46,31 +49,65 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.delay
 
-/** 渲染过的高度缓存：列表回滚时直接占好位置，不跳动。 */
-private val webHeightCache = mutableMapOf<Int, Int>()
+/** 渲染过的高度缓存（内存 + SharedPreferences 持久化）：列表回滚与冷启动直接占好位置，不跳动。 */
+private val webHeightCache = java.util.concurrent.ConcurrentHashMap<Int, Int>()
+@Volatile private var webHeightHydrated = false
+private const val WEB_HEIGHT_PREFS = "web_heights"
+private const val WEB_HEIGHT_MAX_ENTRIES = 200
+
+private fun hydrateWebHeightCache(ctx: Context) {
+    if (webHeightHydrated) return
+    synchronized(webHeightCache) {
+        if (webHeightHydrated) return
+        val prefs = ctx.applicationContext.getSharedPreferences(WEB_HEIGHT_PREFS, Context.MODE_PRIVATE)
+        prefs.all.forEach { (k, v) ->
+            val key = k.toIntOrNull()
+            val h = (v as? Number)?.toInt()
+            if (key != null && h != null && h > 0) webHeightCache[key] = h
+        }
+        webHeightHydrated = true
+    }
+}
+
+private fun saveWebHeight(ctx: Context, key: Int, height: Int) {
+    webHeightCache[key] = height
+    val prefs = ctx.applicationContext.getSharedPreferences(WEB_HEIGHT_PREFS, Context.MODE_PRIVATE)
+    val ed = prefs.edit().putInt(key.toString(), height)
+    if (prefs.all.size > WEB_HEIGHT_MAX_ENTRIES) {
+        val drop = prefs.all.keys.filter { it != key.toString() }.take(prefs.all.size - WEB_HEIGHT_MAX_ENTRIES + 20)
+        drop.forEach { ed.remove(it) }
+    }
+    ed.apply()
+}
 
 private fun escapeHtml(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
-private const val HEIGHT_BRIDGE = """<script>(function(){function r(){try{var b=document.body,d=document.documentElement;MulticaBridge.h(Math.ceil(Math.max(b?b.scrollHeight:0,d?d.scrollHeight:0,b?b.getBoundingClientRect().height:0)))}catch(e){}}
-window.addEventListener('load',r);if(window.ResizeObserver){try{new ResizeObserver(r).observe(document.documentElement)}catch(e){}}setTimeout(r,60);setTimeout(r,400);setTimeout(r,1500);setTimeout(r,4000)})();</script>"""
+private const val HEIGHT_FIX_STYLE = """<style id="__mc_hfix">html,body{height:auto!important;min-height:0!important;}</style>"""
+private const val HEIGHT_END_MARKER = """<div id="__mc_end" style="height:0;clear:both;margin:0;padding:0;overflow:hidden"></div>"""
+
+private const val HEIGHT_BRIDGE = """<script>(function(){var last=0,tm=0;function measure(){try{var b=document.body;if(!b)return 0;var e=document.getElementById('__mc_end');var cs=getComputedStyle(b);var pb=parseFloat(cs.paddingBottom)||0;var endH=e?(e.getBoundingClientRect().bottom-b.getBoundingClientRect().top+pb):0;var offH=b.offsetHeight||0;var scrH=b.scrollHeight||0;var h=Math.max(offH,endH);if(Math.abs(scrH-window.innerHeight)>4){h=Math.max(h,scrH);}return Math.ceil(h);}catch(err){return 0;}}function emit(){try{var h=measure();if(h>0&&Math.abs(h-last)>=2){last=h;MulticaBridge.h(h);}}catch(err){}}function sched(){clearTimeout(tm);tm=setTimeout(function(){if(window.requestAnimationFrame){requestAnimationFrame(emit);}else{emit();}},60);}window.addEventListener('load',sched);if(window.ResizeObserver&&document.body){try{new ResizeObserver(sched).observe(document.body);}catch(err){}}setTimeout(emit,80);setTimeout(sched,350);setTimeout(sched,1200);})();</script>"""
 
 private const val BASE_STYLE = """<style>html,body{margin:0;padding:0;background:#fff;color:#0c0d10;font-family:-apple-system,system-ui,'PingFang SC',sans-serif;font-size:14px;line-height:1.55;word-wrap:break-word}body{padding:10px 12px}img,video,svg,canvas{max-width:100%;height:auto}table{border-collapse:collapse;max-width:100%}td,th{border:1px solid #e8eaef;padding:4px 8px}pre{white-space:pre-wrap}</style>"""
 
-/** 把智能体给的 HTML 片段 / 整页包成可在手机上正确缩放、能回报高度的文档。 */
+/** 把智能体给的 HTML 片段 / 整页包成可在手机上正确缩放、能回报稳定内容高度的文档。 */
 internal fun wrapHtmlDocument(html: String): String {
     val viewport = "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,maximum-scale=5\">"
     val isFull = Regex("<html[\\s>]|<!doctype", RegexOption.IGNORE_CASE).containsMatchIn(html)
     if (!isFull) {
-        return "<!doctype html><html><head><meta charset=\"utf-8\">$viewport$BASE_STYLE</head><body>$html$HEIGHT_BRIDGE</body></html>"
+        return "<!doctype html><html><head><meta charset=\"utf-8\">$viewport$BASE_STYLE$HEIGHT_FIX_STYLE</head><body>$html$HEIGHT_END_MARKER$HEIGHT_BRIDGE</body></html>"
     }
     var doc = html
-    if (!Regex("name=[\"']viewport", RegexOption.IGNORE_CASE).containsMatchIn(doc)) {
-        doc = Regex("<head[^>]*>", RegexOption.IGNORE_CASE).find(doc)?.let { m ->
-            doc.substring(0, m.range.last + 1) + viewport + doc.substring(m.range.last + 1)
-        } ?: (viewport + doc)
+    val headInsert = if (!Regex("name=[\"']viewport", RegexOption.IGNORE_CASE).containsMatchIn(doc)) {
+        "$viewport$HEIGHT_FIX_STYLE"
+    } else {
+        HEIGHT_FIX_STYLE
     }
+    doc = Regex("<head[^>]*>", RegexOption.IGNORE_CASE).find(doc)?.let { m ->
+        doc.substring(0, m.range.last + 1) + headInsert + doc.substring(m.range.last + 1)
+    } ?: (headInsert + doc)
     val bodyEnd = doc.lastIndexOf("</body>", ignoreCase = true)
-    return if (bodyEnd >= 0) doc.substring(0, bodyEnd) + HEIGHT_BRIDGE + doc.substring(bodyEnd) else doc + HEIGHT_BRIDGE
+    val tail = HEIGHT_END_MARKER + HEIGHT_BRIDGE
+    return if (bodyEnd >= 0) doc.substring(0, bodyEnd) + tail + doc.substring(bodyEnd) else doc + tail
 }
 
 /** Mermaid：先走国内 npmmirror，失败再试 jsdelivr / unpkg；语法错误直接显示原因。 */
@@ -141,6 +178,7 @@ private const val BASE_URL = "https://preview.multica.local/"
 fun RichFenceCard(kind: String, body: String, title: String?) {
     val ctx = LocalContext.current
     val view = LocalView.current
+    remember(ctx) { hydrateWebHeightCache(ctx); true }
     val isMermaid = kind == "mermaid"
     val doc = remember(body, kind) { if (isMermaid) mermaidDocument(body) else wrapHtmlDocument(body) }
     val key = remember(doc) { doc.hashCode() }
@@ -148,6 +186,11 @@ fun RichFenceCard(kind: String, body: String, title: String?) {
     var heightDp by remember(key) { mutableIntStateOf(webHeightCache[key] ?: 0) }
     var full by remember(key) { mutableStateOf(false) }
     var copied by remember(key) { mutableStateOf(false) }
+    val webAlpha by animateFloatAsState(
+        targetValue = if (heightDp > 0) 1f else 0f,
+        animationSpec = tween(120),
+        label = "richWebAlpha"
+    )
     LaunchedEffect(copied) { if (copied) { delay(1400); copied = false } }
     val shape = RoundedCornerShape(12.dp)
     val cardTitle = title?.takeIf { it.isNotBlank() } ?: if (isMermaid) "流程图" else "交互预览"
@@ -228,7 +271,11 @@ fun RichFenceCard(kind: String, body: String, title: String?) {
                         var sx = 0f
                         var sy = 0f
                         sandboxWebView(c, zoomable = false) { px ->
-                            if (px > 0) { heightDp = px + 2; webHeightCache[key] = px + 2 }
+                            val next = px.coerceIn(48, 2400)
+                            if (next > 0 && (heightDp == 0 || kotlin.math.abs(next - heightDp) >= 4)) {
+                                heightDp = next
+                                saveWebHeight(ctx, key, next)
+                            }
                         }.also { wv ->
                             wv.setOnTouchListener { v, ev ->
                                 when (ev.actionMasked) {
@@ -252,7 +299,7 @@ fun RichFenceCard(kind: String, body: String, title: String?) {
                         }
                     },
                     onRelease = { it.destroy() },
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier.fillMaxSize().graphicsLayer { alpha = webAlpha }
                 )
                 if (heightDp == 0) CircularProgressIndicator(Modifier.align(Alignment.Center).size(18.dp), strokeWidth = 2.dp, color = Brand.Lavender)
                 if (heightDp > 520) {

@@ -271,7 +271,10 @@ fun InboxItem.isSynthShare() = id.startsWith(SHARE_ITEM_PREFIX)
 fun mergeMyShares(inbox: List<InboxItem>, shares: List<ChatShare>, myId: String, hidden: Set<String>): List<InboxItem> {
     val real = inbox.filterNot { it.isSynthShare() }
     val present = real.map { it.issueId }.toSet()
-    val synth = shares.filter { it.issueId !in present && it.issueId !in hidden }.map { s ->
+    val synth = shares.filter {
+        it.issueId !in present && it.issueId !in hidden &&
+            it.status != "done" && it.status != "cancelled"
+    }.map { s ->
         InboxItem(
             id = SHARE_ITEM_PREFIX + s.issueId,
             type = "share_created",
@@ -301,7 +304,7 @@ fun groupInbox(items: List<InboxItem>, relevantOnly: Boolean): List<InboxGroup> 
         .groupBy { item ->
             if (item.issueId.isEmpty()) item.id else WorkCache.resolveRootIssueId(item.issueId)
         }
-        .map { (k, rawGroup) ->
+        .mapNotNull { (k, rawGroup) ->
             val sorted = rawGroup.sortedByDescending { it.createdAt }
             val latest = sorted.first()
             if (latest.issueId.isEmpty()) {
@@ -317,6 +320,15 @@ fun groupInbox(items: List<InboxItem>, relevantOnly: Boolean): List<InboxGroup> 
                 val rootId = k
                 val rootRef = WorkCache.topologyRefs[rootId]
                 val rootItem = sorted.firstOrNull { it.issueId == rootId }
+                val rootStatus = rootRef?.status?.takeIf { it.isNotBlank() }
+                    ?: rootItem?.issueStatus?.takeIf { it.isNotBlank() }
+                    ?: if (latest.issueId == rootId) latest.issueStatus else ""
+                if (rootStatus == "cancelled" || (rootStatus.isEmpty() && sorted.all { it.issueStatus == "cancelled" })) {
+                    return@mapNotNull null
+                }
+                if (rootStatus == "done" && sorted.none { !it.read }) {
+                    return@mapNotNull null
+                }
                 val rTitle = rootRef?.title?.takeIf { it.isNotBlank() }
                     ?: rootItem?.title?.takeIf { it.isNotBlank() }
                     ?: latest.title
@@ -725,8 +737,18 @@ fun WorkInbox(
             onRefresh = { scope.launch { refreshing = true; load(); refreshing = false } },
             modifier = Modifier.weight(1f).fillMaxWidth()
         ) {
+            val showInboxSkeleton = rememberSmoothLoadingVisible(loading && groups.isEmpty())
             when {
-                loading -> ChatSyncSkeleton()
+                loading && groups.isEmpty() -> {
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = showInboxSkeleton,
+                        enter = fadeIn(tween(120)),
+                        exit = fadeOut(tween(150)),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        ChatSyncSkeleton()
+                    }
+                }
                 groups.isEmpty() -> BoxWithConstraints(Modifier.fillMaxSize()) {
                     Box(
                         Modifier
@@ -1178,10 +1200,20 @@ object WorkCache {
         }
         val curInbox = items
         if (curInbox.any { it.issueId in idSet }) {
-            setInbox(
-                scope,
+            val nextInbox = if (newStatus == "done" || newStatus == "cancelled") {
+                val now = System.currentTimeMillis()
+                idSet.forEach { recentlyReadAt["issue:$it"] = now }
+                curInbox.map {
+                    if (it.issueId in idSet) {
+                        recentlyReadAt[it.id] = now
+                        it.copy(issueStatus = newStatus, read = true)
+                    } else it
+                }
+            } else {
                 curInbox.map { if (it.issueId in idSet) it.copy(issueStatus = newStatus) else it }
-            )
+            }
+            setInbox(scope, nextInbox)
+            AppState.workUnread.intValue = workUnreadOf(nextInbox)
         }
         mutateCachedMissionStatus(idSet, newStatus)
     }
@@ -2830,8 +2862,18 @@ fun IssueScreen(
                         }
                     }
             ) {
+                val showIssueSkeleton = rememberSmoothLoadingVisible(loading && allWithLocal.isEmpty())
                 when {
-                    loading && allWithLocal.isEmpty() -> ChatSyncSkeleton()
+                    loading && allWithLocal.isEmpty() -> {
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = showIssueSkeleton,
+                            enter = fadeIn(tween(120)),
+                            exit = fadeOut(tween(150)),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            ChatSyncSkeleton()
+                        }
+                    }
                     allWithLocal.isEmpty() && error.isNotEmpty() -> Column(
                         Modifier.fillMaxSize(),
                         horizontalAlignment = Alignment.CenterHorizontally,

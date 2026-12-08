@@ -486,6 +486,7 @@ fun ChatHome(
     var loadingSession by remember { mutableStateOf(sessionId.isNotEmpty() && msgs.isEmpty()) }
     // 方案 2 过渡幕布：切进未读/运行中/缓存落后会话时用极简骨架过渡，待最新消息与运行态贴底定位完成后一次性淡出
     var sessionCurtain by remember { mutableStateOf(false) }
+    var curtainShownAtMs by remember { mutableLongStateOf(0L) }
     // 已完成两帧测量并锁死最底端像素的会话 ID；切换会话瞬间先置空隐藏正文（0ms），彻底消灭首帧旧滚动位闪现与顶→底跳动
     var listSettledForSession by remember { mutableStateOf("") }
     val prefetchedUpdatedAt = remember(scopeKey) { mutableMapOf<String, String>() }
@@ -601,20 +602,30 @@ fun ChatHome(
             }
         }
     }
-    // 打开会话后 3 秒内，图片加载、过程状态出现等让内容变高时继续贴底，
-    // 避免停在半截、看起来像在自动滚动；用户一旦手动滑动就不再干预
+    // 打开会话后 1.5 秒内，图片加载、过程状态出现等让内容显著变高（>24px）时再轻柔贴底，
+    // 避免微调抖动引起整屏跳动；用户一旦手动滑动就不再干预
     LaunchedEffect(sessionId) {
         if (sessionId.isEmpty()) return@LaunchedEffect
         val openedAt = System.currentTimeMillis()
         snapshotFlow {
             val info = listState.layoutInfo
             val last = info.visibleItemsInfo.lastOrNull()
-            Triple(info.totalItemsCount, last?.index ?: -1, (last?.offset ?: 0) + (last?.size ?: 0))
-        }.collect {
+            val overflow = last != null && (
+                last.index < info.totalItemsCount - 1 ||
+                    (last.offset + last.size) > info.viewportEndOffset + 24
+                )
+            Triple(info.totalItemsCount, last?.index ?: -1, overflow)
+        }.collect { (_, _, overflow) ->
             val now = System.currentTimeMillis()
-            if (now - openedAt > 3000L) return@collect
+            if (now - openedAt > 1500L) return@collect
             if (userScrolledAt >= openedAt) return@collect
-            if (!isAtBottom) scrollToBottom(animate = false)
+            if (listSettledForSession != sessionId || sessionCurtain) return@collect
+            if (overflow && !isAtBottom) {
+                delay(60L)
+                if (listSettledForSession == sessionId && !sessionCurtain && userScrolledAt < openedAt && !isAtBottom) {
+                    scrollToBottom(animate = false)
+                }
+            }
         }
     }
 
@@ -838,6 +849,7 @@ fun ChatHome(
             pendingLocalQueued = null
             loadingSession = sid.isNotEmpty() && cached.isEmpty()
             sessionCurtain = needCurtain
+            if (needCurtain) curtainShownAtMs = SystemClock.uptimeMillis()
             sending = false
             stopping = false
             pendingTaskId = AppState.runningTasks[sid]
@@ -1162,12 +1174,14 @@ fun ChatHome(
                 if (activeSid != sessionId) return@onSuccess
                 val wasBottom = isAtBottom
                 val prevCount = msgs.size
+                val hadPrevMsgs = msgs.isNotEmpty()
                 val prevLiveCount = liveTaskMsgs.size
                 val prevQueuedIds = pendingTask?.queuedTasks?.mapNotNull { it.messageId.takeIf { id -> id.isNotEmpty() } }?.toSet().orEmpty()
                 val nextQueuedIds = p?.queuedTasks?.mapNotNull { it.messageId.takeIf { id -> id.isNotEmpty() } }?.toSet().orEmpty()
 
                 // 增量合并：保留用户已翻页加载的更早历史，同时更新最新页消息并写盘
                 val merged = mergeChatMessages(msgs, page.messages)
+                val msgsChanged = merged != msgs
                 if (nextOlderCreatedAt == null && page.hasMore) {
                     hasMoreOlder = true
                     nextOlderCreatedAt = page.nextCreatedAt
@@ -1248,14 +1262,19 @@ fun ChatHome(
                     io { api.markRead(activeSid) }
                 }
                 if (firstLoad) {
-                    // 等新消息与实时思考块在隐藏态完成两帧测量并锁死最底端像素后，再一次性撤幕淡入，彻底消灭跳动
-                    if (merged.isNotEmpty() || waiting) {
+                    val hadCurtain = sessionCurtain
+                    val skipRedundantSettle = !hadCurtain && listSettledForSession == activeSid && hadPrevMsgs && !msgsChanged
+                    // 仅在首次/带幕布/消息有增量变化时执行两帧测量锁底，避免命中新鲜缓存时无谓重跳
+                    if (!skipRedundantSettle && (merged.isNotEmpty() || waiting)) {
                         withTimeoutOrNull(1_200) { settleToBottomTwice() }
                     }
                     hasNewBelow = false
-                    val hadCurtain = sessionCurtain
                     listSettledForSession = activeSid
-                    if (hadCurtain) withTimeoutOrNull(120) { withFrameNanos { } }
+                    if (hadCurtain) {
+                        val remain = (220L - (SystemClock.uptimeMillis() - curtainShownAtMs)).coerceAtLeast(0L)
+                        if (remain > 0L) delay(remain)
+                        withTimeoutOrNull(120) { withFrameNanos { } }
+                    }
                     sessionCurtain = false
                     sessions.firstOrNull { it.id == activeSid }?.updatedAt?.takeIf { it.isNotEmpty() }?.let {
                         prefetchedUpdatedAt[activeSid] = it
@@ -1971,7 +1990,17 @@ fun ChatHome(
                     }
             ) {
                 if (loadingSession && msgs.isEmpty() && pendingLocalMsg == null) {
-                    if (!sessionCurtain) ChatSyncSkeleton()
+                    val showFallbackSkeleton = rememberSmoothLoadingVisible(
+                        rawLoading = loadingSession && msgs.isEmpty() && pendingLocalMsg == null && !sessionCurtain
+                    )
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = showFallbackSkeleton,
+                        enter = fadeIn(tween(120)),
+                        exit = fadeOut(tween(150)),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        ChatSyncSkeleton()
+                    }
                 } else if (msgs.isEmpty() && pendingLocalMsg == null && !waiting) {
                     if (sessionId.isEmpty() || (listSettledForSession == sessionId && !sessionCurtain)) {
                         Box(
