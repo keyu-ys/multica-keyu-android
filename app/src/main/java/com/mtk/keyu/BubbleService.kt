@@ -273,8 +273,8 @@ class BubbleService : Service() {
         val recording = AppState.recordingFrames.value
         val completed = AppState.completionNotice.value != null
         val working = AppState.workingStatus.value != null || AppState.runningTasks.isNotEmpty()
-        // 开启后 App 内外都显示（可截 / 录本应用）；只在截图瞬间、悬浮面板打开时临时隐藏
-        val visibleNow = !AppState.overlayVisible && !AppState.capturing && !AppState.drawerOpen
+        // 开启后 App 内外（含活跃会话浮层与侧边栏）始终常驻最上层；仅截图瞬间与悬浮面板展开时临时隐身
+        val visibleNow = !AppState.overlayVisible && !AppState.capturing
 
         val mode = when {
             recording -> Orb3DView.Mode.RECORDING

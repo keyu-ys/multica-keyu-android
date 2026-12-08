@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -68,6 +69,8 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
@@ -80,7 +83,7 @@ import kotlin.math.abs
 
 /**
  * 精雕极简全宽卡流的预览摘要：
- * - 仅提炼 2 行干爽核心结论与真实图片/SVG 缩略图（复用 [MediaCache] 秒出）；
+ * - 仅提炼 1 行干爽核心结论与真实图片/SVG 缩略图（复用 [MediaCache] 秒出）；
  * - 严禁堆砌不可操作的底部文件标签、原型标签或被截断的推荐文案。
  */
 internal data class SpatialCardPreview(
@@ -315,7 +318,7 @@ internal fun SpatialSessionDeckOverlay(
     }
 
     val p = spaceProgress.coerceIn(0f, 1f)
-    val sheetShape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
+    val sheetShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
     val dragRatio = (handleDragY.value / sheetHeightPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
     val scrimAlpha = (p * (1f - dragRatio) * 0.24f).coerceIn(0f, 0.24f)
 
@@ -355,7 +358,7 @@ internal fun SpatialSessionDeckOverlay(
                     spotColor = Color(0x360C0F18)
                 )
                 .clip(sheetShape)
-                .background(Color(0xFFF3F4F7))
+                .background(Brand.CanvasWork)
                 .then(
                     if (isInteractive) {
                         Modifier.clickable(
@@ -406,36 +409,36 @@ internal fun SpatialSessionDeckOverlay(
                                 }
                             )
                         }
-                        .padding(top = 10.dp, bottom = 6.dp),
+                        .padding(top = 8.dp, bottom = 5.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Box(
                         Modifier
-                            .width(36.dp)
-                            .height(4.dp)
+                            .width(34.dp)
+                            .height(3.5.dp)
                             .clip(RoundedCornerShape(2.dp))
                             .background(Color(0xFFCFD4DF))
                     )
-                    Spacer(Modifier.height(9.dp))
+                    Spacer(Modifier.height(6.dp))
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .padding(start = 18.dp, end = 12.dp),
+                            .padding(start = 16.dp, end = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
                             "活跃会话",
-                            fontSize = 17.5.sp,
-                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
                             color = Brand.Ink,
-                            letterSpacing = (-0.3).sp,
+                            letterSpacing = (-0.2).sp,
                             modifier = Modifier.weight(1f)
                         )
                         Text(
                             "全部 ›",
-                            fontSize = 13.sp,
+                            fontSize = 12.5.sp,
                             fontWeight = FontWeight.Medium,
-                            color = Color(0xFF5C6370),
+                            color = Brand.Muted,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable {
@@ -454,8 +457,8 @@ internal fun SpatialSessionDeckOverlay(
                         .weight(1f)
                         .fillMaxWidth()
                         .nestedScroll(listPullToDismiss),
-                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(9.dp)
+                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 3.dp, bottom = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
                     itemsIndexed(orderedSessions, key = { _, it -> it.id }) { idx, s ->
                         val agent = agents.firstOrNull { it.id == s.agentId }
@@ -517,7 +520,7 @@ private fun SwipeableFeedSessionCard(
     val view = LocalView.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(15.dp)
     val dragX = remember(session.id) { Animatable(0f) }
     val thresholdPx = with(density) { 68.dp.toPx() }
     val maxDragPx = with(density) { 116.dp.toPx() }
@@ -544,10 +547,11 @@ private fun SwipeableFeedSessionCard(
 
     // 全部卡片统一纯白清晰（不做已读灰化弱化），与左侧边栏保持一致的自然已读/未读字重与圆点区分
     val cardBg = Color.White
-    val borderColor = if (isUnread) Color(0xFFDFE3F0) else Color(0xFFE7EAF0)
-    val borderWidth = if (isUnread) 0.85.dp else 0.75.dp
-    val shadowElev = if (isProminent) 5.dp else 2.5.dp
-    val spotTint = if (isProminent) Color(0x1E1B2550) else Color(0x120C0D10)
+    val borderColor = if (isProminent) Color(0x201B2550) else Brand.Hairline
+    val borderWidth = 0.5.dp
+    val shadowElev = if (isProminent) 4.dp else 1.5.dp
+    val ambientTint = if (isProminent) Color(0x1C1B2550) else Brand.CardAmbient
+    val spotTint = if (isProminent) Color(0x221B2550) else Brand.CardSpot
 
     val unreadDotColor = if (isMuted) Color(0xFFA8AEBC) else Brand.Navy
     val unreadHaloColor = if (isMuted) Color(0x26A8AEBC) else Brand.Lavender.copy(alpha = 0.42f)
@@ -642,7 +646,7 @@ private fun SwipeableFeedSessionCard(
                         Modifier.shadow(
                             elevation = shadowElev,
                             shape = shape,
-                            ambientColor = spotTint,
+                            ambientColor = ambientTint,
                             spotColor = spotTint
                         )
                     } else Modifier
@@ -663,146 +667,175 @@ private fun SwipeableFeedSessionCard(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .height(7.dp)
+                        .height(6.dp)
                 )
             }
 
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 13.dp),
-                verticalAlignment = Alignment.Top
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                // 40dp 干净圆形大头像 + 习惯性陶瓷模型标识微章（已读不降透明度）
-                Box(Modifier.padding(top = 1.dp)) {
-                    AgentAvatar(agent = agent, fallbackName = agentName, size = 40.dp)
-                }
+                // 38dp 圆形头像 + 陶瓷模型标识微章（垂直居中，消灭底部空洞）
+                AgentAvatar(agent = agent, fallbackName = agentName, size = 38.dp, badgeSurfaceColor = Color.White)
 
-                Spacer(Modifier.width(12.dp))
+                Spacer(Modifier.width(10.5.dp))
 
                 Column(Modifier.weight(1f)) {
-                    // 第一行：会话标题 + 右上角时间（与左侧边栏一致：未读 SemiBold + Brand.Navy 圆点，已读 Medium 深墨黑）
+                    // 第 1 行：会话标题 + 可选「当前」微标 + 右上角时间/未读点
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             stripMentionProtocolForDisplay(session.title).ifEmpty { "新对话" },
-                            fontSize = 15.sp,
+                            fontSize = 14.5.sp,
                             fontWeight = if (isProminent) FontWeight.SemiBold else FontWeight.Medium,
                             color = Brand.Ink,
                             letterSpacing = (-0.15).sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
                             modifier = Modifier.weight(1f)
                         )
-                        Spacer(Modifier.width(8.dp))
+                        if (isCurrent) {
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "当前",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Brand.Navy,
+                                maxLines = 1,
+                                softWrap = false,
+                                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(Brand.LavenderSoft)
+                                    .padding(horizontal = 5.dp, vertical = 1.5.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(7.dp))
                         if (isUnread) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Box(
-                                    Modifier.size(13.dp),
+                                    Modifier.size(11.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Box(
                                         Modifier
-                                            .size(13.dp)
+                                            .size(11.dp)
                                             .background(unreadHaloColor, CircleShape)
                                     )
                                     Box(
                                         Modifier
-                                            .size(7.5.dp)
+                                            .size(6.5.dp)
                                             .background(unreadDotColor, CircleShape)
                                     )
                                 }
-                                Spacer(Modifier.width(5.dp))
+                                Spacer(Modifier.width(4.dp))
                                 Text(
                                     timeLabel(session.updatedAt),
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = unreadTimeColor
+                                    style = TextStyle(
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = unreadTimeColor,
+                                        fontFeatureSettings = "tnum",
+                                        platformStyle = PlatformTextStyle(includeFontPadding = false)
+                                    )
                                 )
                             }
                         } else {
                             Text(
                                 timeLabel(session.updatedAt),
-                                fontSize = 11.5.sp,
-                                color = if (isRunning) Color(0xFF7B8396) else Color(0xFFA2A8B5)
+                                style = TextStyle(
+                                    fontSize = 11.sp,
+                                    color = if (isRunning) Color(0xFF7B8396) else Brand.Subtle,
+                                    fontFeatureSettings = "tnum",
+                                    platformStyle = PlatformTextStyle(includeFontPadding = false)
+                                )
                             )
                         }
                     }
 
-                    Spacer(Modifier.height(2.dp))
+                    Spacer(Modifier.height(4.dp))
 
-                    // 第二行：智能体名（当前会话缀「· 当前」，运行中紧贴右侧展示冷靛微环 +「正在输入…」，视线顺读零横跳）
+                    // 第 2 行：智能体名与严格单行摘要/运行态合流
+                    val displaySnippet = when {
+                        preview.snippet.isNotEmpty() -> preview.snippet
+                        isRunning -> ""
+                        !preview.loaded -> "正在同步摘要…"
+                        else -> "暂无对话内容"
+                    }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             agentName,
                             fontSize = 12.sp,
-                            color = Color(0xFF848A97),
+                            fontWeight = FontWeight.Medium,
+                            color = Color(0xFF848B99),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
+                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                            modifier = Modifier.widthIn(max = 110.dp)
                         )
-                        if (isCurrent) {
-                            Spacer(Modifier.width(5.dp))
-                            Text(
-                                "· 当前",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = Color(0xFF596582),
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
                         if (isRunning) {
-                            Spacer(Modifier.width(7.dp))
-                            MiniIndigoSpinner(11.dp)
+                            Spacer(Modifier.width(6.dp))
+                            MiniIndigoSpinner(10.dp)
                             Spacer(Modifier.width(4.dp))
                             Text(
                                 "正在输入…",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = Color(0xFF3B5BFF),
+                                color = Color(0xFF2B4BE6),
                                 maxLines = 1,
-                                softWrap = false
+                                softWrap = false,
+                                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                            )
+                            if (displaySnippet.isNotEmpty()) {
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    displaySnippet,
+                                    fontSize = 12.sp,
+                                    color = Color(0xFF8C93A2),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        } else {
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                "·",
+                                fontSize = 11.5.sp,
+                                color = Color(0xFFC2C7D4),
+                                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                displaySnippet,
+                                fontSize = 12.5.sp,
+                                color = if (isProminent) Brand.InkSoft else Color(0xFF555C6B),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                                modifier = Modifier.weight(1f)
                             )
                         }
                     }
+                }
 
-                    // 第三行：2 行核心结论 + 仅真有图片时的右侧 48dp 圆角实景缩略图
-                    val displaySnippet = when {
-                        preview.snippet.isNotEmpty() -> preview.snippet
-                        isRunning -> "智能体正在整理回复…"
-                        !preview.loaded -> "正在同步摘要…"
-                        else -> "暂无对话内容"
-                    }
-                    Spacer(Modifier.height(7.dp))
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.Top
-                    ) {
-                        Text(
-                            displaySnippet,
-                            fontSize = 13.5.sp,
-                            lineHeight = 20.5.sp,
-                            color = if (isProminent) Brand.InkSoft else Color(0xFF4B515E),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (!preview.thumbUrl.isNullOrEmpty()) {
-                            Spacer(Modifier.width(10.dp))
-                            FeedMediaThumbnail(
-                                api = api,
-                                url = preview.thumbUrl,
-                                count = preview.thumbCount
-                            )
-                        }
-                    }
+                if (!preview.thumbUrl.isNullOrEmpty()) {
+                    Spacer(Modifier.width(10.dp))
+                    FeedMediaThumbnail(
+                        api = api,
+                        url = preview.thumbUrl,
+                        count = preview.thumbCount
+                    )
                 }
             }
         }
     }
 }
 
-/** 卡片右侧 48dp 圆角实景缩略图（复用 MediaCache 内存+磁盘缓存，支持普通图片与 SVG）。 */
+/** 卡片右侧 38dp 圆角实景缩略图（与左侧头像及双行文本等高，复用 MediaCache 内存+磁盘缓存，支持普通图片与 SVG）。 */
 @Composable
 private fun FeedMediaThumbnail(
     api: Api,
@@ -821,13 +854,13 @@ private fun FeedMediaThumbnail(
         }
     }
 
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(9.dp)
     Box(
         Modifier
-            .size(48.dp)
+            .size(38.dp)
             .clip(shape)
             .background(Color(0xFFF0F2F6))
-            .border(0.6.dp, Color(0x140C0D10), shape),
+            .border(0.5.dp, Color(0x140C0D10), shape),
         contentAlignment = Alignment.Center
     ) {
         val img = bmp
@@ -843,17 +876,17 @@ private fun FeedMediaThumbnail(
             Box(
                 Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(3.dp)
-                    .clip(RoundedCornerShape(4.dp))
+                    .padding(2.dp)
+                    .clip(RoundedCornerShape(3.5.dp))
                     .background(Color(0x960C0D10))
-                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                    .padding(horizontal = 3.5.dp, vertical = 0.5.dp)
             ) {
                 Text(
                     "$count 图",
-                    fontSize = 9.sp,
+                    fontSize = 8.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = Color.White,
-                    lineHeight = 11.sp
+                    lineHeight = 10.sp
                 )
             }
         }

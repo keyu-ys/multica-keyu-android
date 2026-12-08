@@ -21,8 +21,6 @@ object AppState {
 
     val notifRunning = mutableStateOf(false)
     val bubbleRunning = mutableStateOf(false)
-    /** 侧边栏打开时临时让开悬浮球，避免压住会话列表和底栏开关。 */
-    @Volatile var drawerOpen: Boolean = false
     val microToast = mutableStateOf<MicroToastMsg?>(null)
     private val toastSeq = java.util.concurrent.atomic.AtomicLong(1L)
 

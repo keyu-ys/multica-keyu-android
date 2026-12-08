@@ -1073,14 +1073,6 @@ fun ChatHome(
         }.onFailure(::fail)
     }
 
-    // 侧边栏或空间卡片流打开期间悬浮球让开
-    val drawerShowing = drawer.targetValue == DrawerValue.Open || drawer.currentValue == DrawerValue.Open
-    LaunchedEffect(drawerShowing, spaceOpen) {
-        AppState.drawerOpen = drawerShowing || spaceOpen
-        AppState.notifyBubble()
-    }
-    DisposableEffect(Unit) { onDispose { AppState.drawerOpen = false; AppState.notifyBubble() } }
-
     // 侧边栏或空间卡片流打开时实时轮询所有会话与正在输入状态，同时静默预热未读会话最新消息（只读缓存、绝不标已读）
     val sessionSwitcherOpen = drawer.isOpen || spaceOpen
     LaunchedEffect(sessionSwitcherOpen) {
