@@ -382,17 +382,58 @@ private fun FloatHubContent(
                                 }
                                 Spacer(Modifier.height(10.dp))
                                 val recentOrder = AppState.sessions.map { it.agentId }.distinct()
-                                val sorted = remember(agents, agentId, recentOrder.size) {
-                                    agents.sortedWith(
-                                        compareByDescending<Agent> { it.id == agentId }
-                                            .thenBy { val idx = recentOrder.indexOf(it.id); if (idx >= 0) idx else Int.MAX_VALUE }
-                                            .thenBy { it.name.lowercase() }
-                                    )
+                                val mineCount = remember(agents) { agents.count { it.isOwner } }
+                                val sharedCount = remember(agents) { agents.count { !it.isOwner } }
+                                var hubOwnerTab by remember { mutableStateOf(if (mineCount > 0 || sharedCount == 0) "mine" else "shared") }
+                                LaunchedEffect(mineCount, sharedCount) {
+                                    if (hubOwnerTab == "mine" && mineCount == 0 && sharedCount > 0) hubOwnerTab = "shared"
+                                    else if (hubOwnerTab == "shared" && sharedCount == 0) hubOwnerTab = "mine"
                                 }
-                                LazyColumn(Modifier.heightIn(max = 246.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (sharedCount > 0) {
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color(0xFF13161E))
+                                            .padding(3.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        listOf("mine" to "我的 $mineCount", "shared" to "共享 $sharedCount").forEach { (k, label) ->
+                                            val active = hubOwnerTab == k
+                                            Box(
+                                                Modifier
+                                                    .weight(1f)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(if (active) Color(0xFF282E3D) else Color.Transparent)
+                                                    .clickable { hubOwnerTab = k }
+                                                    .padding(vertical = 5.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    label,
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                                    color = if (active) Color.White else Color(0xFF8C93A6)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Spacer(Modifier.height(8.dp))
+                                }
+                                val sorted = remember(agents, agentId, recentOrder.size, hubOwnerTab, sharedCount) {
+                                    agents
+                                        .filter { if (sharedCount == 0) true else if (hubOwnerTab == "shared") !it.isOwner else it.isOwner }
+                                        .sortedWith(
+                                            compareByDescending<Agent> { it.id == agentId }
+                                                .thenBy { val idx = recentOrder.indexOf(it.id); if (idx >= 0) idx else Int.MAX_VALUE }
+                                                .thenBy { it.name.lowercase() }
+                                        )
+                                }
+                                LazyColumn(Modifier.heightIn(max = 226.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     items(sorted, key = { it.id }) { a ->
                                         val sel = a.id == agentId
                                         val latest = AppState.sessions.firstOrNull { it.agentId == a.id }
+                                        val ownerName = if (!a.isOwner) AppState.members[a.ownerId]?.name?.trim().orEmpty() else ""
                                         Row(
                                             Modifier
                                                 .fillMaxWidth()
@@ -419,7 +460,29 @@ private fun FloatHubContent(
                                             AgentAvatar(a, fallbackName = a.name, size = 32.dp, darkSurface = true)
                                             Spacer(Modifier.width(9.dp))
                                             Column(Modifier.weight(1f)) {
-                                                Text(a.name, color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    Text(
+                                                        a.name,
+                                                        color = Color.White,
+                                                        fontSize = 13.5.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f, fill = false)
+                                                    )
+                                                    if (!a.isOwner) {
+                                                        Spacer(Modifier.width(5.dp))
+                                                        Text(
+                                                            if (ownerName.isNotEmpty()) "$ownerName 共享" else "共享",
+                                                            fontSize = 9.5.sp,
+                                                            color = Color(0xFFA0A8BC),
+                                                            modifier = Modifier
+                                                                .clip(RoundedCornerShape(4.dp))
+                                                                .background(Color(0xFF252A36))
+                                                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                                                        )
+                                                    }
+                                                }
                                                 if (latest != null) {
                                                     Text("续聊 · ${stripMentionProtocolForDisplay(latest.title).ifEmpty { "最近会话" }}", color = Color(0xFF7F8696), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                 }
@@ -1007,59 +1070,91 @@ private fun SendConfirmSheet(
                     }
 
                     AnimatedVisibility(visible = pickingAgent) {
-                        LazyColumn(
+                        val mineAgents = remember(sortedAgents) { sortedAgents.filter { it.isOwner } }
+                        val sharedAgents = remember(sortedAgents) { sortedAgents.filter { !it.isOwner } }
+                        var sheetAgentTab by remember(pickingAgent) {
+                            mutableStateOf(if (mineAgents.isNotEmpty() || sharedAgents.isEmpty()) "mine" else "shared")
+                        }
+                        val shownAgents = remember(mineAgents, sharedAgents, sheetAgentTab) {
+                            if (sharedAgents.isEmpty()) mineAgents
+                            else if (sheetAgentTab == "shared") sharedAgents else mineAgents
+                        }
+                        Column(
                             Modifier
                                 .fillMaxWidth()
                                 .padding(top = 8.dp)
-                                .heightIn(max = 190.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(Brand.SurfaceAlt)
                                 .border(0.6.dp, Brand.Border, RoundedCornerShape(12.dp))
-                                .padding(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                .padding(6.dp)
                         ) {
-                            if (sortedAgents.isEmpty()) {
-                                item(key = "sheet_agent_empty") {
-                                    Text(
-                                        "暂无可用智能体",
-                                        fontSize = 13.sp,
-                                        color = Brand.Muted,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
-                                    )
-                                }
-                            } else {
-                                items(sortedAgents, key = { it.id }) { a ->
-                                    val sel = a.id == agentId
-                                    Row(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(9.dp))
-                                            .background(if (sel) Brand.LavenderSoft else Color.Transparent)
-                                            .clickable {
-                                                if (a.id != agentId) {
-                                                    agentId = a.id
-                                                    targetSessionId = AppState.preferredSessionForAgent(prefs, a.id)
-                                                    errorMsg = ""
-                                                }
-                                                pickingAgent = false
-                                            }
-                                            .padding(horizontal = 10.dp, vertical = 7.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        AgentAvatar(a, fallbackName = a.name, size = 26.dp, badgeSurfaceColor = if (sel) Brand.LavenderSoft else Brand.SurfaceAlt)
-                                        Spacer(Modifier.width(9.dp))
+                            if (sharedAgents.isNotEmpty()) {
+                                SpringSegmentedTrack(
+                                    items = listOf("mine" to "我的 (${mineAgents.size})", "shared" to "别人分享 (${sharedAgents.size})"),
+                                    selectedKey = sheetAgentTab,
+                                    enabled = true,
+                                    onSelect = { sheetAgentTab = it }
+                                )
+                                Spacer(Modifier.height(6.dp))
+                            }
+                            LazyColumn(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 180.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                if (shownAgents.isEmpty()) {
+                                    item(key = "sheet_agent_empty") {
                                         Text(
-                                            a.name,
-                                            fontSize = 13.5.sp,
-                                            fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
-                                            color = if (sel) Brand.Navy else Brand.Ink,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
+                                            if (sheetAgentTab == "mine" && sharedAgents.isNotEmpty()) "暂无自有智能体，可切换「别人分享」" else "暂无可用智能体",
+                                            fontSize = 13.sp,
+                                            color = Brand.Muted,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
                                         )
-                                        if (sel) {
-                                            Spacer(Modifier.width(6.dp))
-                                            Icon(Icons.Default.Check, null, tint = Brand.Navy, modifier = Modifier.size(15.dp))
+                                    }
+                                } else {
+                                    items(shownAgents, key = { it.id }) { a ->
+                                        val sel = a.id == agentId
+                                        val ownerName = if (!a.isOwner) AppState.members[a.ownerId]?.name?.trim().orEmpty() else ""
+                                        Row(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(9.dp))
+                                                .background(if (sel) Brand.LavenderSoft else Color.Transparent)
+                                                .clickable {
+                                                    if (a.id != agentId) {
+                                                        agentId = a.id
+                                                        targetSessionId = AppState.preferredSessionForAgent(prefs, a.id)
+                                                        errorMsg = ""
+                                                    }
+                                                    pickingAgent = false
+                                                }
+                                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            AgentAvatar(a, fallbackName = a.name, size = 26.dp, badgeSurfaceColor = if (sel) Brand.LavenderSoft else Brand.SurfaceAlt)
+                                            Spacer(Modifier.width(9.dp))
+                                            Text(
+                                                a.name,
+                                                fontSize = 13.5.sp,
+                                                fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                                                color = if (sel) Brand.Navy else Brand.Ink,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            if (!a.isOwner) {
+                                                Spacer(Modifier.width(6.dp))
+                                                Text(
+                                                    if (ownerName.isNotEmpty()) "$ownerName 共享" else "共享",
+                                                    fontSize = 10.5.sp,
+                                                    color = Brand.Subtle
+                                                )
+                                            }
+                                            if (sel) {
+                                                Spacer(Modifier.width(6.dp))
+                                                Icon(Icons.Default.Check, null, tint = Brand.Navy, modifier = Modifier.size(15.dp))
+                                            }
                                         }
                                     }
                                 }

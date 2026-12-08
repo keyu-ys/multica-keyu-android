@@ -49,6 +49,8 @@ internal data class MentionTarget(
     val offline: Boolean = false,
     val subLabel: String = "",
     val isCurrent: Boolean = false,
+    val isMine: Boolean = false,
+    val ownerLabel: String = "",
 )
 
 internal val MENTION_LINK_RE = Regex("\\[([^\\]]+)]\\(mention://(agent|squad|member|all)/([0-9a-fA-F-]+|all)\\)")
@@ -251,17 +253,17 @@ internal class MentionHighlightTransformation(
 }
 
 private enum class MentionCategory(val label: String) {
-    ALL("全部"),
-    AGENT("智能体"),
+    MINE("我的"),
+    SHARED("共享"),
     MEMBER("人员"),
     SQUAD("小队"),
 }
 
 /**
  * 统一原生 `@` 提及面板（聊天页与工作页共用）：
- * - 顶部轻分组切签（全部 / 智能体 / 人员 / 小队，按实际候选按需显现）；
- * - 紧凑纵向单行列表（支持 20+ 智能体/人员快速检索与单手点选，最多露约 4.5 行可顺滑滚）；
- * - 纯白克制原生质感，零网页味虚线与冗余装饰。
+ * - 极简 4 签（我的 / 共享 / 人员 / 小队，按实际候选按需显现，默认直落「我的」）；
+ * - 手打 `@关键词` 时自动跨全量检索且我的智能体优先置顶；
+ * - 紧凑纵向单行列表（支持 20+ 智能体/人员快速检索与单手点选，最多露约 4.5 行可顺滑滚）。
  */
 @Composable
 internal fun UnifiedMentionPickerPanel(
@@ -275,11 +277,20 @@ internal fun UnifiedMentionPickerPanel(
     modifier: Modifier = Modifier,
 ) {
     val q = query.trim()
-    var cat by remember { mutableStateOf(MentionCategory.ALL) }
 
-    val filteredAgents = remember(agents, q) {
-        if (q.isEmpty()) agents else agents.filter {
+    val mineAgents = remember(agents) { agents.filter { it.isMine } }
+    val sharedAgents = remember(agents) { agents.filter { !it.isMine } }
+
+    val filteredMineAgents = remember(mineAgents, q) {
+        if (q.isEmpty()) mineAgents else mineAgents.filter {
             it.name.contains(q, ignoreCase = true) || it.subLabel.contains(q, ignoreCase = true)
+        }
+    }
+    val filteredSharedAgents = remember(sharedAgents, q) {
+        if (q.isEmpty()) sharedAgents else sharedAgents.filter {
+            it.name.contains(q, ignoreCase = true) ||
+                it.subLabel.contains(q, ignoreCase = true) ||
+                it.ownerLabel.contains(q, ignoreCase = true)
         }
     }
     val filteredMembers = remember(members, q) {
@@ -294,32 +305,45 @@ internal fun UnifiedMentionPickerPanel(
         includeAll && (q.isEmpty() || "all".contains(q, ignoreCase = true) || "所有人".contains(q))
     }
 
-    // 仅露出有候选的分组，不显示空切签
-    val availableCats = remember(agents.size, members.size, squads.size, includeAll) {
+    // 仅露出有候选的分组，默认第一顺位即「我的」
+    val availableCats = remember(mineAgents.size, sharedAgents.size, members.size, squads.size, includeAll) {
         buildList {
-            add(MentionCategory.ALL)
-            if (agents.isNotEmpty()) add(MentionCategory.AGENT)
+            if (mineAgents.isNotEmpty()) add(MentionCategory.MINE)
+            if (sharedAgents.isNotEmpty()) add(MentionCategory.SHARED)
             if (members.isNotEmpty() || includeAll) add(MentionCategory.MEMBER)
             if (squads.isNotEmpty()) add(MentionCategory.SQUAD)
         }
     }
+    var cat by remember { mutableStateOf(availableCats.firstOrNull() ?: MentionCategory.MINE) }
     LaunchedEffect(availableCats) {
-        if (cat !in availableCats) cat = MentionCategory.ALL
+        if (cat !in availableCats) {
+            cat = availableCats.firstOrNull() ?: MentionCategory.MINE
+        }
     }
 
-    val rows = remember(cat, filteredAgents, filteredMembers, filteredSquads, showAllTarget) {
+    val isSearching = q.isNotEmpty()
+    val rows = remember(isSearching, cat, filteredMineAgents, filteredSharedAgents, filteredMembers, filteredSquads, showAllTarget) {
         buildList {
-            if (cat == MentionCategory.ALL || cat == MentionCategory.AGENT) {
-                addAll(filteredAgents)
-            }
-            if (cat == MentionCategory.ALL || cat == MentionCategory.MEMBER) {
+            if (isSearching) {
+                addAll(filteredMineAgents)
+                addAll(filteredSharedAgents)
                 if (showAllTarget) {
                     add(MentionTarget("all", "all", "all", null, subLabel = "提醒全体成员"))
                 }
                 addAll(filteredMembers)
-            }
-            if (cat == MentionCategory.ALL || cat == MentionCategory.SQUAD) {
                 addAll(filteredSquads)
+            } else {
+                when (cat) {
+                    MentionCategory.MINE -> addAll(filteredMineAgents)
+                    MentionCategory.SHARED -> addAll(filteredSharedAgents)
+                    MentionCategory.MEMBER -> {
+                        if (showAllTarget) {
+                            add(MentionTarget("all", "all", "all", null, subLabel = "提醒全体成员"))
+                        }
+                        addAll(filteredMembers)
+                    }
+                    MentionCategory.SQUAD -> addAll(filteredSquads)
+                }
             }
         }
     }
@@ -333,14 +357,14 @@ internal fun UnifiedMentionPickerPanel(
             .background(Color.White)
             .border(0.7.dp, Brand.Border, RoundedCornerShape(16.dp))
     ) {
-        // 顶行：轻分组切签（仅超过 1 类时展示切签，否则显示简洁标题） + 右上 ✕
+        // 顶行：极简 4 签（一屏完整露出零横滑） + 右上 ✕
         Row(
             Modifier
                 .fillMaxWidth()
                 .padding(start = 10.dp, end = 8.dp, top = 8.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (q.isNotEmpty()) {
+            if (isSearching) {
                 Text(
                     "匹配「@$q」",
                     fontSize = 12.sp,
@@ -350,7 +374,7 @@ internal fun UnifiedMentionPickerPanel(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f).padding(start = 4.dp)
                 )
-            } else if (availableCats.size > 2) {
+            } else if (availableCats.size > 1) {
                 Row(
                     Modifier
                         .weight(1f)
@@ -365,20 +389,22 @@ internal fun UnifiedMentionPickerPanel(
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(if (selected) Brand.LavenderSoft else Color.Transparent)
                                 .clickable { cat = c }
-                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
                         ) {
                             Text(
                                 c.label,
                                 fontSize = 12.sp,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (selected) Brand.Navy else Brand.Muted
+                                color = if (selected) Brand.Navy else Brand.Muted,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
                 }
             } else {
                 Text(
-                    "提及智能体或成员",
+                    availableCats.firstOrNull()?.label ?: "提及智能体或成员",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     color = Brand.Muted,
@@ -419,7 +445,7 @@ internal fun UnifiedMentionPickerPanel(
                 verticalArrangement = Arrangement.spacedBy(1.dp)
             ) {
                 items(rows, key = { "${it.type}:${it.id}" }) { t ->
-                    MentionCandidateRow(target = t, onClick = { onPick(t) })
+                    MentionCandidateRow(target = t, showOwnershipTag = isSearching, onClick = { onPick(t) })
                 }
             }
         }
@@ -429,15 +455,19 @@ internal fun UnifiedMentionPickerPanel(
 @Composable
 private fun MentionCandidateRow(
     target: MentionTarget,
+    showOwnershipTag: Boolean = false,
     onClick: () -> Unit,
 ) {
     val displayName = if (target.type == "all") "所有人" else target.name
+    val isMineSearchTag = showOwnershipTag && target.type == "agent" && target.isMine && !target.isCurrent && !target.offline
     val roleLabel = when {
         target.isCurrent -> "当前"
         target.offline -> "离线"
-        target.type == "agent" -> "智能体"
-        target.type == "squad" -> "小队"
-        target.type == "member" -> "人员"
+        target.type == "agent" && !target.isMine -> if (target.ownerLabel.isNotEmpty()) "${target.ownerLabel} 共享" else "共享"
+        isMineSearchTag -> "我的"
+        target.type == "agent" -> ""
+        target.type == "squad" -> if (showOwnershipTag) "小队" else ""
+        target.type == "member" -> if (showOwnershipTag) "人员" else ""
         else -> ""
     }
     Row(
@@ -502,11 +532,11 @@ private fun MentionCandidateRow(
             Text(
                 roleLabel,
                 fontSize = 10.5.sp,
-                fontWeight = if (target.isCurrent) FontWeight.Medium else FontWeight.Normal,
-                color = if (target.isCurrent) Brand.Navy else Brand.Muted,
+                fontWeight = if (target.isCurrent || isMineSearchTag) FontWeight.Medium else FontWeight.Normal,
+                color = if (target.isCurrent || isMineSearchTag) Brand.Navy else Brand.Muted,
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
-                    .background(if (target.isCurrent) Brand.LavenderSoft else Brand.Surface)
+                    .background(if (target.isCurrent || isMineSearchTag) Brand.LavenderSoft else Brand.Surface)
                     .padding(horizontal = 6.dp, vertical = 2.dp)
             )
         }

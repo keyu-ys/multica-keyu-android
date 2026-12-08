@@ -5,9 +5,11 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -126,6 +128,8 @@ data class FloatMentionItem(
     val name: String,
     val avatarUrl: String?,
     val roleTag: String = "",
+    val isMine: Boolean = false,
+    val ownerLabel: String = "",
 ) {
     val key: String get() = "$type:$id"
     val protocolToken: String get() = "[@$name](mention://$type/$id)"
@@ -393,38 +397,61 @@ fun resolveFloatWorkSelection(
     )
 }
 
-/** 构造快捷 + @对象 候选项（当前任务负责人优先 → 可调用智能体 → 小队 → 同事）。 */
+/** 构造快捷 + @对象 候选项（当前任务负责人优先 → 我的/共享智能体 → 小队 → 同事）。 */
 fun buildFloatMentionCandidates(
     selection: FloatWorkSelection?,
     myUserId: String,
 ): List<FloatMentionItem> {
     val map = LinkedHashMap<String, FloatMentionItem>()
-    fun put(type: String, id: String, name: String, avatar: String?, roleTag: String) {
+    fun put(
+        type: String,
+        id: String,
+        name: String,
+        avatar: String?,
+        roleTag: String,
+        isMine: Boolean = false,
+        ownerLabel: String = "",
+    ) {
         if (id.isEmpty() || name.isBlank()) return
-        map.putIfAbsent("$type:$id", FloatMentionItem(type, id, name, avatar, roleTag))
+        map.putIfAbsent("$type:$id", FloatMentionItem(type, id, name, avatar, roleTag, isMine, ownerLabel))
     }
 
-    // 1. 当前任务负责人置顶（若为智能体则检查可调用权限）
+    // 1. 当前任务负责人置顶（若为智能体则检查可调用权限并附带归属）
     if (selection != null && selection.assigneeId.isNotEmpty() && selection.assigneeType in setOf("agent", "squad", "member")) {
         val canAdd = selection.assigneeType != "agent" || AppState.canInvokeAgent(selection.assigneeId)
         if (canAdd) {
+            val assigneeAgent = if (selection.assigneeType == "agent") AppState.agent(selection.assigneeId) else null
+            val ownerName = if (assigneeAgent != null && !assigneeAgent.isOwner) {
+                AppState.members[assigneeAgent.ownerId]?.name?.trim().orEmpty()
+            } else ""
             put(
                 type = selection.assigneeType,
                 id = selection.assigneeId,
                 name = WorkText.actorName(selection.assigneeType, selection.assigneeId),
                 avatar = WorkText.actorAvatar(selection.assigneeType, selection.assigneeId),
-                roleTag = "负责人"
+                roleTag = "负责人",
+                isMine = assigneeAgent?.isOwner ?: false,
+                ownerLabel = ownerName,
             )
         }
     }
 
-    // 2. 可调用智能体（按最近活跃会话顺序）
+    // 2. 可调用智能体（我的智能体优先，其次按最近活跃会话顺序）
     val recentOrder = AppState.sessions.map { it.agentId }.distinct()
     val invAgents = AppState.invocableAgents().sortedWith(
-        compareBy<Agent> { val idx = recentOrder.indexOf(it.id); if (idx >= 0) idx else Int.MAX_VALUE }
+        compareByDescending<Agent> { it.isOwner }
+            .thenBy { val idx = recentOrder.indexOf(it.id); if (idx >= 0) idx else Int.MAX_VALUE }
             .thenBy { it.name.lowercase() }
     )
-    invAgents.forEach { a -> put("agent", a.id, a.name, a.avatarUrl, "智能体") }
+    invAgents.forEach { a ->
+        val ownerName = if (!a.isOwner) AppState.members[a.ownerId]?.name?.trim().orEmpty() else ""
+        val tag = when {
+            a.isOwner -> ""
+            ownerName.isNotEmpty() -> "$ownerName 共享"
+            else -> "共享"
+        }
+        put("agent", a.id, a.name, a.avatarUrl, tag, isMine = a.isOwner, ownerLabel = ownerName)
+    }
 
     // 3. 可调用小队
     AppState.invocableSquads().forEach { s -> put("squad", s.id, s.name, s.avatarUrl, "小队") }
@@ -901,10 +928,42 @@ fun FloatWorkTriggerSection(
         }
 
         AnimatedVisibility(visible = showMentionPicker) {
-            val filtered = remember(candidates, mentionQuery) {
+            val mineAgents = remember(candidates) { candidates.filter { it.type == "agent" && it.isMine } }
+            val sharedAgents = remember(candidates) { candidates.filter { it.type == "agent" && !it.isMine } }
+            val memberItems = remember(candidates) { candidates.filter { it.type == "member" } }
+            val squadItems = remember(candidates) { candidates.filter { it.type == "squad" } }
+            val floatCats = remember(mineAgents.size, sharedAgents.size, memberItems.size, squadItems.size) {
+                buildList {
+                    if (mineAgents.isNotEmpty()) add("mine" to "我的")
+                    if (sharedAgents.isNotEmpty()) add("shared" to "共享")
+                    if (memberItems.isNotEmpty()) add("member" to "同事")
+                    if (squadItems.isNotEmpty()) add("squad" to "小队")
+                }
+            }
+            var floatCat by remember { mutableStateOf(floatCats.firstOrNull()?.first ?: "mine") }
+            LaunchedEffect(floatCats) {
+                if (floatCats.none { it.first == floatCat }) {
+                    floatCat = floatCats.firstOrNull()?.first ?: "mine"
+                }
+            }
+            val isSearchingFloat = mentionQuery.trim().isNotEmpty()
+            val filtered = remember(candidates, mineAgents, sharedAgents, memberItems, squadItems, floatCat, mentionQuery) {
                 val q = mentionQuery.trim().lowercase()
-                if (q.isEmpty()) candidates
-                else candidates.filter { it.name.lowercase().contains(q) || it.roleTag.lowercase().contains(q) }
+                if (q.isNotEmpty()) {
+                    candidates.filter {
+                        it.name.lowercase().contains(q) ||
+                            it.roleTag.lowercase().contains(q) ||
+                            it.ownerLabel.lowercase().contains(q)
+                    }
+                } else {
+                    when (floatCat) {
+                        "mine" -> mineAgents
+                        "shared" -> sharedAgents
+                        "member" -> memberItems
+                        "squad" -> squadItems
+                        else -> candidates
+                    }
+                }
             }
             Column(
                 Modifier
@@ -915,6 +974,40 @@ fun FloatWorkTriggerSection(
                     .border(0.6.dp, Brand.Border, RoundedCornerShape(12.dp))
                     .padding(6.dp)
             ) {
+                if (!isSearchingFloat && floatCats.size > 1) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 5.dp)
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        floatCats.forEach { (key, label) ->
+                            val active = floatCat == key
+                            Box(
+                                Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (active) Color.White else Color.Transparent)
+                                    .border(
+                                        width = if (active) 0.5.dp else 0.dp,
+                                        color = if (active) Brand.Border else Color.Transparent,
+                                        shape = RoundedCornerShape(8.dp)
+                                    )
+                                    .clickable(enabled = enabled) { floatCat = key }
+                                    .padding(horizontal = 9.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    label,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (active) Brand.Navy else Brand.Muted,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+                }
                 if (candidates.size > 6 || mentionQuery.isNotEmpty()) {
                     Row(
                         Modifier
@@ -930,7 +1023,7 @@ fun FloatWorkTriggerSection(
                         Spacer(Modifier.width(6.dp))
                         Box(Modifier.weight(1f)) {
                             if (mentionQuery.isEmpty()) {
-                                Text("搜索智能体、小队或同事", fontSize = 12.sp, color = Brand.Subtle)
+                                Text("搜索智能体、小队或同事（自动搜全部）", fontSize = 12.sp, color = Brand.Subtle)
                             }
                             BasicTextField(
                                 value = mentionQuery,
@@ -957,6 +1050,11 @@ fun FloatWorkTriggerSection(
                     ) {
                         items(filtered, key = { it.key }) { item ->
                             val sel = item.key in pickedKeys
+                            val displayTag = when {
+                                item.roleTag.isNotEmpty() -> item.roleTag
+                                isSearchingFloat && item.type == "agent" && item.isMine -> "我的"
+                                else -> ""
+                            }
                             Row(
                                 Modifier
                                     .fillMaxWidth()
@@ -984,9 +1082,13 @@ fun FloatWorkTriggerSection(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
-                                if (item.roleTag.isNotEmpty()) {
+                                if (displayTag.isNotEmpty()) {
                                     Spacer(Modifier.width(6.dp))
-                                    Text(item.roleTag, fontSize = 11.sp, color = Brand.Subtle)
+                                    Text(
+                                        displayTag,
+                                        fontSize = 11.sp,
+                                        color = if (displayTag == "我的") Brand.Navy else Brand.Subtle
+                                    )
                                 }
                                 if (sel) {
                                     Spacer(Modifier.width(5.dp))

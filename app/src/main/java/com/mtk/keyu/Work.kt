@@ -3323,14 +3323,26 @@ fun IssueScreen(
                 }
             }
 
-            // @ 提及选择面板（与聊天页统一：轻分组紧凑列表，含智能体 / 人员 / 小队 / @所有人）
+            // @ 提及选择面板（与聊天页统一：极简 4 签默认「我的」，含我的 / 共享 / 人员 / 小队）
             AnimatedVisibility(visible = mentionPanelOpen) {
                 UnifiedMentionPickerPanel(
                     query = atQuery.orEmpty(),
-                    agents = invocableAgents.map {
-                        val isOff = !it.runtimeBound || it.status.equals("offline", ignoreCase = true)
-                        MentionTarget("agent", it.id, it.name, it.avatarUrl, offline = isOff, subLabel = agentModelSummary(it))
-                    },
+                    agents = invocableAgents
+                        .sortedByDescending { it.isOwner }
+                        .map {
+                            val isOff = !it.runtimeBound || it.status.equals("offline", ignoreCase = true)
+                            val ownerName = if (!it.isOwner) AppState.members[it.ownerId]?.name?.trim().orEmpty() else ""
+                            MentionTarget(
+                                type = "agent",
+                                id = it.id,
+                                name = it.name,
+                                avatarUrl = it.avatarUrl,
+                                offline = isOff,
+                                subLabel = agentModelSummary(it),
+                                isMine = it.isOwner,
+                                ownerLabel = ownerName
+                            )
+                        },
                     squads = invocableSquads.map { MentionTarget("squad", it.id, it.name, it.avatarUrl) },
                     members = allWorkspaceMembers.filter { it.userId != myId }.map { MentionTarget("member", it.userId, it.name, it.avatarUrl) },
                     includeAll = true,

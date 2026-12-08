@@ -2272,15 +2272,17 @@ fun ChatHome(
                 val membersVer = AppState.membersVersion.intValue
                 val myUserId = remember(me?.email) { prefs.getString("user_id", "").orEmpty() }
                 val recentAgentOrder = remember(sessions.size) { sessions.map { it.agentId }.distinct() }
-                val chatMentionAgents = remember(agents, agentId, agentsVer, recentAgentOrder) {
+                val chatMentionAgents = remember(agents, agentId, agentsVer, membersVer, recentAgentOrder) {
                     agents.filter { it.canInvoke }
                         .sortedWith(
-                            compareBy<Agent> { it.id == agentId }
+                            compareByDescending<Agent> { it.isOwner }
+                                .thenBy { it.id == agentId }
                                 .thenBy { val idx = recentAgentOrder.indexOf(it.id); if (idx >= 0) idx else Int.MAX_VALUE }
                                 .thenBy { it.name.lowercase() }
                         )
                         .map { a ->
                             val isOff = !a.runtimeBound || a.status.equals("offline", ignoreCase = true)
+                            val ownerName = if (!a.isOwner) AppState.members[a.ownerId]?.name?.trim().orEmpty() else ""
                             MentionTarget(
                                 type = "agent",
                                 id = a.id,
@@ -2288,7 +2290,9 @@ fun ChatHome(
                                 avatarUrl = a.avatarUrl,
                                 offline = isOff,
                                 subLabel = agentModelSummary(a),
-                                isCurrent = a.id == agentId
+                                isCurrent = a.id == agentId,
+                                isMine = a.isOwner,
+                                ownerLabel = ownerName,
                             )
                         }
                 }
@@ -3159,23 +3163,37 @@ fun ChatHome(
         )
     }
 
-    // 底部智能体选择器：点击智能体直接开启该智能体的新会话空白态，行尾直达该智能体基础设置
+    // 底部智能体选择器：默认展示「我的」，可切换「别人分享」，点击直接开启该智能体的新会话空白态，行尾直达基础设置
     if (showAgentSheet) {
         var agentQuery by remember { mutableStateOf("") }
+        val invocableAgents = remember(agents) { agents.filter { it.canInvoke } }
+        val mineCount = remember(invocableAgents) { invocableAgents.count { it.isOwner } }
+        val sharedCount = remember(invocableAgents) { invocableAgents.count { !it.isOwner } }
+        var ownerTab by remember { mutableStateOf(if (mineCount > 0 || sharedCount == 0) "mine" else "shared") }
+        LaunchedEffect(mineCount, sharedCount) {
+            if (ownerTab == "mine" && mineCount == 0 && sharedCount > 0) ownerTab = "shared"
+            else if (ownerTab == "shared" && sharedCount == 0) ownerTab = "mine"
+        }
         val recentOrder = remember(sessions.size) { sessions.map { it.agentId }.distinct() }
-        val sortedAgents = remember(agents, agentId, recentOrder, agentQuery) {
+        val membersVer = AppState.membersVersion.intValue
+        val isSearchingAgents = agentQuery.trim().isNotEmpty()
+        val sortedAgents = remember(invocableAgents, agentId, recentOrder, agentQuery, ownerTab, membersVer) {
             val q = agentQuery.trim()
-            agents
+            invocableAgents
                 .filter {
-                    it.canInvoke && (
-                        q.isEmpty() ||
-                            it.name.contains(q, ignoreCase = true) ||
+                    if (q.isNotEmpty()) {
+                        val ownerName = AppState.members[it.ownerId]?.name.orEmpty()
+                        it.name.contains(q, ignoreCase = true) ||
                             it.desc.contains(q, ignoreCase = true) ||
-                            it.model.contains(q, ignoreCase = true)
-                        )
+                            it.model.contains(q, ignoreCase = true) ||
+                            ownerName.contains(q, ignoreCase = true)
+                    } else {
+                        if (ownerTab == "shared") !it.isOwner else it.isOwner
+                    }
                 }
                 .sortedWith(
-                    compareByDescending<Agent> { it.id == agentId }
+                    compareByDescending<Agent> { if (q.isNotEmpty()) it.isOwner else false }
+                        .thenByDescending { it.id == agentId }
                         .thenBy { val idx = recentOrder.indexOf(it.id); if (idx >= 0) idx else Int.MAX_VALUE }
                         .thenBy { it.name.lowercase() }
                 )
@@ -3198,9 +3216,23 @@ fun ChatHome(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("选择智能体", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = Brand.Ink, modifier = Modifier.weight(1f))
-                    Text("${sortedAgents.size} 个可用", fontSize = 12.sp, color = Brand.Subtle)
+                    Text(
+                        if (isSearchingAgents) "匹配 ${sortedAgents.size} 个" else "共 ${invocableAgents.size} 个可用",
+                        fontSize = 12.sp,
+                        color = Brand.Subtle
+                    )
                 }
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(10.dp))
+
+                if (sharedCount > 0) {
+                    SpringSegmentedTrack(
+                        items = listOf("mine" to "我的 ($mineCount)", "shared" to "别人分享 ($sharedCount)"),
+                        selectedKey = ownerTab,
+                        enabled = true,
+                        onSelect = { ownerTab = it }
+                    )
+                    Spacer(Modifier.height(10.dp))
+                }
 
                 Row(
                     Modifier
@@ -3213,7 +3245,13 @@ fun ChatHome(
                     AppIcons.Search(Brand.Subtle, 15.dp)
                     Spacer(Modifier.width(8.dp))
                     Box(Modifier.weight(1f)) {
-                        if (agentQuery.isEmpty()) Text("搜索智能体或模型", color = Brand.Subtle, fontSize = 14.sp)
+                        if (agentQuery.isEmpty()) {
+                            Text(
+                                if (sharedCount > 0) "搜索智能体或模型（自动搜全部）" else "搜索智能体或模型",
+                                color = Brand.Subtle,
+                                fontSize = 14.sp
+                            )
+                        }
                         BasicTextField(
                             value = agentQuery,
                             onValueChange = { agentQuery = it },
@@ -3229,6 +3267,24 @@ fun ChatHome(
                 }
                 Spacer(Modifier.height(10.dp))
 
+                if (sortedAgents.isEmpty()) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 28.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            when {
+                                isSearchingAgents -> "没有匹配的智能体"
+                                ownerTab == "mine" && sharedCount > 0 -> "你还没有自有智能体，可切换到「别人分享」"
+                                else -> "暂无可用智能体"
+                            },
+                            fontSize = 13.sp,
+                            color = Brand.Subtle
+                        )
+                    }
+                } else {
                 LazyColumn(
                     Modifier.fillMaxWidth().heightIn(max = 440.dp),
                     verticalArrangement = Arrangement.spacedBy(3.dp)
@@ -3242,6 +3298,7 @@ fun ChatHome(
                             rt.isOnline -> Brand.Success
                             else -> Color(0xFFD97706)
                         }
+                        val ownerName = if (!a.isOwner) AppState.members[a.ownerId]?.name?.trim().orEmpty() else ""
                         Row(
                             Modifier
                                 .fillMaxWidth()
@@ -3275,12 +3332,24 @@ fun ChatHome(
                                     if (!a.isOwner) {
                                         Spacer(Modifier.width(5.dp))
                                         Text(
-                                            "共享",
+                                            if (ownerName.isNotEmpty()) "$ownerName 共享" else "共享",
                                             fontSize = 10.sp,
                                             color = Brand.Muted,
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(5.dp))
                                                 .background(if (sel) Color.White else Brand.Surface)
+                                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                                        )
+                                    } else if (isSearchingAgents && sharedCount > 0) {
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(
+                                            "我的",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = Brand.Navy,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(5.dp))
+                                                .background(if (sel) Color.White else Brand.LavenderSoft)
                                                 .padding(horizontal = 5.dp, vertical = 1.dp)
                                         )
                                     }
@@ -3324,6 +3393,7 @@ fun ChatHome(
                             }
                         }
                     }
+                }
                 }
             }
         }
