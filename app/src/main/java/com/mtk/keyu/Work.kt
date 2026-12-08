@@ -3289,7 +3289,7 @@ fun IssueScreen(
                             }
                         }
 
-                        // 右侧目录细条：主动发起 >= 2 轮且超出一屏可滚动时显现，轻点弹目录、按住上下拖进鱼眼雷达
+                        // 右侧目录细条：主动发起 >= 2 轮且超出一屏可滚动时显现，轻点弹目录、按住或上下拖进鱼眼雷达（任务详情页无外层横滑分页，禁用横向让行）
                         val workCanScroll by remember(allWithLocal.size, visibleLimit) {
                             derivedStateOf {
                                 allWithLocal.size > visibleLimit ||
@@ -3302,6 +3302,7 @@ fun IssueScreen(
                             canScroll = workCanScroll,
                             isScrolling = listState.isScrollInProgress,
                             bezelSettled = !showDrawer && !showRoundtable && !workDeckOpen && workDeckProgress.value < 0.01f,
+                            onHorizontalSwipeLeft = null,
                             onJump = { chap ->
                                 dismissKeyboard()
                                 val targetListIdx = (allWithLocal.lastIndex - chap.targetIndex).coerceAtLeast(0)

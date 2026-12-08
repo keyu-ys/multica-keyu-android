@@ -2138,7 +2138,7 @@ fun ChatHome(
                         }
                     }
 
-                    // 右侧目录细条：主动发起 >= 2 轮且超出一屏可滚动时显现，轻点弹目录、按住上下拖进鱼眼雷达
+                    // 右侧目录细条：主动发起 >= 2 轮且超出一屏可滚动时显现，轻点弹目录、按住或上下拖进鱼眼雷达（明显向左滑 >20dp 才切工作页）
                     val chatCanScroll by remember {
                         derivedStateOf {
                             listState.canScrollForward || listState.canScrollBackward
@@ -2149,7 +2149,8 @@ fun ChatHome(
                             pagerState.currentPage == 0 &&
                                 !pagerState.isScrollInProgress &&
                                 abs(pagerState.currentPageOffsetFraction) < 0.004f &&
-                                !drawerShowing &&
+                                drawer.targetValue != DrawerValue.Open &&
+                                drawer.currentValue != DrawerValue.Open &&
                                 !spaceOpen
                         }
                     }
@@ -2159,6 +2160,10 @@ fun ChatHome(
                         canScroll = chatListReady && chatCanScroll,
                         isScrolling = listState.isScrollInProgress,
                         bezelSettled = chatBezelSettled,
+                        onHorizontalSwipeLeft = {
+                            dismissKeyboard()
+                            scope.launch { pagerState.animateScrollToPage(1) }
+                        },
                         onJump = { chap ->
                             dismissKeyboard()
                             userScrolledAt = System.currentTimeMillis()

@@ -24,7 +24,6 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
@@ -279,6 +278,7 @@ fun BoxScope.TimelineRadarOverlay(
     canScroll: Boolean,
     isScrolling: Boolean,
     bezelSettled: Boolean = true,
+    onHorizontalSwipeLeft: (() -> Unit)? = null,
     onJump: (RadarChapter) -> Unit,
 ) {
     var active by remember { mutableStateOf(false) }
@@ -524,128 +524,147 @@ fun BoxScope.TimelineRadarOverlay(
             )
         }
 
-        // 3. 平时态：右侧中偏上位置的极简细条（横向切页/抽屉开启时 0ms 瞬隐，绝不脱离屏幕右边缘跟滑到半空）
-        if (!overviewOpen && (bezelSettled || active)) {
-            val handleHeightPx = with(density) { 140.dp.toPx() }
-            // 停靠范围控制在容器上中区（10% ~ 34%），精准落在视觉舒适带、不沉底挡消息
-            val minTopPx = (containerH * 0.10f).coerceAtLeast(with(density) { 16.dp.toPx() })
-            val maxTopPx = (containerH * 0.34f - handleHeightPx * 0.45f).coerceAtLeast(minTopPx)
-            val handleTopPx = (minTopPx + (maxTopPx - minTopPx) * progress).roundToInt()
+        // 3. 平时态：右侧中偏上位置的极简细条（热区常驻避免瞬时卸载打断手势，视觉细条按 bezelSettled 0ms 瞬隐）
+        val handleHeightPx = with(density) { 140.dp.toPx() }
+        // 停靠范围控制在容器上中区（10% ~ 34%），精准落在视觉舒适带、不沉底挡消息
+        val minTopPx = (containerH * 0.10f).coerceAtLeast(with(density) { 16.dp.toPx() })
+        val maxTopPx = (containerH * 0.34f - handleHeightPx * 0.45f).coerceAtLeast(minTopPx)
+        val handleTopPx = (minTopPx + (maxTopPx - minTopPx) * progress).roundToInt()
 
-            Box(
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .offset { IntOffset(0, handleTopPx) }
-                    .width(30.dp)
-                    .height(140.dp)
-                    .systemGestureExclusion()
-                    .pointerInput(Unit) {
-                        val cancelThresholdFactor = 0.42f
-                        val tapSlopPx = with(density) { 8.dp.toPx() }
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                            val curList = latestChapters
-                            if (curList.isEmpty() || containerH <= 0) return@awaitEachGesture
-                            val downWallMs = System.currentTimeMillis()
-                            var dragged = false
-                            var radarShown = false
-                            cancelling = false
+        val latestHandleTopPx by rememberUpdatedState(handleTopPx)
+        val latestBezelSettled by rememberUpdatedState(bezelSettled)
+        val latestOverviewOpen by rememberUpdatedState(overviewOpen)
+        val latestOnHorizontalSwipeLeft by rememberUpdatedState(onHorizontalSwipeLeft)
+        val showVisualPill = !overviewOpen && !active && bezelSettled
 
-                            fun indexForLocalY(localY: Float): Int {
-                                val globalY = (handleTopPx + localY)
-                                val padTop = with(density) { 38.dp.toPx() }
-                                val padBottom = with(density) { 24.dp.toPx() }
-                                val span = (containerH - padTop - padBottom).coerceAtLeast(1f)
-                                val rel = ((globalY - padTop) / span).coerceIn(0f, 1f)
-                                return (rel * curList.lastIndex).roundToInt().coerceIn(0, curList.lastIndex)
-                            }
+        Box(
+            Modifier
+                .align(Alignment.TopEnd)
+                .offset { IntOffset(0, handleTopPx) }
+                .width(38.dp)
+                .height(140.dp)
+                .systemGestureExclusion()
+                .pointerInput(Unit) {
+                    val cancelThresholdFactor = 0.42f
+                    val verticalDragPx = with(density) { 10.dp.toPx() }
+                    val yieldLeftPx = with(density) { 20.dp.toPx() }
+                    val maxTapDriftPx = with(density) { 24.dp.toPx() }
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        val curList = latestChapters
+                        if (!latestBezelSettled || latestOverviewOpen || curList.isEmpty() || containerH <= 0) {
+                            return@awaitEachGesture
+                        }
+                        down.consume()
+                        val downWallMs = System.currentTimeMillis()
+                        var dragged = false
+                        var radarShown = false
+                        cancelling = false
 
-                            var lastIdx = indexForLocalY(down.position.y)
-                            focusIdx = lastIdx
+                        fun indexForLocalY(localY: Float): Int {
+                            val globalY = (latestHandleTopPx + localY)
+                            val padTop = with(density) { 38.dp.toPx() }
+                            val padBottom = with(density) { 24.dp.toPx() }
+                            val span = (containerH - padTop - padBottom).coerceAtLeast(1f)
+                            val rel = ((globalY - padTop) / span).coerceIn(0f, 1f)
+                            return (rel * curList.lastIndex).roundToInt().coerceIn(0, curList.lastIndex)
+                        }
 
-                            while (true) {
-                                val ev = if (!radarShown) {
-                                    val remain = (160L - (System.currentTimeMillis() - downWallMs)).coerceAtLeast(1L)
+                        var lastIdx = indexForLocalY(down.position.y)
+                        focusIdx = lastIdx
+
+                        while (true) {
+                            val elapsed = System.currentTimeMillis() - downWallMs
+                            val ev = if (!radarShown) {
+                                if (elapsed >= 160L) {
+                                    radarShown = true
+                                    active = true
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    awaitPointerEvent(PointerEventPass.Initial)
+                                } else {
+                                    val remain = (160L - elapsed).coerceAtLeast(1L)
                                     withTimeoutOrNull(remain) {
                                         awaitPointerEvent(PointerEventPass.Initial)
                                     }
-                                } else {
-                                    awaitPointerEvent(PointerEventPass.Initial)
                                 }
-                                if (ev == null) {
-                                    // 原地按住满 160ms，立即弹出鱼眼雷达
-                                    radarShown = true
-                                    active = true
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    continue
-                                }
-                                val change = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                val dx = change.position.x - down.position.x
-                                val dy = change.position.y - down.position.y
-                                val moveDist = (change.position - down.position).getDistance()
+                            } else {
+                                awaitPointerEvent(PointerEventPass.Initial)
+                            }
+                            if (ev == null) {
+                                // 原地按住满 160ms，立即弹出鱼眼雷达
+                                radarShown = true
+                                active = true
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                continue
+                            }
+                            val change = ev.changes.firstOrNull { it.id == down.id } ?: break
+                            val dx = change.position.x - down.position.x
+                            val dy = change.position.y - down.position.y
+                            val moveDist = (change.position - down.position).getDistance()
+                            change.consume()
 
-                                // 横向滑页优先让行：未进入雷达态前若明显横向滑动，立即放行给外层 HorizontalPager
-                                if (!radarShown && moveDist > tapSlopPx && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.2f) {
+                            if (!radarShown) {
+                                // 仅在聊天页且明显向左快滑时让行并主动切换至「工作」Tab
+                                val swipeLeft = latestOnHorizontalSwipeLeft
+                                if (swipeLeft != null && dx < -yieldLeftPx && abs(dx) > abs(dy) * 1.4f) {
+                                    swipeLeft()
                                     break
                                 }
-                                change.consume()
-
-                                if (!dragged && moveDist > tapSlopPx) {
+                                // 明确纵向拖动立即进入鱼眼雷达（普通右缘指腹轻微横向滚压不误断、不误入）
+                                if (abs(dy) > verticalDragPx && abs(dy) >= abs(dx)) {
                                     dragged = true
-                                }
-                                if (!radarShown && dragged) {
                                     radarShown = true
                                     active = true
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                }
-
-                                if (radarShown) {
-                                    val draggedLeft = down.position.x - change.position.x
-                                    val isCancel = containerW > 0 && draggedLeft > containerW * cancelThresholdFactor
-                                    if (isCancel != cancelling) {
-                                        cancelling = isCancel
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    }
-                                    if (!isCancel) {
-                                        val nextIdx = indexForLocalY(change.position.y)
-                                        if (nextIdx != lastIdx) {
-                                            lastIdx = nextIdx
-                                            focusIdx = nextIdx
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        }
-                                    }
-                                }
-
-                                if (change.changedToUpIgnoreConsumed()) {
-                                    val isQuickTap = !dragged && !radarShown
-                                    val shouldJump = radarShown && !cancelling
-                                    active = false
-                                    cancelling = false
-                                    if (isQuickTap) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        overviewOpen = true
-                                    } else if (shouldJump) {
-                                        latestOnJump(curList[lastIdx])
-                                    }
-                                    break
                                 }
                             }
-                            active = false
-                            cancelling = false
+
+                            if (radarShown) {
+                                val draggedLeft = down.position.x - change.position.x
+                                val isCancel = containerW > 0 && draggedLeft > containerW * cancelThresholdFactor
+                                if (isCancel != cancelling) {
+                                    cancelling = isCancel
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                if (!isCancel) {
+                                    val nextIdx = indexForLocalY(change.position.y)
+                                    if (nextIdx != lastIdx) {
+                                        lastIdx = nextIdx
+                                        focusIdx = nextIdx
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                }
+                            }
+
+                            if (change.changedToUpIgnoreConsumed()) {
+                                val isQuickTap = !dragged && !radarShown && moveDist <= maxTapDriftPx
+                                val shouldJump = radarShown && !cancelling
+                                active = false
+                                cancelling = false
+                                if (isQuickTap) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    overviewOpen = true
+                                } else if (shouldJump) {
+                                    latestOnJump(curList[lastIdx])
+                                }
+                                break
+                            }
                         }
-                    },
-                contentAlignment = Alignment.CenterEnd
-            ) {
-                Box(
-                    Modifier
-                        .padding(end = 4.dp)
-                        .width(4.dp)
-                        .height(48.dp)
-                        .alpha(pillAlpha)
-                        .clip(RoundedCornerShape(99.dp))
-                        .background(Color(0xFF2B5CE6))
-                )
-            }
+                        active = false
+                        cancelling = false
+                    }
+                },
+            contentAlignment = Alignment.CenterEnd
+        ) {
+            Box(
+                Modifier
+                    .padding(end = 4.dp)
+                    .width(4.dp)
+                    .height(48.dp)
+                    .graphicsLayer { alpha = if (showVisualPill) pillAlpha else 0f }
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(Color(0xFF2B5CE6))
+            )
         }
     }
 }
