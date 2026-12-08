@@ -2927,10 +2927,9 @@ fun IssueScreen(
                                     Box(
                                         Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(14.dp))
                                             .then(
                                                 if (isFlash) Modifier
-                                                    .background(Color(0x162B5CE6))
+                                                    .background(Color(0x162B5CE6), RoundedCornerShape(14.dp))
                                                     .border(1.2.dp, Color(0x662B5CE6), RoundedCornerShape(14.dp))
                                                     .padding(4.dp)
                                                 else Modifier
@@ -6371,7 +6370,12 @@ private fun TaskOriginStreamCard(
                     .heightIn(max = 132.dp)
                     .clipToBounds()
             ) {
-                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .wrapContentHeight(align = Alignment.Top, unbounded = true),
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
                     previewBlocks.forEach { b -> MdBlockView(b, api, atts) }
                 }
                 Box(

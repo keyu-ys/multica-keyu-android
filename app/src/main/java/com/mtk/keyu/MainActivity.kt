@@ -1990,11 +1990,10 @@ fun ChatHome(
                         Modifier
                             .fillMaxSize()
                             .graphicsLayer { alpha = if (!chatListSettled) 0f else chatListAlpha }
-                            .nestedScroll(dismissOnScroll)
-                            .padding(horizontal = 16.dp),
+                            .nestedScroll(dismissOnScroll),
                         state = listState,
                         verticalArrangement = Arrangement.spacedBy(16.dp),
-                        contentPadding = PaddingValues(top = 12.dp, bottom = 14.dp)
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 14.dp)
                     ) {
                         if (hasMoreOlder || loadingOlder) {
                             item(key = "load_older_chat") {
@@ -2019,10 +2018,9 @@ fun ChatHome(
                             Box(
                                 Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
                                     .then(
                                         if (isFlash) Modifier
-                                            .background(Color(0x162B5CE6))
+                                            .background(Color(0x162B5CE6), RoundedCornerShape(14.dp))
                                             .border(1.2.dp, Color(0x662B5CE6), RoundedCornerShape(14.dp))
                                             .padding(4.dp)
                                         else Modifier
