@@ -291,6 +291,7 @@ object AppState {
     private val runtimeMap = linkedMapOf<String, AgentRuntime>()
     val runtimesVersion = mutableIntStateOf(0)
     val runtimeModelsCache = java.util.concurrent.ConcurrentHashMap<String, RuntimeModelCatalog>()
+    val runtimeRateLimitsCache = java.util.concurrent.ConcurrentHashMap<String, RuntimeRateLimitSnapshot>()
     fun updateRuntimes(list: List<AgentRuntime>) {
         synchronized(runtimeMap) {
             runtimeMap.clear()

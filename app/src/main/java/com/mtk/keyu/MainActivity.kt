@@ -336,12 +336,26 @@ fun App(
                 openSession = openSession,
                 control = control,
                 onSettings = { screen = "settings" },
+                onQuota = { screen = "quota" },
                 onAuthExpired = {
                     prefs.edit().remove("token").apply()
                     notice = "登录已失效，请重新登录"
                     screen = "settings"
                 }
             )
+            "quota" -> {
+                BackHandler { screen = "chat" }
+                RuntimeQuotaScreen(
+                    api = api,
+                    prefs = prefs,
+                    onBack = { screen = "chat" },
+                    onAuthExpired = {
+                        prefs.edit().remove("token").apply()
+                        notice = "登录已失效，请重新登录"
+                        screen = "settings"
+                    }
+                )
+            }
             else -> {
                 BackHandler(api.loggedIn) { screen = "chat" }
                 Box(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
@@ -374,6 +388,7 @@ fun ChatHome(
     openSession: MutableState<Pair<String, Long>?>,
     control: Control,
     onSettings: () -> Unit,
+    onQuota: () -> Unit = {},
     onAuthExpired: () -> Unit
 ) {
     val ctx = LocalContext.current
@@ -1349,14 +1364,54 @@ fun ChatHome(
                 drawerTonalElevation = 0.dp
             ) {
                 Column(Modifier.fillMaxHeight().systemBarsPadding()) {
-                    // 极简品牌头（新建对话只保留主界面右上角那一个）
+                    // 极简品牌头（新建对话只保留主界面右上角那一个；右侧轻量「额度」入口）
                     Row(
-                        Modifier.fillMaxWidth().padding(start = 16.dp, end = 10.dp, top = 14.dp, bottom = 10.dp),
+                        Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 14.dp, bottom = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Image(painterResource(R.drawable.logo), "Multica", Modifier.size(30.dp).clip(RoundedCornerShape(8.dp)))
                         Spacer(Modifier.width(10.dp))
                         Text("Multica", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Brand.Ink, modifier = Modifier.weight(1f))
+                        val quotaLow = remember(drawer.targetValue, AppState.runtimesVersion.intValue) {
+                            QuotaPrefs.hasLowCachedQuota(prefs, scopeKey)
+                        }
+                        val qView = LocalView.current
+                        Row(
+                            Modifier
+                                .height(30.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFEEF1F8))
+                                .border(0.7.dp, Color(0xFFDCE2F2), CircleShape)
+                                .clickable {
+                                    qView.tickHaptic()
+                                    scope.launch { drawer.close() }
+                                    onQuota()
+                                }
+                                .padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            androidx.compose.foundation.Canvas(Modifier.size(11.dp)) {
+                                val r = size.minDimension / 2f
+                                drawCircle(
+                                    color = Brand.Navy,
+                                    radius = r - 0.8.dp.toPx(),
+                                    style = androidx.compose.ui.graphics.drawscope.Stroke(1.5.dp.toPx())
+                                )
+                                drawArc(
+                                    color = Brand.Navy,
+                                    startAngle = -90f,
+                                    sweepAngle = 210f,
+                                    useCenter = true,
+                                    topLeft = androidx.compose.ui.geometry.Offset(2.2.dp.toPx(), 2.2.dp.toPx()),
+                                    size = androidx.compose.ui.geometry.Size(size.width - 4.4.dp.toPx(), size.height - 4.4.dp.toPx())
+                                )
+                            }
+                            Text("额度", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Brand.Navy)
+                            if (quotaLow) {
+                                Box(Modifier.size(6.dp).clip(CircleShape).background(Brand.Danger))
+                            }
+                        }
                     }
 
                     Spacer(Modifier.height(4.dp))

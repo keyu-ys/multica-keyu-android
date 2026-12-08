@@ -103,6 +103,28 @@ data class RuntimeModelCatalog(
     val error: String = "",
     val cached: Boolean = false,
 )
+data class RuntimeRateLimitWindow(
+    val kind: String,
+    val usedPercent: Double? = null,
+    val windowMinutes: Long = 0L,
+    val resetsAt: String = "",
+    val status: String = "",
+    val group: String = "",
+    val label: String = "",
+)
+data class RuntimeRateLimitCredits(
+    val hasCredits: Boolean = false,
+    val unlimited: Boolean = false,
+    val balance: String = "",
+)
+data class RuntimeRateLimitSnapshot(
+    val runtimeId: String,
+    val planType: String = "",
+    val status: String = "",
+    val windows: List<RuntimeRateLimitWindow> = emptyList(),
+    val credits: RuntimeRateLimitCredits? = null,
+    val observedAt: String = "",
+)
 data class Session(
     val id: String,
     val agentId: String,
@@ -483,6 +505,50 @@ class Api(private val prefs: SharedPreferences) {
             AppState.runtimeModelsCache[runtimeId] = catalog
         }
         return catalog
+    }
+
+    fun runtimeRateLimits(runtimeId: String): RuntimeRateLimitSnapshot? {
+        val raw = call("/api/runtimes/$runtimeId/rate-limits")
+        val root = JSONObject(raw)
+        val rl = root.optJSONObject("rate_limits") ?: return null
+        val windowsArr = rl.optJSONArray("windows")
+        val windows = if (windowsArr != null) {
+            (0 until windowsArr.length()).mapNotNull { idx ->
+                val w = windowsArr.optJSONObject(idx) ?: return@mapNotNull null
+                val kind = w.str("kind").trim()
+                if (kind.isEmpty()) return@mapNotNull null
+                val usedPct = if (w.has("used_percent") && !w.isNull("used_percent")) {
+                    w.optDouble("used_percent").takeIf { it.isFinite() }
+                } else null
+                RuntimeRateLimitWindow(
+                    kind = kind,
+                    usedPercent = usedPct,
+                    windowMinutes = w.optLong("window_minutes", 0L),
+                    resetsAt = w.str("resets_at").trim(),
+                    status = w.str("status").trim(),
+                    group = w.str("group").trim(),
+                    label = w.str("label").trim(),
+                )
+            }
+        } else emptyList()
+        val creditsObj = rl.optJSONObject("credits")
+        val credits = if (creditsObj != null) {
+            RuntimeRateLimitCredits(
+                hasCredits = creditsObj.optBoolean("has_credits", false),
+                unlimited = creditsObj.optBoolean("unlimited", false),
+                balance = creditsObj.str("balance").trim(),
+            )
+        } else null
+        val snap = RuntimeRateLimitSnapshot(
+            runtimeId = runtimeId,
+            planType = rl.str("plan_type").trim(),
+            status = rl.str("status").trim(),
+            windows = windows,
+            credits = credits,
+            observedAt = rl.str("observed_at").trim(),
+        )
+        AppState.runtimeRateLimitsCache[runtimeId] = snap
+        return snap
     }
 
     /** 更新智能体轻量基础配置：仅提交发生改动的字段，不触碰 MCP / 环境变量等桌面端重配置。 */
