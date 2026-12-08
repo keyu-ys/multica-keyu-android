@@ -1,6 +1,5 @@
 package com.mtk.keyu
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -45,15 +44,15 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
@@ -150,6 +149,15 @@ private val REC_TAG_RE = Regex(
 )
 private val REC_SPACE_SUFFIX_RE = Regex("(?:\\s*[—–-]\\s*|\\s+)(?:推荐|首选|recommended)\\s*$|\\s*[⭐★✅]\\s*推荐\\s*$", RegexOption.IGNORE_CASE)
 private val REC_PREFIX_RE = Regex("^(?:[⭐★✅]\\s*)?推荐[：:]\\s*")
+private val TRAILING_PAREN_RE = Regex("\\s*[（(]([^（）()]{2,})[）)]\\s*$")
+private val REC_INNER_ONLY_RE = Regex(
+    "^(?:[⭐★✦✅]\\s*)?(?:(?:强烈|默认|优先)?(?:推荐|建议|首选)(?:方案|项|选项)?|recommended)$",
+    RegexOption.IGNORE_CASE
+)
+private val REC_INNER_PREFIX_RE = Regex(
+    "^(?:[⭐★✦✅]\\s*)?(?:(?:强烈|默认|优先)?(?:推荐|建议|首选)(?:方案|项|选项)?|recommended)\\s*(?:[：:，,·—–-]\\s*|\\s+)(.+)$",
+    RegexOption.IGNORE_CASE
+)
 
 // 识别普通段落内软换行写出的显式选项行（支持 - / * / • / A. / 1、 / ① / 方案 A（推荐）：/ 选项 1：/ [ ] 等常见模型写法）
 private val INLINE_OPTION_LINE_RE = Regex(
@@ -323,32 +331,82 @@ private fun shortTitleFromBlocks(blocks: List<MdBlock>, fallbackIdx: Int): Strin
     return "细节 $fallbackIdx"
 }
 
+/** 仅查找不在圆括号内的顶层冒号下标，防止将 `（推荐：说明）` 劈成残缺括号。 */
+private fun findTopLevelColon(s: String): Int {
+    var depth = 0
+    for (i in s.indices) {
+        when (s[i]) {
+            '(', '（' -> depth++
+            ')', '）' -> if (depth > 0) depth--
+            ':', '：' -> if (depth == 0) return i
+        }
+    }
+    return -1
+}
+
 private fun cleanDecisionOption(raw: String, key: String, question: String, extraDetail: String = ""): DigestOption {
-    val plain = stripMd(raw)
-    val rec = REC_TAG_RE.containsMatchIn(plain) ||
+    val plain = stripMd(raw).trim().trimEnd('。', '；', ';')
+    var rec = REC_TAG_RE.containsMatchIn(plain) ||
         REC_SPACE_SUFFIX_RE.containsMatchIn(plain) ||
         REC_PREFIX_RE.containsMatchIn(plain)
-    val full = plain
+
+    var working = plain
         .replace(REC_PREFIX_RE, "")
-        .replace(REC_TAG_RE, " ")
         .replace(REC_SPACE_SUFFIX_RE, "")
+        .trim()
+
+    val parenDetails = mutableListOf<String>()
+    repeat(2) {
+        val m = TRAILING_PAREN_RE.find(working) ?: return@repeat
+        val inner = m.groupValues[1].trim()
+        val before = working.substring(0, m.range.first).trim()
+        val prefixMatch = REC_INNER_PREFIX_RE.matchEntire(inner)
+        when {
+            REC_INNER_ONLY_RE.matches(inner) -> {
+                rec = true
+                if (before.isNotEmpty()) working = before
+            }
+            prefixMatch != null -> {
+                rec = true
+                val innerNote = prefixMatch.groupValues[1].trim().trimEnd('。', '；', ';')
+                if (before.length >= 2) {
+                    working = before
+                    if (innerNote.isNotEmpty()) parenDetails.add(0, innerNote)
+                }
+            }
+            before.length >= 4 && inner.length >= 6 -> {
+                working = before
+                parenDetails.add(0, inner.trimEnd('。', '；', ';'))
+            }
+        }
+    }
+
+    val full = working
+        .replace(REC_TAG_RE, " ")
         .replace(Regex("^([A-Fa-f]|[1-6])\\s*[：:]\\s*"), "$1 · ")
         .replace(Regex("\\s+"), " ")
         .trim()
         .trimEnd('。', '；', ';')
-    // 绝不截断选项内容；若存在简明「标题：详细说明」结构，拆成主副两层排版方便扫读且完整展示
-    val colonIdx = full.indexOfAny(charArrayOf('：', ':'))
-    val (baseLabel, baseDetail) = if (colonIdx in 2..24 && colonIdx < full.length - 3) {
+
+    // 绝不截断选项内容；仅在顶层冒号处拆分「标题：详细说明」避免劈断括号，同时避免误切 URL
+    val colonIdx = findTopLevelColon(full)
+    val (baseLabel, baseDetail) = if (colonIdx in 2..26 && colonIdx < full.length - 3) {
         val head = full.substring(0, colonIdx).trim()
         val tail = full.substring(colonIdx + 1).trim()
-        // 避免误切 URL 或路径（如 https:// 或 file:line）
         if (tail.startsWith("//") || head.endsWith("http") || head.endsWith("https")) full to ""
         else head to tail
     } else full to ""
+
     val extra = stripMd(extraDetail).trim().trimEnd('。', '；', ';')
-    val mergedDetail = listOf(baseDetail, extra).filter { it.isNotEmpty() }.joinToString("；")
-    val reply = if (extra.isNotEmpty() && !full.contains(extra)) "$full（$extra）" else full
-    // 回填时只填干净的选项内容，不再把问题标题（如「下一步怎么处理：」）拼到正文前面
+    val mergedDetail = listOf(baseDetail, parenDetails.joinToString("；"), extra)
+        .filter { it.isNotEmpty() }
+        .distinct()
+        .joinToString("；")
+    val reply = if (mergedDetail.isNotEmpty() && !baseLabel.contains(mergedDetail)) {
+        "$baseLabel（$mergedDetail）"
+    } else {
+        baseLabel
+    }
     return DigestOption(key = key, label = baseLabel, detail = mergedDetail, recommended = rec, replyText = reply)
 }
 
@@ -370,13 +428,19 @@ private fun parseDecisionFence(raw: String, startIdx: Int): List<DigestDecision>
                         is JSONObject -> {
                             val lbl = item.optString("label").ifEmpty { item.optString("text") }.trim()
                             if (lbl.isEmpty()) null else {
-                                val rec = item.optBoolean("recommended", item.optBoolean("rec", REC_TAG_RE.containsMatchIn(lbl)))
-                                val cleanLbl = lbl.replace(REC_TAG_RE, "").trim()
-                                DigestOption(
+                                val parsed = cleanDecisionOption(
+                                    raw = lbl,
                                     key = item.optString("key").ifEmpty { "${j + 1}" },
-                                    label = cleanLbl,
+                                    question = q,
+                                    extraDetail = item.optString("detail").trim()
+                                )
+                                val rec = if (item.has("recommended") || item.has("rec")) {
+                                    item.optBoolean("recommended", item.optBoolean("rec", parsed.recommended))
+                                } else parsed.recommended
+                                val customReply = item.optString("reply").trim()
+                                parsed.copy(
                                     recommended = rec,
-                                    replyText = item.optString("reply").ifEmpty { cleanLbl }
+                                    replyText = customReply.ifEmpty { parsed.replyText }
                                 )
                             }
                         }
@@ -1323,104 +1387,149 @@ internal fun ReplyDigestView(
             }
         }
 
-        // 待决策区：极简柔白容器 + 选项左侧单选圆环/勾选视觉暗示（不写任何操作解释文案）
+        // 待决策区：方向 3 · 冰瓷光感（冷雾冰瓷托盘 + 双层白光棱 + 悬浮白瓷片 + 立体陶瓷微标，零操作解释文案）
         if (digest.decisions.isNotEmpty()) {
-            val boxShape = RoundedCornerShape(16.dp)
+            val trayShape = RoundedCornerShape(22.dp)
+            val innerShape = RoundedCornerShape(21.dp)
+            val trayBg = remember {
+                Brush.linearGradient(
+                    0f to Color(0xFFECEFFA),
+                    0.55f to Color(0xFFF4F6FC),
+                    1f to Color(0xFFEFF2FA)
+                )
+            }
             val chosenCount = digest.decisions.count { picked.containsKey(it.id) }
-            Column(
+            Box(
                 Modifier
                     .fillMaxWidth()
                     .padding(top = 2.dp)
-                    .clip(boxShape)
-                    .background(Color(0xFFF6F6FA))
-                    .border(0.5.dp, Color(0x0D181E3E), boxShape)
-                    .padding(horizontal = 13.dp, vertical = 12.dp)
-            ) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        "待决策",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Brand.Muted,
+                    .shadow(
+                        elevation = 6.dp,
+                        shape = trayShape,
+                        ambientColor = Color(0x181B2550),
+                        spotColor = Color(0x221B2550)
                     )
-                    if (digest.decisions.size > 1) {
-                        Text(
-                            "$chosenCount/${digest.decisions.size}",
-                            style = TextStyle(
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = if (chosenCount == digest.decisions.size) Brand.Ink else Brand.Subtle,
-                                fontFeatureSettings = "tnum",
+                    .clip(trayShape)
+                    .background(trayBg)
+                    .border(0.75.dp, Color(0x161B2550), trayShape)
+            ) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(0.75.dp)
+                        .clip(innerShape)
+                        .border(1.dp, Color(0xEBFFFFFF), innerShape)
+                        .padding(horizontal = 12.dp, vertical = 13.dp)
+                ) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            FourPointSpark(color = Brand.Navy, size = 11.dp)
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                "待决策",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Brand.Navy,
                             )
-                        )
+                        }
+                        if (digest.decisions.size > 1) {
+                            Text(
+                                "$chosenCount / ${digest.decisions.size}",
+                                style = TextStyle(
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (chosenCount == digest.decisions.size) Brand.Navy else Color(0xFF6B7387),
+                                    fontFeatureSettings = "tnum",
+                                    platformStyle = PlatformTextStyle(includeFontPadding = false)
+                                ),
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(Color(0xD9FFFFFF))
+                                    .border(0.5.dp, Color(0x141B2550), CircleShape)
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
                     }
-                }
 
-                digest.decisions.forEachIndexed { idx, d ->
-                    if (idx > 0) {
-                        HorizontalDivider(
-                            color = Color(0xFFE9ECF2),
-                            thickness = 0.5.dp,
-                            modifier = Modifier.padding(vertical = 9.dp)
-                        )
-                    } else {
-                        Spacer(Modifier.height(8.dp))
-                    }
-                    if (d.question.isNotBlank()) {
-                        Text(
-                            d.question,
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Brand.Ink,
-                            lineHeight = 19.5.sp
-                        )
-                        Spacer(Modifier.height(9.dp))
-                    }
-                    val sideBySide = d.options.size == 2 && d.options.all { it.detail.isEmpty() && it.label.length <= 6 && !it.recommended }
-                    val onPick: (DigestOption) -> Unit = { opt ->
-                        val sel = picked[d.id]?.key == opt.key
-                        view.tickHaptic()
-                        if (sel) picked.remove(d.id) else picked[d.id] = opt
-                        if (onFillInput != null) {
-                            val chosen = digest.decisions.mapNotNull { dec -> picked[dec.id] }
-                            val text = if (chosen.size <= 1) {
-                                chosen.firstOrNull()?.replyText.orEmpty()
-                            } else {
-                                chosen.mapIndexed { i, o -> "${i + 1}. ${o.replyText}" }.joinToString("\n")
-                            }
-                            onFillInput(text)
+                    digest.decisions.forEachIndexed { idx, d ->
+                        if (idx > 0) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 11.dp)
+                                    .height(1.dp)
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            0f to Color.Transparent,
+                                            0.5f to Color(0xF2FFFFFF),
+                                            1f to Color.Transparent
+                                        )
+                                    )
+                            )
+                        } else {
+                            Spacer(Modifier.height(10.dp))
                         }
-                    }
-                    if (sideBySide) {
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            d.options.forEach { opt ->
-                                DecisionOptionCard(
-                                    opt = opt,
-                                    selected = picked[d.id]?.key == opt.key,
-                                    onClick = { onPick(opt) },
-                                    modifier = Modifier.weight(1f)
-                                )
+                        if (d.question.isNotBlank()) {
+                            Text(
+                                d.question,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF141824),
+                                lineHeight = 19.5.sp,
+                                modifier = Modifier.padding(horizontal = 3.dp)
+                            )
+                            Spacer(Modifier.height(8.dp))
+                        }
+                        val sideBySide = d.options.size == 2 && d.options.all { it.detail.isEmpty() && it.label.length <= 5 && !it.recommended }
+                        val onPick: (DigestOption) -> Unit = { opt ->
+                            val sel = picked[d.id]?.key == opt.key
+                            view.tickHaptic()
+                            if (sel) picked.remove(d.id) else picked[d.id] = opt
+                            if (onFillInput != null) {
+                                val chosen = digest.decisions.mapNotNull { dec -> picked[dec.id] }
+                                val text = if (chosen.size <= 1) {
+                                    chosen.firstOrNull()?.replyText.orEmpty()
+                                } else {
+                                    chosen.mapIndexed { i, o -> "${i + 1}. ${o.replyText}" }.joinToString("\n")
+                                }
+                                onFillInput(text)
                             }
                         }
-                    } else {
-                        Column(
-                            Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(7.dp)
-                        ) {
-                            d.options.forEach { opt ->
-                                DecisionOptionCard(
-                                    opt = opt,
-                                    selected = picked[d.id]?.key == opt.key,
-                                    onClick = { onPick(opt) },
-                                    modifier = Modifier.fillMaxWidth()
-                                )
+                        if (sideBySide) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                d.options.forEachIndexed { optIdx, opt ->
+                                    DecisionOptionCard(
+                                        opt = opt,
+                                        index = optIdx,
+                                        selected = picked[d.id]?.key == opt.key,
+                                        onClick = { onPick(opt) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        } else {
+                            Column(
+                                Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                d.options.forEachIndexed { optIdx, opt ->
+                                    DecisionOptionCard(
+                                        opt = opt,
+                                        index = optIdx,
+                                        selected = picked[d.id]?.key == opt.key,
+                                        onClick = { onPick(opt) },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
                             }
                         }
                     }
@@ -1442,173 +1551,171 @@ internal fun ReplyDigestView(
 }
 
 @Composable
+private fun FourPointSpark(
+    color: Color,
+    size: Dp,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val cx = w / 2f
+        val cy = h / 2f
+        val r = w * 0.48f
+        val k = w * 0.11f
+        val star = Path().apply {
+            moveTo(cx, cy - r)
+            quadraticTo(cx + k, cy - k, cx + r, cy)
+            quadraticTo(cx + k, cy + k, cx, cy + r)
+            quadraticTo(cx - k, cy + k, cx - r, cy)
+            quadraticTo(cx - k, cy - k, cx, cy - r)
+            close()
+        }
+        drawPath(star, color)
+    }
+}
+
+@Composable
 private fun DecisionOptionCard(
     opt: DigestOption,
+    index: Int,
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val isRec = opt.recommended
-    val accentBlue = Brand.Navy
-    val optShape = RoundedCornerShape(13.dp)
-    val bgColor by animateColorAsState(
+    val tileShape = RoundedCornerShape(15.dp)
+
+    val tileBg = remember(selected, isRec) {
         when {
-            selected -> Brand.Ink
-            else -> Color.White
-        },
-        animationSpec = tween(150),
-        label = "optBg"
-    )
-    val borderColor by animateColorAsState(
-        when {
-            selected -> Brand.Ink
-            isRec -> Color(0x281B2550)
-            else -> Color(0x12181E3E)
-        },
-        animationSpec = tween(150),
-        label = "optBorder"
-    )
-    val recTint = remember {
-        Brush.horizontalGradient(listOf(Color(0xFFFAF9FE), Color(0xFFF1F2FC)))
+            selected -> Brush.linearGradient(listOf(Color(0xFF1A2347), Color(0xFF2D3F82)))
+            isRec -> Brush.linearGradient(0f to Color.White, 0.62f to Color(0xFFF5F7FF), 1f to Color(0xFFE8EDFE))
+            else -> Brush.verticalGradient(listOf(Color.White, Color(0xFFFAFBFD)))
+        }
     }
-    val showRecBadge = isRec
-    val density = LocalDensity.current
-    val fontScale = density.fontScale.coerceIn(1f, 1.35f)
-    val titleWeight = if (selected || isRec || opt.detail.isNotEmpty()) FontWeight.SemiBold else FontWeight.Medium
-    val titleStyle = remember(titleWeight) {
-        TextStyle(fontSize = 13.sp, fontWeight = titleWeight, lineHeight = 19.sp)
+    val borderWidth = if (selected) 0.8.dp else 1.dp
+    val borderColor = when {
+        selected -> Color(0x33FFFFFF)
+        isRec -> Color(0x382B4BE6)
+        else -> Color(0xF5FFFFFF)
     }
-    val textMeasurer = rememberTextMeasurer()
-    BoxWithConstraints(
+    val shadowElev = when {
+        selected -> 6.dp
+        isRec -> 4.dp
+        else -> 2.5.dp
+    }
+    val ambientTint = when {
+        selected -> Color(0x2E1A2347)
+        isRec -> Color(0x1C2B4BE6)
+        else -> Color(0x121B2550)
+    }
+    val spotTint = when {
+        selected -> Color(0x3D1A2347)
+        isRec -> Color(0x282B4BE6)
+        else -> Color(0x1A1B2550)
+    }
+
+    Box(
         modifier
-            .then(
-                if (isRec && !selected) Modifier.shadow(
-                    elevation = 2.dp,
-                    shape = optShape,
-                    ambientColor = Color(0x141B2550),
-                    spotColor = Color(0x1C1B2550)
-                ) else Modifier
+            .shadow(
+                elevation = shadowElev,
+                shape = tileShape,
+                ambientColor = ambientTint,
+                spotColor = spotTint
             )
-            .clip(optShape)
-            .then(
-                if (isRec && !selected) Modifier.background(recTint) else Modifier.background(bgColor)
-            )
-            .border(if (isRec && !selected) 0.9.dp else 0.6.dp, borderColor, optShape)
+            .clip(tileShape)
+            .background(tileBg)
+            .border(borderWidth, borderColor, tileShape)
             .clickable(onClick = onClick)
     ) {
-        // 精确实测首行文字右缘：仅当首行会触及右上角标区域时才下让顶距；短/中行保持上下完全等距居中
-        val line1HitsBadge = if (showRecBadge) {
-            val availWidthPx = with(density) { (maxWidth - 24.dp - 15.dp - 9.dp).roundToPx() }.coerceAtLeast(1)
-            val badgeSafePx = with(density) { (58.dp * fontScale).roundToPx() }
-            remember(opt.label, availWidthPx, badgeSafePx, titleStyle) {
-                val res = textMeasurer.measure(
-                    text = opt.label,
-                    style = titleStyle,
-                    constraints = Constraints(maxWidth = availWidthPx)
-                )
-                res.lineCount > 0 && res.getLineRight(0) > (availWidthPx - badgeSafePx)
-            }
-        } else false
-        val contentTopPad = if (line1HitsBadge) 18.dp * fontScale else 11.dp
-        val contentBottomPad = if (line1HitsBadge) 12.dp else 11.dp
-
-        if (showRecBadge) {
-            // 方案 2：右上角内嵌切角贴边标，随卡片外圆角无缝咬合，不占正文宽度，适配任意屏宽与字数
-            CornerRecommendedTag(
-                selected = selected,
-                accentBlue = accentBlue,
-                modifier = Modifier.align(Alignment.TopEnd)
-            )
-        }
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = 12.dp, top = contentTopPad, bottom = contentBottomPad),
-            verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(9.dp)
+                .defaultMinSize(minHeight = 62.dp)
+                .padding(horizontal = 12.dp, vertical = 10.5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(11.dp)
         ) {
-            // 左侧单选圆环 / 实心勾选态：精确对齐首行文字光学中心（单行/多行一致）
+            // 左侧 26dp 立体陶瓷圆形微标（选中白底深勾 / 推荐冷靛星盘 / 常规 01·02 陶瓷数字）
             Box(
                 Modifier
-                    .padding(top = 2.dp)
-                    .size(15.dp)
+                    .size(26.dp)
+                    .then(
+                        when {
+                            selected -> Modifier.shadow(2.dp, CircleShape, ambientColor = Color(0x28000000), spotColor = Color(0x28000000))
+                            isRec -> Modifier.shadow(3.dp, CircleShape, ambientColor = Color(0x451B2550), spotColor = Color(0x451B2550))
+                            else -> Modifier
+                        }
+                    )
                     .clip(CircleShape)
-                    .background(if (selected) Color.White else Color.Transparent)
-                    .border(
-                        width = if (selected) 0.dp else if (isRec) 1.5.dp else 1.3.dp,
-                        color = when {
-                            selected -> Color.Transparent
-                            isRec -> accentBlue
-                            else -> Color(0xFFC4CAD7)
-                        },
-                        shape = CircleShape
+                    .then(
+                        when {
+                            selected -> Modifier.background(Color.White)
+                            isRec -> Modifier.background(Brush.linearGradient(listOf(Color(0xFF324899), Color(0xFF1B2550))))
+                            else -> Modifier
+                                .background(Brush.linearGradient(listOf(Color(0xFFF3F5FA), Color(0xFFE6EAF4))))
+                                .border(0.8.dp, Color(0xEBFFFFFF), CircleShape)
+                        }
                     ),
                 contentAlignment = Alignment.Center
             ) {
-                if (selected) {
-                    AppIcons.Check(Brand.Ink, 10.dp)
+                when {
+                    selected -> AppIcons.Check(Color(0xFF1A2347), 12.dp)
+                    isRec -> FourPointSpark(color = Color.White, size = 11.dp)
+                    else -> Text(
+                        String.format("%02d", index + 1),
+                        style = TextStyle(
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF5E6780),
+                            fontFeatureSettings = "tnum",
+                            platformStyle = PlatformTextStyle(includeFontPadding = false)
+                        )
+                    )
                 }
             }
+
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
                     opt.label,
-                    style = titleStyle,
-                    color = if (selected) Color.White else if (isRec || opt.detail.isNotEmpty()) Brand.Ink else Brand.InkSoft,
+                    fontSize = 13.5.sp,
+                    fontWeight = if (selected || isRec || opt.detail.isNotEmpty()) FontWeight.SemiBold else FontWeight.Medium,
+                    lineHeight = 18.5.sp,
+                    color = if (selected) Color.White else Color(0xFF121520),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
                 if (opt.detail.isNotEmpty()) {
                     Text(
                         opt.detail,
-                        fontSize = 12.sp,
+                        fontSize = 11.8.sp,
                         fontWeight = FontWeight.Normal,
-                        color = if (selected) Color.White.copy(alpha = 0.84f) else Brand.Muted,
-                        lineHeight = 17.5.sp,
+                        lineHeight = 16.5.sp,
+                        color = if (selected) Color.White.copy(alpha = 0.80f) else Color(0xFF6C7488),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
-        }
-    }
-}
 
-@Composable
-private fun CornerRecommendedTag(
-    selected: Boolean,
-    accentBlue: Color,
-    modifier: Modifier = Modifier,
-) {
-    val tagBg by animateColorAsState(
-        if (selected) Color(0x26FFFFFF) else Color(0xFFEEF0FA),
-        animationSpec = tween(150),
-        label = "recTagBg"
-    )
-    Row(
-        modifier
-            .clip(RoundedCornerShape(bottomStart = 9.dp))
-            .background(tagBg)
-            .padding(start = 8.dp, end = 9.dp, top = 2.5.dp, bottom = 3.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(3.dp)
-    ) {
-        Canvas(Modifier.size(8.dp)) {
-            val w = size.width; val h = size.height
-            val cx = w / 2f; val cy = h / 2f
-            val r = w * 0.48f; val k = w * 0.11f
-            val star = Path().apply {
-                moveTo(cx, cy - r)
-                quadraticTo(cx + k, cy - k, cx + r, cy)
-                quadraticTo(cx + k, cy + k, cx, cy + r)
-                quadraticTo(cx - k, cy + k, cx - r, cy)
-                quadraticTo(cx - k, cy - k, cx, cy - r)
-                close()
+            if (isRec) {
+                Text(
+                    "推荐",
+                    style = TextStyle(
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (selected) Color.White else Color(0xFF263B99),
+                        platformStyle = PlatformTextStyle(includeFontPadding = false)
+                    ),
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (selected) Color(0x2EFFFFFF) else Color(0x1A2B4BE6))
+                        .padding(horizontal = 7.5.dp, vertical = 3.dp)
+                )
             }
-            drawPath(star, if (selected) Color.White else accentBlue)
         }
-        Text(
-            "推荐",
-            fontSize = 10.sp,
-            lineHeight = 12.sp,
-            color = if (selected) Color.White else accentBlue,
-            fontWeight = FontWeight.SemiBold,
-        )
     }
 }
 
