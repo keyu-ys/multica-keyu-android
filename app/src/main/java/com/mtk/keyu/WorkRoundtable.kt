@@ -265,6 +265,7 @@ fun ModelBrainIcon(
 
 internal object MissionWhisperBridge {
     private val pending = ConcurrentHashMap<String, MentionTarget>()
+    private val focusOnlyPending = ConcurrentHashMap<String, Boolean>()
 
     fun stash(issueId: String, target: MentionTarget) {
         if (issueId.isNotEmpty() && target.id.isNotEmpty()) {
@@ -274,6 +275,13 @@ internal object MissionWhisperBridge {
 
     fun consume(issueId: String): MentionTarget? =
         if (issueId.isEmpty()) null else pending.remove(issueId)
+
+    fun armFocusOnly(issueId: String) {
+        if (issueId.isNotEmpty()) focusOnlyPending[issueId] = true
+    }
+
+    fun consumeFocusOnly(issueId: String): Boolean =
+        issueId.isNotEmpty() && focusOnlyPending.remove(issueId) == true
 }
 
 internal data class ReturnToFlowSpec(
@@ -485,19 +493,22 @@ private fun flattenTreeChildrenBriefs(tree: RawTreeUnit): List<ChildIssueBrief> 
 }
 
 private fun deriveShortActor(raw: String): String {
-    val clean = raw.trim()
-    if (clean.length <= 5) return clean
+    val clean = raw.replace(Regex("[（(][^）)]*[）)]"), "").trim().ifEmpty { raw.trim() }
+    if (clean.length <= 6) return clean
     val segs = clean.split('-', '_', '·', '/').map { it.trim() }.filter { it.isNotEmpty() }
-    if (segs.size >= 2) {
+    val picked = if (segs.size >= 2) {
         val last = segs.last()
-        if (last.equals("studio", ignoreCase = true) && segs.size >= 2) {
-            val prev = segs[segs.size - 2]
-            if (prev.length in 2..7) return prev
-        }
-        if (last.length in 2..6) return last
-        return last.take(5)
+        if (last.equals("studio", ignoreCase = true)) segs[segs.size - 2] else last
+    } else clean
+    if (picked.length <= 7) return picked
+    var cut = 6
+    while (cut < picked.length && cut < 10 &&
+        picked[cut - 1].isLetterOrDigit() && picked[cut - 1].code < 128 &&
+        picked[cut].isLetterOrDigit() && picked[cut].code < 128
+    ) {
+        cut++
     }
-    return clean.take(5)
+    return picked.take(cut).trimEnd(' ', '-', '_', '·', '（', '(', '：', ':').ifEmpty { picked.take(6) }
 }
 
 private fun deriveCompactTaskTitle(title: String, fallback: String, maxChars: Int = 8): String {
@@ -783,10 +794,11 @@ private fun unitToFlowNode(
         b.assigneeId.isNotEmpty() &&
         (b.creatorId.isEmpty() || b.creatorId == b.assigneeId) &&
         lastAgentOrSquadCmt != null
-    if (isHumanSelfAssignedWithAgent && lastAgentOrSquadCmt != null) {
+    if (isHumanSelfAssignedWithAgent) {
         // 真人自建自挂单但在评论里 @ 智能体实际执行：执行节点角色归属该实际执行智能体，避免出现「自己派发 -> 自己汇报」并吞掉智能体结论
-        primaryType = lastAgentOrSquadCmt.actorType
-        primaryId = lastAgentOrSquadCmt.actorId
+        val execCmt = lastAgentOrSquadCmt!!
+        primaryType = execCmt.actorType
+        primaryId = execCmt.actorId
     } else if (b.assigneeId.isNotEmpty()) {
         primaryType = b.assigneeType
         primaryId = b.assigneeId
@@ -1513,7 +1525,7 @@ internal fun WorkRoundtableOverlay(
             onDismiss()
             if (targetId == issueId) {
                 onArmSameIssueReturn(node.key)
-                if (!node.isHuman) onWhisperSeat(target)
+                onWhisperSeat(target)
             } else {
                 MissionReturnBridge.arm(
                     targetIssueId = targetId,
@@ -1521,9 +1533,7 @@ internal fun WorkRoundtableOverlay(
                     fromDirectRootMode = directRootMode,
                     unreadIssueIds = nextUnread,
                 )
-                if (!node.isHuman) {
-                    MissionWhisperBridge.stash(targetId, target)
-                }
+                MissionWhisperBridge.armFocusOnly(targetId)
                 onSwitchIssue(targetId, node.fullTitle, node.identifier)
             }
         }
@@ -3156,6 +3166,14 @@ private fun FocusWhisperCapsule(
     node: MissionFlowNode,
     onTrigger: () -> Unit,
 ) {
+    val promptText = when {
+        !node.isHuman && node.canWhisper -> when (node.reportState) {
+            NodeReportState.REPORTED_REVIEW -> "进入现场，向 ${node.shortActorName} 批复…"
+            NodeReportState.WORKING -> "进入现场，给 ${node.shortActorName} 补充指令…"
+            else -> "进入现场，向 ${node.shortActorName} 发言…"
+        }
+        else -> "进入原任务讨论发言…"
+    }
     Row(
         Modifier
             .fillMaxWidth()
@@ -3163,28 +3181,11 @@ private fun FocusWhisperCapsule(
             .clip(RoundedCornerShape(22.dp))
             .background(Color(0xFFF3F5FA))
             .clickable(onClick = onTrigger)
-            .padding(start = 12.dp, end = 5.dp),
+            .padding(start = 15.dp, end = 5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        if (!node.isHuman) {
-            Text(
-                "@${node.shortActorName}",
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = Brand.Navy,
-                maxLines = 1,
-                softWrap = false,
-                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
-            )
-            Spacer(Modifier.width(7.dp))
-        }
         Text(
-            when {
-                node.reportState == NodeReportState.REPORTED_REVIEW -> "已汇报待拍板，点此直接批复…"
-                node.reportState == NodeReportState.WORKING -> "正在执行，点此补充指令…"
-                node.isHuman -> "进入原任务讨论发言…"
-                else -> "直接向 TA 追问或交代下一步…"
-            },
+            promptText,
             fontSize = 13.sp,
             color = Brand.Subtle,
             maxLines = 1,

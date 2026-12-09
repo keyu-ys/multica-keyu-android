@@ -1937,7 +1937,7 @@ private fun extractMentionLabels(resolvedContent: String): Map<String, String> {
 }
 
 private fun blockedShortReason(reasonCode: String): String = when (reasonCode) {
-    "invocation_not_allowed" -> "无权调用"
+    "invocation_not_allowed" -> "仅留言不触发"
     "target_unavailable" -> "不可用"
     "runtime_offline" -> "运行环境离线"
     "runtime_unusable" -> "运行环境异常"
@@ -1946,6 +1946,13 @@ private fun blockedShortReason(reasonCode: String): String = when (reasonCode) {
     "runtime_access_denied" -> "无权访问环境"
     else -> "未能触发"
 }
+
+private fun isRuntimeFaultReason(reasonCode: String): Boolean = reasonCode in setOf(
+    "runtime_offline",
+    "runtime_unusable",
+    "runtime_profile_missing",
+    "agent_runtime_required",
+)
 
 private fun resolveOutcomeTargetName(
     outcome: CommentTriggerOutcome,
@@ -2338,17 +2345,28 @@ fun IssueScreen(
         WorkCache.markReadLocally(scopeKey, issueId, allIds)
         io { api.markIssueInboxRead(issueId, unreadIds) }
 
+        val focusOnly = MissionWhisperBridge.consumeFocusOnly(issueId)
         val pendingWhisper = MissionWhisperBridge.consume(issueId)
-        if (pendingWhisper != null) {
-            val prefix = "@${pendingWhisper.name} "
-            val cur = inputField.text.trimStart()
-            val nextText = if (cur.startsWith(prefix, ignoreCase = true)) cur else "$prefix$cur"
-            inputField = TextFieldValue(nextText, TextRange(nextText.length))
-            pickedMentions = pickedMentions + (pendingWhisper.name to pendingWhisper)
-            showMentionPicker = false
-            dismissedAtInput = null
-            delay(180L)
-            focusAndShowKeyboard()
+        when {
+            focusOnly -> {
+                delay(180L)
+                focusAndShowKeyboard()
+            }
+            pendingWhisper != null && (pendingWhisper.type != "agent" || AppState.canInvokeAgent(pendingWhisper.id)) -> {
+                val prefix = "@${pendingWhisper.name} "
+                val cur = inputField.text.trimStart()
+                val nextText = if (cur.startsWith(prefix, ignoreCase = true)) cur else "$prefix$cur"
+                inputField = TextFieldValue(nextText, TextRange(nextText.length))
+                pickedMentions = pickedMentions + (pendingWhisper.name to pendingWhisper)
+                showMentionPicker = false
+                dismissedAtInput = null
+                delay(180L)
+                focusAndShowKeyboard()
+            }
+            pendingWhisper != null -> {
+                delay(180L)
+                focusAndShowKeyboard()
+            }
         }
     }
 
@@ -3809,9 +3827,12 @@ fun IssueScreen(
                     }
                 }
 
-                // 方案 A：按需显形的触发预览条（与服务端 trigger-preview 同步；点 × 单次跳过）
+                // 方案 A：按需显形的触发预览条（与服务端 trigger-preview 同步；拦截提示仅在用户显式 @ 时克制展现）
                 val previewAgents = triggerPreview.agents
-                val previewBlocked = triggerPreview.blocked
+                val explicitMentionIds = remember(explicitMentions) { explicitMentions.map { it.second }.toSet() }
+                val previewBlocked = remember(triggerPreview.blocked, explicitMentionIds) {
+                    triggerPreview.blocked.filter { it.targetId in explicitMentionIds }
+                }
                 val showPreviewBar = previewAgents.isNotEmpty() || previewBlocked.isNotEmpty()
                 if (showPreviewBar) {
                     val mentionLabels = remember(previewResolvedContent) { extractMentionLabels(previewResolvedContent) }
@@ -3881,18 +3902,19 @@ fun IssueScreen(
                         previewBlocked.forEach { blk ->
                             val targetName = foldDisplayName(resolveOutcomeTargetName(blk, mentionLabels), 8)
                             val reason = blockedShortReason(blk.reasonCode)
+                            val isFault = isRuntimeFaultReason(blk.reasonCode)
                             Row(
                                 Modifier
                                     .clip(CircleShape)
-                                    .background(Color(0xFFFEF3F2))
-                                    .border(0.7.dp, Color(0xFFFBD5D5), CircleShape)
+                                    .background(if (isFault) Color(0xFFFEF3F2) else Brand.Surface)
+                                    .border(0.7.dp, if (isFault) Color(0xFFFBD5D5) else Brand.Border, CircleShape)
                                     .padding(horizontal = 8.dp, vertical = 3.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
                                     "$targetName · $reason",
                                     fontSize = 11.sp,
-                                    color = Brand.Danger,
+                                    color = if (isFault) Brand.Danger else Brand.Muted,
                                     maxLines = 1,
                                     softWrap = false,
                                     style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
@@ -4019,15 +4041,21 @@ fun IssueScreen(
                                     }
                                     api.comment(issueId, sendContent, ids, steer, parent, suppressIds)
                                 }.onSuccess { postRes ->
+                                    val sendMentionIds = sendMentions.map { it.second }.toSet()
                                     val blocked = postRes.triggerOutcomes.filter { it.status == "blocked" }
+                                    val explicitBlocked = blocked.filter { it.targetId in sendMentionIds }
                                     val triggered = postRes.triggerOutcomes.any {
                                         it.status in setOf("queued", "coalesced", "deferred", "steered")
                                     }
-                                    if (blocked.isNotEmpty()) {
-                                        val first = blocked.first()
+                                    if (explicitBlocked.isNotEmpty()) {
+                                        val first = explicitBlocked.first()
                                         val name = foldDisplayName(resolveOutcomeTargetName(first, sentMentionLabels), 10)
-                                        val reason = blockedShortReason(first.reasonCode)
-                                        AppState.showToast("未触发 $name：$reason", MicroToastIcon.INFO, danger = true)
+                                        if (first.reasonCode == "invocation_not_allowed") {
+                                            AppState.showToast("已发送（$name 仅所属成员可触发）", MicroToastIcon.INFO, danger = false)
+                                        } else {
+                                            val reason = blockedShortReason(first.reasonCode)
+                                            AppState.showToast("未触发 $name：$reason", MicroToastIcon.INFO, danger = true)
+                                        }
                                     }
                                     if (triggered || (previewExpectsTrigger && blocked.isEmpty())) {
                                         expectActiveUntilMs = System.currentTimeMillis() + 12_000L
@@ -4351,14 +4379,7 @@ fun IssueScreen(
                     onSwitchIssue(targetId, targetTitle, targetIdentifier)
                 }
             },
-            onWhisperSeat = { target ->
-                val prefix = "@${target.name} "
-                val cur = inputField.text.trimStart()
-                val nextText = if (cur.startsWith(prefix, ignoreCase = true)) cur else "$prefix$cur"
-                inputField = TextFieldValue(nextText, TextRange(nextText.length))
-                pickedMentions = pickedMentions + (target.name to target)
-                showMentionPicker = false
-                dismissedAtInput = null
+            onWhisperSeat = { _ ->
                 scope.launch {
                     delay(140L)
                     focusAndShowKeyboard()
