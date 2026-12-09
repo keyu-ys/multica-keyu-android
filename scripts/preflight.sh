@@ -93,6 +93,35 @@ else
   pass "聊天页与任务页均具备 focusAndShowKeyboard() 统一唤起"
 fi
 
+# 1f. 操作反馈与轻提示禁荧光绿（已复制/Toast 统一深靛/纯白克制单色）
+if grep -rn '0xFF4ADE80' "$SRC_DIR" >/dev/null 2>&1; then
+  grep -rn '0xFF4ADE80' "$SRC_DIR" >&2
+  fail "源码出现已废弃的荧光绿轻提示色值（0xFF4ADE80），请改用深靛或纯白"
+else
+  pass "源码无荧光绿轻提示色值（0xFF4ADE80）"
+fi
+
+if grep -rn 'Brand\.Success' "$SRC_DIR/Buddy3D.kt" >/dev/null 2>&1; then
+  grep -rn 'Brand\.Success' "$SRC_DIR/Buddy3D.kt" >&2
+  fail "Buddy3D.kt（MicroToastHost）误用 Brand.Success，请改用 Color.White / Brand.Navy"
+else
+  pass "MicroToastHost 无绿色确认勾号"
+fi
+
+# 1g. 液态玻璃与底部渐隐防退化护栏：禁止在玻璃边框重绘顶部硬白线 drawLine，禁止底部渐隐写死 56.dp
+if awk '/fun Modifier\.liquidGlassCausticTray\(/,/^}/' "$SRC_DIR/LiquidGlass.kt" | grep -q 'drawLine(' || \
+   awk '/private fun DrawScope\.drawCrystalTintAndRim\(/,/^}/' "$SRC_DIR/LiquidGlass.kt" | grep -q 'drawLine('; then
+  fail "LiquidGlass.kt 中出现顶部水平硬白杠 drawLine()，会破坏圆角胶囊边角质感"
+else
+  pass "LiquidGlass.kt 无顶部硬白杠 drawLine"
+fi
+
+if grep -A5 'LiquidGlassScrollEdgeFade(' "$SRC_DIR/MainActivity.kt" "$SRC_DIR/Work.kt" | grep -q 'height = 56\.dp'; then
+  fail "MainActivity.kt 或 Work.kt 的底部 LiquidGlassScrollEdgeFade 仍写死 56.dp，请保持动态跟随底部 Dock 高度"
+else
+  pass "聊天与工作页底部渐隐高度动态跟随 Dock"
+fi
+
 echo "==> 2. 开源仓库与敏感文件防泄漏检查"
 
 # 2a. 禁止将本机私密文件加入 git 索引或追踪
