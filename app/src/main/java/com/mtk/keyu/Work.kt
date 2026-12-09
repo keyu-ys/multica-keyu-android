@@ -2386,8 +2386,20 @@ fun IssueScreen(
     val workDeckProgress = remember(issueId) { Animatable(0f) }
     var workDeckDragging by remember(issueId) { mutableStateOf(false) }
     val smartDigest = AppState.smartDigestEnabled.value
+    var userEditedInput by remember(issueId) { mutableStateOf(false) }
+    var staleBareDraftCleared by remember(issueId) { mutableStateOf(false) }
     var inputField by remember(issueId) {
-        val draft = LocalStore.loadDraft(scopeKey, "issue:$issueId")
+        val rawDraft = LocalStore.loadDraft(scopeKey, "issue:$issueId")
+        val initialNames = AppState.allAgents().map { it.name } +
+            AppState.allSquads().map { it.name } +
+            AppState.members.values.map { it.name } +
+            listOf("all", "所有人")
+        val draft = if (isBareMentionOnlyText(rawDraft, initialNames)) {
+            staleBareDraftCleared = true
+            ""
+        } else {
+            rawDraft
+        }
         mutableStateOf(TextFieldValue(draft, TextRange(draft.length)))
     }
     val input = inputField.text
@@ -2502,12 +2514,6 @@ fun IssueScreen(
                 return Offset.Zero
             }
         }
-    }
-
-    // 自动防抖保存草稿
-    LaunchedEffect(issueId, input) {
-        delay(350)
-        io { LocalStore.saveDraft(scopeKey, "issue:$issueId", input) }
     }
 
     DisposableEffect(issueId) {
@@ -2675,35 +2681,18 @@ fun IssueScreen(
         }
     }
 
-    // 进入任务详情页即无条件向服务端同步已读；若从全局脉络跨单发起传话则自动填入 @对象 并唤起键盘
+    // 进入任务详情页即无条件向服务端同步已读；若从脉络页跨单点了输入，只自动聚焦并唤起键盘，不预先填入 @对象
     LaunchedEffect(issueId) {
         val unreadIds = WorkCache.items.filter { !it.read && it.issueId == issueId }.map { it.id }
         val allIds = WorkCache.items.filter { it.issueId == issueId }.map { it.id }
         WorkCache.markReadLocally(scopeKey, issueId, allIds)
         io { api.markIssueInboxRead(issueId, unreadIds) }
-
-        val focusOnly = MissionWhisperBridge.consumeFocusOnly(issueId)
-        val pendingWhisper = MissionWhisperBridge.consume(issueId)
-        when {
-            focusOnly -> {
-                delay(180L)
-                focusAndShowKeyboard()
-            }
-            pendingWhisper != null && (pendingWhisper.type != "agent" || AppState.canInvokeAgent(pendingWhisper.id)) -> {
-                val prefix = "@${pendingWhisper.name} "
-                val cur = inputField.text.trimStart()
-                val nextText = if (cur.startsWith(prefix, ignoreCase = true)) cur else "$prefix$cur"
-                inputField = TextFieldValue(nextText, TextRange(nextText.length))
-                pickedMentions = pickedMentions + (pendingWhisper.name to pendingWhisper)
-                showMentionPicker = false
-                dismissedAtInput = null
-                delay(180L)
-                focusAndShowKeyboard()
-            }
-            pendingWhisper != null -> {
-                delay(180L)
-                focusAndShowKeyboard()
-            }
+        if (staleBareDraftCleared) {
+            io { LocalStore.saveDraft(scopeKey, "issue:$issueId", "") }
+        }
+        if (MissionWhisperBridge.consumeFocusOnly(issueId)) {
+            delay(180L)
+            focusAndShowKeyboard()
         }
     }
 
@@ -3004,6 +2993,19 @@ fun IssueScreen(
     val knownTargetNames = remember(allKnownTargets) {
         allKnownTargets.map { it.name } + listOf("all", "所有人")
     }
+    LaunchedEffect(issueId, knownTargetNames) {
+        if (!userEditedInput && inputField.text.isNotEmpty() && isBareMentionOnlyText(inputField.text, knownTargetNames)) {
+            inputField = TextFieldValue("")
+            io { LocalStore.saveDraft(scopeKey, "issue:$issueId", "") }
+        }
+    }
+
+    // 自动防抖保存草稿（不保存无正文的裸 @对象）
+    LaunchedEffect(issueId, input, knownTargetNames) {
+        delay(350)
+        val persisted = if (isBareMentionOnlyText(input, knownTargetNames)) "" else input
+        io { LocalStore.saveDraft(scopeKey, "issue:$issueId", persisted) }
+    }
 
     val cursorPos = inputField.selection.start.coerceIn(0, input.length)
     val rawAtQuery = remember(input, cursorPos, knownTargetNames) {
@@ -3037,6 +3039,7 @@ fun IssueScreen(
     }
 
     fun insertMention(target: MentionTarget) {
+        userEditedInput = true
         val curText = inputField.text
         val start = inputField.selection.start.coerceIn(0, curText.length)
         val end = inputField.selection.end.coerceIn(start, curText.length)
@@ -3063,6 +3066,7 @@ fun IssueScreen(
     fun fillDecisionReply(comment: TimelineEntry, chosenText: String) {
         val clean = chosenText.trim()
         if (clean.isEmpty()) return
+        userEditedInput = true
         replyTo = comment
         val authorName = WorkText.actorName(comment.actorType, comment.actorId, comment.actorName)
         val authorAvatar = WorkText.actorAvatar(comment.actorType, comment.actorId, comment.actorAvatar)
@@ -4273,6 +4277,7 @@ fun IssueScreen(
                 UnifiedComposerCapsule(
                     value = inputField,
                     onValueChange = { next ->
+                        userEditedInput = true
                         inputField = next
                         if (dismissedAtInput != null && dismissedAtInput != next.text) {
                             dismissedAtInput = null

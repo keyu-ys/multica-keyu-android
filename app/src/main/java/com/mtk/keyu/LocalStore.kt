@@ -16,7 +16,7 @@ import java.io.File
  */
 object LocalStore {
     private const val DB_NAME = "multica_cache.db"
-    private const val DB_VERSION = 6
+    private const val DB_VERSION = 7
 
     @Volatile private var helper: CacheDbHelper? = null
 
@@ -892,6 +892,42 @@ object LocalStore {
             }
             if (oldVersion < 6) {
                 runCatching { db.execSQL("ALTER TABLE issues ADD COLUMN requester_id TEXT NOT NULL DEFAULT ''") }
+            }
+            if (oldVersion < 7) {
+                runCatching {
+                    val knownNames = LinkedHashSet<String>().apply {
+                        add("all")
+                        add("所有人")
+                    }
+                    db.rawQuery(
+                        """SELECT name FROM agents WHERE name != ''
+                           UNION SELECT name FROM members WHERE name != ''
+                           UNION SELECT DISTINCT actor_name FROM issue_timeline WHERE actor_name != ''""",
+                        null
+                    ).use { c ->
+                        while (c.moveToNext()) {
+                            val name = c.getString(0)?.trim().orEmpty()
+                            if (name.isNotEmpty()) knownNames.add(name)
+                        }
+                    }
+                    val staleKeys = mutableListOf<Pair<String, String>>()
+                    db.rawQuery(
+                        "SELECT scope, draft_key, content FROM drafts WHERE draft_key LIKE 'issue:%'",
+                        null
+                    ).use { c ->
+                        while (c.moveToNext()) {
+                            val sc = c.getString(0).orEmpty()
+                            val dk = c.getString(1).orEmpty()
+                            val content = c.getString(2).orEmpty()
+                            if (isBareMentionOnlyText(content, knownNames)) {
+                                staleKeys.add(sc to dk)
+                            }
+                        }
+                    }
+                    staleKeys.forEach { (sc, dk) ->
+                        db.delete("drafts", "scope = ? AND draft_key = ?", arrayOf(sc, dk))
+                    }
+                }
             }
         }
     }

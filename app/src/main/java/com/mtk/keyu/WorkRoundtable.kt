@@ -264,17 +264,7 @@ fun ModelBrainIcon(
 // ============================================================
 
 internal object MissionWhisperBridge {
-    private val pending = ConcurrentHashMap<String, MentionTarget>()
     private val focusOnlyPending = ConcurrentHashMap<String, Boolean>()
-
-    fun stash(issueId: String, target: MentionTarget) {
-        if (issueId.isNotEmpty() && target.id.isNotEmpty()) {
-            pending[issueId] = target
-        }
-    }
-
-    fun consume(issueId: String): MentionTarget? =
-        if (issueId.isEmpty()) null else pending.remove(issueId)
 
     fun armFocusOnly(issueId: String) {
         if (issueId.isNotEmpty()) focusOnlyPending[issueId] = true

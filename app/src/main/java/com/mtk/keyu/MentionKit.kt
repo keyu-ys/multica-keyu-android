@@ -124,6 +124,32 @@ internal fun resolveMentionsForProtocol(
 }
 
 /**
+ * 判断草稿是否仅包含 `@对象`（无任何正文文案），用于拦截旧版遗留或未完待续的裸 `@` 占坑。
+ */
+internal fun isBareMentionOnlyText(rawText: String, knownNames: Collection<String>): Boolean {
+    val trimmed = rawText.trim()
+    if (trimmed.isEmpty() || !trimmed.startsWith('@') || trimmed.contains('\n')) return false
+    val sortedNames = knownNames
+        .asSequence()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .distinctBy { it.lowercase() }
+        .sortedByDescending { it.length }
+        .toList()
+    var rest = trimmed
+    while (rest.startsWith('@')) {
+        val afterAt = rest.substring(1)
+        val matched = sortedNames.firstOrNull { name ->
+            afterAt.startsWith(name, ignoreCase = true) &&
+                (afterAt.length == name.length || afterAt[name.length].isWhitespace())
+        } ?: break
+        rest = afterAt.substring(matched.length).trimStart()
+    }
+    if (rest.isEmpty()) return true
+    return rest.split(Regex("\\s+")).all { it.startsWith('@') }
+}
+
+/**
  * 将含 `[@名称](mention://type/id)` 或 `[TASK-123](mention://issue/id)` 的文本还原为干净的可读文本，
  * 供复制、引用回复、重新编辑、会话标题等场景使用，杜绝露出原始协议串（兼容被服务端截断的残缺尾部）。
  */
