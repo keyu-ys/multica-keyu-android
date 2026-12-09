@@ -1562,7 +1562,7 @@ private fun MiniVesselDock(
     Row(
         Modifier
             .fillMaxWidth()
-            .shadow(10.dp, dockShape, ambientColor = Color(0x14182144), spotColor = Color(0x1A182144))
+            .shadow(10.dp, dockShape, clip = false, ambientColor = Color(0x14182144), spotColor = Color(0x1A182144))
             .liquidGlassOverlay(dockShape, 26.dp, LiquidGlassTone.LIGHT)
             .clip(dockShape)
             .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 18.dp)

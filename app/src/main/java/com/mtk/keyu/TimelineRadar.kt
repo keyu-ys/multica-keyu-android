@@ -353,8 +353,9 @@ fun BoxScope.TimelineRadarOverlay(
                                 .clip(RoundedCornerShape(99.dp))
                                 .background(Color(0xE8D63B30))
                             else Modifier
-                                .liquidGlassOverlay(RoundedCornerShape(99.dp), 16.dp, LiquidGlassTone.DARK)
                                 .clip(RoundedCornerShape(99.dp))
+                                .background(Color(0xFF181B24))
+                                .border(0.6.dp, Color(0x1FFFFFFF), RoundedCornerShape(99.dp))
                         )
                         .padding(horizontal = 11.dp, vertical = 5.dp)
                 ) {

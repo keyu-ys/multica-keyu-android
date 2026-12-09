@@ -149,7 +149,7 @@ private fun ZoomableImageOverlay(bitmap: ImageBitmap?, title: String, onDismiss:
             Box(
                 Modifier
                     .size(36.dp)
-                    .shadow(3.dp, CircleShape, ambientColor = Color(0x30000000), spotColor = Color(0x40000000))
+                    .shadow(3.dp, CircleShape, clip = false, ambientColor = Color(0x30000000), spotColor = Color(0x40000000))
                     .liquidGlassOverlay(CircleShape, 18.dp, LiquidGlassTone.DARK)
                     .clip(CircleShape)
                     .clickable(onClick = onDismiss),

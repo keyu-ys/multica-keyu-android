@@ -2151,6 +2151,7 @@ private fun DualLaneRunwaySection(
                     .shadow(
                         elevation = 3.5.dp,
                         shape = CircleShape,
+                        clip = false,
                         ambientColor = Color(0x141B2550),
                         spotColor = Color(0x1C1B2550)
                     )

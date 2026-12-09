@@ -1799,9 +1799,10 @@ fun ChatHome(
             } else {
             val chatDensity = LocalDensity.current
             var chatTopBarPx by remember { mutableIntStateOf(with(chatDensity) { 44.dp.roundToPx() }) }
-            var chatBottomBarPx by remember { mutableIntStateOf(with(chatDensity) { 86.dp.roundToPx() }) }
+            var chatComposerDockPx by remember { mutableIntStateOf(with(chatDensity) { 86.dp.roundToPx() }) }
+            var chatQueueBarPx by remember { mutableIntStateOf(0) }
             val chatTopBarDp = with(chatDensity) { chatTopBarPx.toDp() }
-            val chatBottomBarDp = with(chatDensity) { chatBottomBarPx.toDp() }
+            val chatBottomBarDp = with(chatDensity) { (chatComposerDockPx + chatQueueBarPx).toDp() }
 
             val queuedMsgIds = remember(pendingTask) {
                 pendingTask?.queuedTasks?.mapNotNull { it.messageId.takeIf { id -> id.isNotEmpty() } }?.toSet().orEmpty()
@@ -1923,7 +1924,7 @@ fun ChatHome(
                             .nestedScroll(dismissOnScroll),
                         state = listState,
                         verticalArrangement = Arrangement.spacedBy(16.dp),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = mainTopBarDp + chatTopBarDp + 8.dp, bottom = chatBottomBarDp + 10.dp)
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = mainTopBarDp + chatTopBarDp + 8.dp, bottom = chatBottomBarDp + 16.dp)
                     ) {
                         if (hasMoreOlder || loadingOlder) {
                             item(key = "load_older_chat") {
@@ -2130,17 +2131,18 @@ fun ChatHome(
                     .background(Brand.CanvasChat)
                     .windowInsetsPadding(WindowInsets.navigationBars)
             )
+            val chatBottomFadeDp = (chatBottomBarDp + 26.dp).coerceAtLeast(88.dp)
             LiquidGlassScrollEdgeFade(
                 color = Brand.CanvasChat,
                 topEdge = false,
-                height = 56.dp,
-                solidEdgeFraction = 0.34f,
-                midAlpha = 0.34f,
+                height = chatBottomFadeDp,
+                solidEdgeFraction = 0.42f,
+                midAlpha = 0.78f,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
-                    .height(56.dp)
+                    .height(chatBottomFadeDp)
             )
 
             // Layer 2：底部悬浮液态玻璃区（透明露底，导航栏与软键盘 inset 合并，杜绝双边距与跳动）
@@ -2164,6 +2166,7 @@ fun ChatHome(
                             .shadow(
                                 elevation = if (hasNewBelow) 5.dp else 4.dp,
                                 shape = RoundedCornerShape(18.dp),
+                                clip = false,
                                 ambientColor = Color(0x141B2550),
                                 spotColor = Color(0x1E1B2550)
                             )
@@ -2199,9 +2202,7 @@ fun ChatHome(
                 }
 
                 Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .onSizeChanged { chatBottomBarPx = it.height }
+                    Modifier.fillMaxWidth()
                 ) {
                 if (status.isNotEmpty()) {
                     Text(
@@ -2223,7 +2224,10 @@ fun ChatHome(
                 var busyQueueAction by remember { mutableStateOf<String?>(null) }
                 val canSteerQueued = pendingTask?.status in setOf("running", "dispatched", "waiting_local_directory")
 
-                AnimatedVisibility(visible = queuedTasks.isNotEmpty()) {
+                AnimatedVisibility(
+                    visible = queuedTasks.isNotEmpty(),
+                    modifier = Modifier.onSizeChanged { chatQueueBarPx = it.height }
+                ) {
                     ChatQueueBar(
                         tasks = queuedTasks,
                         canSteer = canSteerQueued,
@@ -2412,6 +2416,7 @@ fun ChatHome(
                 Column(
                     Modifier
                         .fillMaxWidth()
+                        .onSizeChanged { chatComposerDockPx = it.height }
                         .pointerInput(tab, openIssue) {
                             val capsuleLockY = 26.dp.toPx()
                             val handleLockY = 12.dp.toPx()
@@ -3452,7 +3457,7 @@ private fun ChatQueueBar(
             .then(
                 if (glassBackdrop != null) {
                     Modifier
-                        .shadow(4.dp, barShape, ambientColor = Color(0x141B2550), spotColor = Color(0x1C1B2550))
+                        .shadow(4.dp, barShape, clip = false, ambientColor = Color(0x141B2550), spotColor = Color(0x1C1B2550))
                         .liquidGlassSurface(
                             backdrop = glassBackdrop,
                             shape = barShape,

@@ -191,7 +191,7 @@ fun AgentSettingsIconButton(
                 when {
                     naked -> Modifier.clip(shape)
                     glassBackdrop != null -> Modifier
-                        .shadow(3.5.dp, shape, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
+                        .shadow(3.5.dp, shape, clip = false, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
                         .liquidGlassSurface(
                             backdrop = glassBackdrop,
                             shape = shape,

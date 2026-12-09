@@ -308,7 +308,7 @@ fun RichFenceCard(kind: String, body: String, title: String?) {
                         Modifier
                             .align(Alignment.BottomCenter)
                             .padding(bottom = 8.dp)
-                            .shadow(3.5.dp, RoundedCornerShape(99.dp), ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
+                            .shadow(3.5.dp, RoundedCornerShape(99.dp), clip = false, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
                             .liquidGlassOverlay(RoundedCornerShape(99.dp), 16.dp, LiquidGlassTone.LIGHT)
                             .clip(RoundedCornerShape(99.dp))
                             .clickable {

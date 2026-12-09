@@ -93,7 +93,7 @@ fun UnifiedComposerCapsule(
             .then(
                 if (glassBackdrop != null) {
                     Modifier
-                        .shadow(4.dp, RoundedCornerShape(26.dp), ambientColor = Color(0x141B2550), spotColor = Color(0x1C1B2550))
+                        .shadow(4.dp, RoundedCornerShape(26.dp), clip = false, ambientColor = Color(0x141B2550), spotColor = Color(0x1C1B2550))
                         .liquidGlassSurface(
                             backdrop = glassBackdrop,
                             shape = RoundedCornerShape(26.dp),

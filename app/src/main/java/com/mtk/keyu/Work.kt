@@ -3343,7 +3343,7 @@ fun IssueScreen(
                             state = listState,
                             modifier = Modifier.fillMaxSize().nestedScroll(dismissOnScroll),
                             reverseLayout = true,
-                            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = workTopBarDp + 10.dp, bottom = workBottomBarDp + 10.dp),
+                            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = workTopBarDp + 10.dp, bottom = workBottomBarDp + 16.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
                             // 对话流最底端（reverseLayout 顶部项）：实时运行中思考与工具步骤 + 吐字预览（支持多智能体并行）
@@ -3542,7 +3542,7 @@ fun IssueScreen(
                 ) {
                     Row(
                         Modifier
-                            .shadow(3.5.dp, CircleShape, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
+                            .shadow(3.5.dp, CircleShape, clip = false, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
                             .liquidGlassSurface(
                                 backdrop = workBackdrop,
                                 shape = CircleShape,
@@ -3836,17 +3836,18 @@ fun IssueScreen(
                 }
             }
 
-            // ScrollEdgeEffect 柔和边界渐隐：56dp 柔和渐隐缓冲层防文字重影与下缝切半字
+            // ScrollEdgeEffect 柔和边界渐隐：动态贴合底部 Dock 高度（含补充给这一轮等状态行），彻底防止文字压底碰撞
+            val workBottomFadeDp = (workBottomBarDp + 26.dp).coerceAtLeast(88.dp)
             LiquidGlassScrollEdgeFade(
                 color = Brand.CanvasWork,
                 topEdge = false,
-                height = 56.dp,
-                solidEdgeFraction = 0.34f,
-                midAlpha = 0.34f,
+                height = workBottomFadeDp,
+                solidEdgeFraction = 0.42f,
+                midAlpha = 0.78f,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .height(56.dp)
+                    .height(workBottomFadeDp)
             )
 
             // Layer 2：底部悬浮液态玻璃区（透明露底 + 居中液态玻璃回到底部圆钮 + 26dp 液态玻璃输入大胶囊）
@@ -3868,6 +3869,7 @@ fun IssueScreen(
                             .shadow(
                                 elevation = if (hasUnreadNew) 5.dp else 4.dp,
                                 shape = RoundedCornerShape(18.dp),
+                                clip = false,
                                 ambientColor = Color(0x141B2550),
                                 spotColor = Color(0x1E1B2550)
                             )
@@ -3981,9 +3983,7 @@ fun IssueScreen(
                 }
 
                 Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .onSizeChanged { workBottomBarPx = it.height }
+                    Modifier.fillMaxWidth()
                 ) {
 
             // @ 提及选择面板（与聊天页统一：极简 4 签默认「我的」，含我的 / 共享 / 人员 / 小队）
@@ -4029,6 +4029,7 @@ fun IssueScreen(
             Column(
                 Modifier
                     .fillMaxWidth()
+                    .onSizeChanged { workBottomBarPx = it.height }
                     .pointerInput(issueId) {
                         val capsuleLockY = 26.dp.toPx()
                         val handleLockY = 12.dp.toPx()
@@ -4131,13 +4132,14 @@ fun IssueScreen(
                             )
                         }
                         Spacer(Modifier.weight(1f))
-                        // 极简液态玻璃停止钮：不抢右下角持续发送按钮，保持清透+冷靛方标克制调性
+                        // 极简实色停止钮：利落高对比圆边，不抢右下角持续发送按钮
                         Box(
                             Modifier
                                 .size(28.dp)
-                                .shadow(2.5.dp, CircleShape, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
-                                .liquidGlassOverlay(CircleShape, 14.dp, LiquidGlassTone.LIGHT)
+                                .shadow(1.5.dp, CircleShape, clip = false, ambientColor = Color(0x141B2550), spotColor = Color(0x1C1B2550))
                                 .clip(CircleShape)
+                                .background(Color.White)
+                                .border(0.65.dp, Color(0x1C1B2550), CircleShape)
                                 .clickable(enabled = !stopping) {
                                     pullView.tickHaptic()
                                     stopping = true
@@ -5570,9 +5572,16 @@ private fun ModeChip(text: String, selected: Boolean, onClick: () -> Unit) {
         color = if (selected) Color.White else Brand.InkSoft,
         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
         modifier = Modifier
-            .shadow(if (selected) 3.dp else 2.dp, CircleShape, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
-            .liquidGlassOverlay(CircleShape, 14.dp, if (selected) LiquidGlassTone.NAVY_ACCENT else LiquidGlassTone.LIGHT)
+            .shadow(
+                elevation = if (selected) 2.dp else 1.5.dp,
+                shape = CircleShape,
+                clip = false,
+                ambientColor = Color(if (selected) 0x181B2550 else 0x101B2550),
+                spotColor = Color(if (selected) 0x221B2550 else 0x161B2550)
+            )
             .clip(CircleShape)
+            .background(if (selected) Brand.Navy else Color.White)
+            .then(if (selected) Modifier else Modifier.border(0.65.dp, Color(0x1C1B2550), CircleShape))
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 4.5.dp)
     )

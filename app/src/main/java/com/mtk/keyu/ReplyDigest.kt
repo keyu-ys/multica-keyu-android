@@ -1401,6 +1401,7 @@ internal fun ReplyDigestView(
                     .shadow(
                         elevation = 10.dp,
                         shape = trayShape,
+                        clip = false,
                         ambientColor = Color(0x1A1B2550),
                         spotColor = Color(0x241B2550)
                     )
@@ -1621,6 +1622,7 @@ private fun DecisionOptionCard(
             .shadow(
                 elevation = shadowElev,
                 shape = tileShape,
+                clip = false,
                 ambientColor = ambientTint,
                 spotColor = spotTint
             )
@@ -1843,12 +1845,12 @@ private fun ReplyDigestSheet(
                     onClick = { dismissSmooth() }
                 )
         ) {
-            // 半屏略多（58% 屏高）：规整贴底通栏纯白抽屉，单手易操作兼顾杂志留白阅读
+            // 75% 屏高：规整贴底通栏纯白抽屉，留出充足细节精读视野兼顾杂志留白阅读
             Column(
                 Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .fillMaxHeight(0.58f)
+                    .fillMaxHeight(0.75f)
                     .offset { IntOffset(0, sheetTranslateY.roundToInt()) }
                     .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
                     .background(Color.White)
@@ -1937,7 +1939,7 @@ private fun ReplyDigestSheet(
 }
 
 /**
- * 任务源头说明 78% 杂志留白精排底部抽屉：
+ * 任务源头说明 75% 杂志留白精排底部抽屉：
  * 固定源头卡高度零跳变（彻底根除 reverseLayout 列表内原地展开顶飞/抖动与 6000 字长需求淹没讨论流问题），
  * 支持正文滑到顶继续下拉无缝跟手收起。
  */
@@ -2071,7 +2073,7 @@ internal fun TaskOriginDetailSheet(
                 Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .fillMaxHeight(0.58f)
+                    .fillMaxHeight(0.75f)
                     .offset { IntOffset(0, sheetTranslateY.roundToInt()) }
                     .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
                     .background(Color.White)

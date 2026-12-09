@@ -69,7 +69,7 @@ fun UpdateTip(
             Modifier
                 .fillMaxWidth()
                 .padding(start = 14.dp, end = 14.dp, bottom = 6.dp)
-                .shadow(5.dp, shape, ambientColor = Color(0x141B2550), spotColor = Color(0x1C1B2550))
+                .shadow(5.dp, shape, clip = false, ambientColor = Color(0x141B2550), spotColor = Color(0x1C1B2550))
                 .then(
                     if (glassBackdrop != null) {
                         Modifier.liquidGlassSurface(

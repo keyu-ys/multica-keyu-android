@@ -382,7 +382,7 @@ internal fun UnifiedMentionPickerPanel(
         modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 4.dp)
-            .shadow(8.dp, panelShape, ambientColor = Color(0x160C0D10), spotColor = Color(0x200C0D10))
+            .shadow(8.dp, panelShape, clip = false, ambientColor = Color(0x160C0D10), spotColor = Color(0x200C0D10))
             .then(
                 if (glassBackdrop != null) {
                     Modifier

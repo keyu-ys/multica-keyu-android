@@ -161,6 +161,7 @@ fun Modifier.liquidGlassSurface(
     var cachedKey by remember { mutableStateOf<GlassEffectKey?>(null) }
     var cachedEffect by remember { mutableStateOf<ComposeRenderEffect?>(null) }
     var cachedPathSize by remember { mutableStateOf(IntSize.Zero) }
+    var cachedOutline by remember { mutableStateOf<Outline?>(null) }
     var cachedClipPath by remember { mutableStateOf<Path?>(null) }
 
     this
@@ -179,19 +180,21 @@ fun Modifier.liquidGlassSurface(
             if (w <= 1f || h <= 1f) return@drawBehind
 
             val intSz = IntSize(w.toInt(), h.toInt())
-            val clipShapePath = if (cachedPathSize == intSz && cachedClipPath != null) {
-                cachedClipPath!!
+            val (outline, clipShapePath) = if (cachedPathSize == intSz && cachedOutline != null && cachedClipPath != null) {
+                cachedOutline!! to cachedClipPath!!
             } else {
-                Path().apply {
-                    when (val outline = shape.createOutline(size, layoutDirection, this@drawBehind)) {
-                        is Outline.Generic -> addPath(outline.path)
-                        is Outline.Rounded -> addRoundRect(outline.roundRect)
-                        is Outline.Rectangle -> addRect(outline.rect)
+                val out = shape.createOutline(size, layoutDirection, this@drawBehind)
+                val path = Path().apply {
+                    when (out) {
+                        is Outline.Generic -> addPath(out.path)
+                        is Outline.Rounded -> addRoundRect(out.roundRect)
+                        is Outline.Rectangle -> addRect(out.rect)
                     }
-                }.also {
-                    cachedPathSize = intSz
-                    cachedClipPath = it
                 }
+                cachedPathSize = intSz
+                cachedOutline = out
+                cachedClipPath = path
+                out to path
             }
 
             val supportsRenderEffect = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
@@ -201,7 +204,10 @@ fun Modifier.liquidGlassSurface(
 
             if (hasBackdrop) {
                 val blurPx = with(density) { style.blurRadiusDp.toPx() }.coerceAtLeast(1f)
-                val cornerPx = with(density) { cornerRadiusDp.toPx() }.coerceIn(0f, minOf(w, h) * 0.5f)
+                val cornerPx = (
+                    (outline as? Outline.Rounded)?.roundRect?.topLeftCornerRadius?.x
+                        ?: with(density) { cornerRadiusDp.toPx() }
+                    ).coerceIn(0f, minOf(w, h) * 0.5f)
                 val refractPx = with(density) { style.refractStrengthDp.toPx() }
                 val rimPx = with(density) { style.rimWidthDp.toPx() }
                 val nextKey = GlassEffectKey(w.toInt(), h.toInt(), style, tone, cornerPx, blurPx, refractPx, rimPx)
@@ -229,7 +235,7 @@ fun Modifier.liquidGlassSurface(
                 drawCrystalTintAndRim(
                     w = w,
                     h = h,
-                    cornerRadiusDp = cornerRadiusDp,
+                    outline = outline,
                     style = style,
                     tone = tone,
                     hasBackdrop = hasBackdrop,
@@ -240,19 +246,20 @@ fun Modifier.liquidGlassSurface(
 }
 
 /**
- * 独立液态玻璃覆盖层（用于无底层 Backdrop 采样的浮层控件：轻提示、预览页顶栏、暗夜看图控件、全局脉络底栏、充能舱迷你架等），
- * 统一外细冷框 + 内 45° 亮银高光倒角 + 顶部微镜面质感。
+ * 独立液态玻璃覆盖层（用于无底层 Backdrop 采样的浮层控件）：
+ * 统一严格贴合 shape 真实圆角轮廓的柔和净白/深色玻璃质感与极细顺滑单边。
  */
 fun Modifier.liquidGlassOverlay(
     shape: Shape,
-    cornerRadiusDp: Dp,
+    @Suppress("UNUSED_PARAMETER") cornerRadiusDp: Dp,
     tone: LiquidGlassTone = LiquidGlassTone.LIGHT,
 ): Modifier = drawWithCache {
     val w = size.width
     val h = size.height
     if (w <= 1f || h <= 1f) return@drawWithCache onDrawBehind {}
+    val outline = shape.createOutline(size, layoutDirection, this@drawWithCache)
     val clipShapePath = Path().apply {
-        when (val outline = shape.createOutline(size, layoutDirection, this@drawWithCache)) {
+        when (outline) {
             is Outline.Generic -> addPath(outline.path)
             is Outline.Rounded -> addRoundRect(outline.roundRect)
             is Outline.Rectangle -> addRect(outline.rect)
@@ -263,7 +270,7 @@ fun Modifier.liquidGlassOverlay(
             drawCrystalTintAndRim(
                 w = w,
                 h = h,
-                cornerRadiusDp = cornerRadiusDp,
+                outline = outline,
                 style = LiquidGlassStyle.ISLAND,
                 tone = tone,
                 hasBackdrop = false,
@@ -298,8 +305,9 @@ fun LiquidGlassScrollEdgeFade(
     } else {
         Brush.verticalGradient(
             0.00f to Color.Transparent,
+            0.22f to color.copy(alpha = midAlpha * 0.55f),
             (1f - mid) to color.copy(alpha = midAlpha),
-            (1f - f) to color.copy(alpha = 0.98f),
+            (1f - f) to color.copy(alpha = 0.97f),
             1.00f to color
         )
     }
@@ -374,20 +382,20 @@ fun LiquidGlassModalSheet(
  */
 fun Modifier.liquidGlassCausticTray(
     shape: Shape = RoundedCornerShape(24.dp),
-    cornerRadiusDp: Dp = 24.dp,
+    @Suppress("UNUSED_PARAMETER") cornerRadiusDp: Dp = 24.dp,
 ): Modifier = drawWithCache {
     val w = size.width
     val h = size.height
     if (w <= 1f || h <= 1f) return@drawWithCache onDrawBehind {}
 
+    val outline = shape.createOutline(size, layoutDirection, this@drawWithCache)
     val clipShapePath = Path().apply {
-        when (val outline = shape.createOutline(size, layoutDirection, this@drawWithCache)) {
+        when (outline) {
             is Outline.Generic -> addPath(outline.path)
             is Outline.Rounded -> addRoundRect(outline.roundRect)
             is Outline.Rectangle -> addRect(outline.rect)
         }
     }
-    val rPx = cornerRadiusDp.toPx().coerceIn(0f, minOf(w, h) * 0.5f)
     val topLeftCenter = Offset(w * 0.14f, h * 0.08f)
     val topLeftRadius = maxOf(w, h) * 0.62f
     val topLeftBrush = Brush.radialGradient(
@@ -407,54 +415,30 @@ fun Modifier.liquidGlassCausticTray(
         radius = botRightRadius
     )
     val tintBrush = Brush.linearGradient(
-        0.00f to Color(0xC6FFFFFF),
-        0.52f to Color(0xA8EEF4FF),
-        1.00f to Color(0xCCF6F9FF),
+        0.00f to Color(0xCCFFFFFF),
+        0.52f to Color(0xB4EEF4FF),
+        1.00f to Color(0xD4F6F9FF),
         start = Offset.Zero,
         end = Offset(w, h)
     )
     val arcHeight = 20.dp.toPx().coerceAtMost(h * 0.3f)
     val arcBrush = Brush.verticalGradient(
-        0f to Color.White.copy(alpha = 0.82f),
+        0f to Color.White.copy(alpha = 0.72f),
         1f to Color.Transparent,
         startY = 0f,
         endY = arcHeight
     )
-    val outerStroke = 0.75.dp.toPx()
-    val outerPath = Path().apply {
-        addRoundRect(
-            RoundRect(
-                rect = Rect(outerStroke * 0.5f, outerStroke * 0.5f, w - outerStroke * 0.5f, h - outerStroke * 0.5f),
-                cornerRadius = CornerRadius((rPx - outerStroke * 0.5f).coerceAtLeast(0f))
-            )
-        )
-    }
-    val rimWidth = 1.25.dp.toPx()
-    val rimInset = outerStroke + rimWidth * 0.5f
-    val rimPath = Path().apply {
-        addRoundRect(
-            RoundRect(
-                rect = Rect(rimInset, rimInset, (w - rimInset).coerceAtLeast(rimInset), (h - rimInset).coerceAtLeast(rimInset)),
-                cornerRadius = CornerRadius((rPx - rimInset).coerceAtLeast(0f))
-            )
-        )
-    }
-    val rimBrush = Brush.linearGradient(
-        0.00f to Color.White.copy(alpha = 0.96f),
-        0.28f to Color(0xFFB3C3F0).copy(alpha = 0.45f),
-        0.55f to Color(0xFFE6ECFA).copy(alpha = 0.24f),
-        1.00f to Color.White.copy(alpha = 0.92f),
-        start = Offset.Zero,
-        end = Offset(w, h)
+    val outerStroke = 0.7.dp.toPx()
+    val outerPath = outlineStrokePath(outline, outerStroke * 0.5f)
+    val rimWidth = 0.85.dp.toPx()
+    val rimPath = outlineStrokePath(outline, outerStroke + rimWidth * 0.5f)
+    val rimBrush = Brush.verticalGradient(
+        0.00f to Color.White.copy(alpha = 0.68f),
+        0.45f to Color.Transparent,
+        1.00f to Color.Transparent,
+        startY = 0f,
+        endY = h
     )
-    val insetPad = 1.6.dp.toPx()
-    val topLineBrush = Brush.horizontalGradient(
-        0f to Color.Transparent,
-        0.2f to Color.White.copy(alpha = 0.94f),
-        0.8f to Color.White.copy(alpha = 0.94f),
-        1f to Color.Transparent
-    )
-    val topLineStroke = 0.85.dp.toPx()
 
     onDrawBehind {
         clipPath(clipShapePath) {
@@ -463,26 +447,20 @@ fun Modifier.liquidGlassCausticTray(
             drawCircle(brush = botRightBrush, radius = botRightRadius, center = botRightCenter)
             drawRect(brush = tintBrush)
             drawRect(brush = arcBrush, size = Size(w, arcHeight))
-            drawPath(path = outerPath, color = Color(0x1E1B2550), style = Stroke(width = outerStroke))
+            drawPath(path = outerPath, color = Color(0x161B2550), style = Stroke(width = outerStroke))
             drawPath(path = rimPath, brush = rimBrush, style = Stroke(width = rimWidth))
-            drawLine(
-                brush = topLineBrush,
-                start = Offset(rPx.coerceAtMost(w * 0.35f), insetPad),
-                end = Offset((w - rPx).coerceAtLeast(w * 0.65f), insetPad),
-                strokeWidth = topLineStroke
-            )
         }
     }
 }
 
 /**
  * 待决策选项片专用液态玻璃修饰符（drawWithCache 缓存静态边线/底刷 + lambda 绘制期读取扫光进度零重组）：
- * - 常规/推荐态：半透冷白玻璃叠在焦散托盘上，隐约透出冷光并带亮银折棱；
- * - 选中态：深海靛充能液态玻璃 + 冰蓝折棱 + 选中瞬间 45° 斜向高光扫过动效。
+ * - 常规/推荐态：半透冷白玻璃叠在焦散托盘上，单层细边顺滑贴合轮廓；
+ * - 选中态：深海靛充能液态玻璃 + 单层轻边 + 选中瞬间 45° 斜向高光扫过动效。
  */
 fun Modifier.liquidGlassDecisionTile(
     shape: Shape,
-    cornerRadiusDp: Dp = 16.dp,
+    @Suppress("UNUSED_PARAMETER") cornerRadiusDp: Dp = 16.dp,
     selected: Boolean,
     recommended: Boolean,
     sweepProgress: () -> Float = { 0f },
@@ -491,77 +469,59 @@ fun Modifier.liquidGlassDecisionTile(
     val h = size.height
     if (w <= 1f || h <= 1f) return@drawWithCache onDrawBehind {}
 
+    val outline = shape.createOutline(size, layoutDirection, this@drawWithCache)
     val clipShapePath = Path().apply {
-        when (val outline = shape.createOutline(size, layoutDirection, this@drawWithCache)) {
+        when (outline) {
             is Outline.Generic -> addPath(outline.path)
             is Outline.Rounded -> addRoundRect(outline.roundRect)
             is Outline.Rectangle -> addRect(outline.rect)
         }
     }
-    val rPx = cornerRadiusDp.toPx().coerceIn(0f, minOf(w, h) * 0.5f)
     val bgBrush = when {
         selected -> Brush.linearGradient(
-            0.00f to Color(0xF018224A),
-            0.60f to Color(0xE82E4590),
-            1.00f to Color(0xF2223574),
+            0.00f to Color(0xF51A254E),
+            0.60f to Color(0xF02B4088),
+            1.00f to Color(0xF5223574),
             start = Offset.Zero,
             end = Offset(w, h)
         )
         recommended -> Brush.linearGradient(
-            0.00f to Color(0xE6FFFFFF),
-            1.00f to Color(0xB8EBF2FF),
+            0.00f to Color(0xEAFFFFFF),
+            1.00f to Color(0xCCEDF3FF),
             start = Offset.Zero,
             end = Offset(w, h)
         )
         else -> Brush.linearGradient(
-            0.00f to Color(0xD8FFFFFF),
-            1.00f to Color(0xA6FFFFFF),
+            0.00f to Color(0xE2FFFFFF),
+            1.00f to Color(0xC2FFFFFF),
             start = Offset.Zero,
             end = Offset(w, h)
         )
     }
-    val strokeW = 1.dp.toPx()
-    val halfS = strokeW * 0.5f
-    val borderPath = Path().apply {
-        addRoundRect(
-            RoundRect(
-                rect = Rect(halfS, halfS, (w - halfS).coerceAtLeast(halfS), (h - halfS).coerceAtLeast(halfS)),
-                cornerRadius = CornerRadius((rPx - halfS).coerceAtLeast(0f))
-            )
-        )
-    }
+    val strokeW = 0.75.dp.toPx()
+    val borderPath = outlineStrokePath(outline, strokeW * 0.5f)
     val borderBrush = when {
         selected -> Brush.linearGradient(
-            0f to Color(0x8CC4D6FF),
-            0.5f to Color(0x389FB4FF),
-            1f to Color(0x70C4D6FF),
+            0f to Color.White.copy(alpha = 0.22f),
+            0.5f to Color.White.copy(alpha = 0.08f),
+            1f to Color.White.copy(alpha = 0.14f),
             start = Offset.Zero,
             end = Offset(w, h)
         )
         recommended -> Brush.linearGradient(
-            0f to Color.White.copy(alpha = 0.98f),
-            0.5f to Color(0x474068E8),
-            1f to Color(0x5584A0F0),
+            0f to Color(0x324068E8),
+            0.5f to Color(0x204068E8),
+            1f to Color(0x324068E8),
             start = Offset.Zero,
             end = Offset(w, h)
         )
         else -> Brush.linearGradient(
-            0f to Color(0xF5FFFFFF),
-            0.55f to Color(0xCCF2F5FC),
-            1f to Color(0x1E1B2550),
+            0f to Color(0x141B2550),
+            1f to Color(0x141B2550),
             start = Offset.Zero,
             end = Offset(w, h)
         )
     }
-    val topAlpha = if (selected) 0.55f else 0.95f
-    val topPad = 1.3.dp.toPx()
-    val topLineBrush = Brush.horizontalGradient(
-        0f to Color.Transparent,
-        0.18f to Color.White.copy(alpha = topAlpha),
-        0.82f to Color.White.copy(alpha = topAlpha),
-        1f to Color.Transparent
-    )
-    val topLineStroke = 0.85.dp.toPx()
     val bandW = w * 0.42f
 
     onDrawBehind {
@@ -589,20 +549,52 @@ fun Modifier.liquidGlassDecisionTile(
             }
 
             drawPath(path = borderPath, brush = borderBrush, style = Stroke(width = strokeW))
-            drawLine(
-                brush = topLineBrush,
-                start = Offset(rPx.coerceAtMost(w * 0.35f), topPad),
-                end = Offset((w - rPx).coerceAtLeast(w * 0.65f), topPad),
-                strokeWidth = topLineStroke
-            )
         }
+    }
+}
+
+private fun RoundRect.insetBy(inset: Float): RoundRect {
+    val l = left + inset
+    val t = top + inset
+    val r = (right - inset).coerceAtLeast(l)
+    val b = (bottom - inset).coerceAtLeast(t)
+    val maxRx = (r - l) * 0.5f
+    val maxRy = (b - t) * 0.5f
+    fun CornerRadius.shrink(): CornerRadius = CornerRadius(
+        x = (x - inset).coerceIn(0f, maxRx),
+        y = (y - inset).coerceIn(0f, maxRy),
+    )
+    return RoundRect(
+        left = l,
+        top = t,
+        right = r,
+        bottom = b,
+        topLeftCornerRadius = topLeftCornerRadius.shrink(),
+        topRightCornerRadius = topRightCornerRadius.shrink(),
+        bottomRightCornerRadius = bottomRightCornerRadius.shrink(),
+        bottomLeftCornerRadius = bottomLeftCornerRadius.shrink(),
+    )
+}
+
+private fun outlineStrokePath(outline: Outline, inset: Float): Path = Path().apply {
+    when (outline) {
+        is Outline.Rounded -> addRoundRect(outline.roundRect.insetBy(inset))
+        is Outline.Rectangle -> {
+            val rect = outline.rect
+            val l = rect.left + inset
+            val t = rect.top + inset
+            val r = (rect.right - inset).coerceAtLeast(l)
+            val b = (rect.bottom - inset).coerceAtLeast(t)
+            addRect(Rect(l, t, r, b))
+        }
+        is Outline.Generic -> addPath(outline.path)
     }
 }
 
 private fun DrawScope.drawCrystalTintAndRim(
     w: Float,
     h: Float,
-    cornerRadiusDp: Dp,
+    outline: Outline,
     style: LiquidGlassStyle,
     tone: LiquidGlassTone,
     hasBackdrop: Boolean,
@@ -611,38 +603,38 @@ private fun DrawScope.drawCrystalTintAndRim(
     val baseBrush = when (tone) {
         LiquidGlassTone.LIGHT -> when {
             isAgslActive -> Brush.linearGradient(
-                colors = listOf(Color.White.copy(alpha = 0.10f), Color(0xFFF3F6FF).copy(alpha = 0.04f)),
+                colors = listOf(Color.White.copy(alpha = 0.12f), Color(0xFFF3F6FF).copy(alpha = 0.06f)),
                 start = Offset.Zero,
                 end = Offset(w, h)
             )
             hasBackdrop && (style == LiquidGlassStyle.ISLAND || style == LiquidGlassStyle.SHEET_BAR) -> Brush.linearGradient(
-                colors = listOf(Color.White.copy(alpha = 0.66f), Color(0xFFF4F7FF).copy(alpha = 0.52f)),
+                colors = listOf(Color.White.copy(alpha = 0.68f), Color(0xFFF4F7FF).copy(alpha = 0.58f)),
                 start = Offset.Zero,
                 end = Offset(w, h)
             )
             hasBackdrop -> Brush.linearGradient(
-                colors = listOf(Color.White.copy(alpha = 0.60f), Color(0xFFF3F6FF).copy(alpha = 0.48f)),
+                colors = listOf(Color.White.copy(alpha = 0.64f), Color(0xFFF3F6FF).copy(alpha = 0.54f)),
                 start = Offset.Zero,
                 end = Offset(w, h)
             )
             else -> Brush.linearGradient(
-                colors = listOf(Color.White.copy(alpha = 0.93f), Color(0xFFF3F6FC).copy(alpha = 0.88f)),
+                colors = listOf(Color.White.copy(alpha = 0.97f), Color(0xFFF6F8FC).copy(alpha = 0.94f)),
                 start = Offset.Zero,
                 end = Offset(w, h)
             )
         }
         LiquidGlassTone.NAVY_ACCENT -> Brush.linearGradient(
             colors = listOf(
-                Color(0xFF1A254E).copy(alpha = if (hasBackdrop) 0.78f else 0.92f),
-                Color(0xFF283C80).copy(alpha = if (hasBackdrop) 0.68f else 0.88f)
+                Color(0xFF1A254E).copy(alpha = if (hasBackdrop) 0.86f else 0.97f),
+                Color(0xFF263878).copy(alpha = if (hasBackdrop) 0.82f else 0.95f)
             ),
             start = Offset.Zero,
             end = Offset(w, h)
         )
         LiquidGlassTone.DARK -> Brush.linearGradient(
             colors = listOf(
-                Color(0xFF12151F).copy(alpha = if (hasBackdrop) 0.78f else 0.88f),
-                Color(0xFF1C2234).copy(alpha = if (hasBackdrop) 0.68f else 0.82f)
+                Color(0xFF151821).copy(alpha = if (hasBackdrop) 0.84f else 0.95f),
+                Color(0xFF1D2230).copy(alpha = if (hasBackdrop) 0.80f else 0.93f)
             ),
             start = Offset.Zero,
             end = Offset(w, h)
@@ -651,91 +643,61 @@ private fun DrawScope.drawCrystalTintAndRim(
     drawRect(brush = baseBrush)
 
     val topGlowAlpha = when (tone) {
-        LiquidGlassTone.LIGHT -> if (isAgslActive) 0.24f else if (hasBackdrop) 0.36f else 0.44f
-        LiquidGlassTone.NAVY_ACCENT -> 0.22f
-        LiquidGlassTone.DARK -> 0.18f
+        LiquidGlassTone.LIGHT -> if (isAgslActive) 0.18f else if (hasBackdrop) 0.24f else 0.26f
+        LiquidGlassTone.NAVY_ACCENT -> 0.10f
+        LiquidGlassTone.DARK -> 0.08f
     }
     drawRect(
         brush = Brush.verticalGradient(
-            0f to Color.White.copy(alpha = topGlowAlpha),
-            0.38f to Color.White.copy(alpha = 0.03f),
-            1f to Color.Transparent
+            0.00f to Color.White.copy(alpha = topGlowAlpha),
+            0.44f to Color.Transparent,
+            1.00f to Color.Transparent
         )
     )
 
-    val outerStroke = 0.75.dp.toPx()
-    val rPx = cornerRadiusDp.toPx().coerceIn(0f, minOf(w, h) * 0.5f)
-    val outerPath = Path().apply {
-        addRoundRect(
-            RoundRect(
-                rect = Rect(outerStroke * 0.5f, outerStroke * 0.5f, w - outerStroke * 0.5f, h - outerStroke * 0.5f),
-                cornerRadius = CornerRadius((rPx - outerStroke * 0.5f).coerceAtLeast(0f))
+    when (tone) {
+        LiquidGlassTone.LIGHT -> {
+            val outerStroke = 0.65.dp.toPx()
+            val outerPath = outlineStrokePath(outline, outerStroke * 0.5f)
+            drawPath(path = outerPath, color = Color(0x161B2550), style = Stroke(width = outerStroke))
+            if (hasBackdrop) {
+                val shoulderStroke = 0.7.dp.toPx()
+                val shoulderPath = outlineStrokePath(outline, outerStroke + shoulderStroke * 0.5f)
+                val shoulderBrush = Brush.verticalGradient(
+                    0.00f to Color.White.copy(alpha = 0.72f),
+                    0.45f to Color.Transparent,
+                    1.00f to Color.Transparent,
+                    startY = 0f,
+                    endY = h
+                )
+                drawPath(path = shoulderPath, brush = shoulderBrush, style = Stroke(width = shoulderStroke))
+            }
+        }
+        LiquidGlassTone.NAVY_ACCENT -> {
+            val strokeW = 0.75.dp.toPx()
+            val strokePath = outlineStrokePath(outline, strokeW * 0.5f)
+            val strokeBrush = Brush.linearGradient(
+                0.00f to Color.White.copy(alpha = 0.22f),
+                0.50f to Color.White.copy(alpha = 0.07f),
+                1.00f to Color.White.copy(alpha = 0.12f),
+                start = Offset.Zero,
+                end = Offset(w, h)
             )
-        )
-    }
-    val outerRimColor = when (tone) {
-        LiquidGlassTone.LIGHT -> Color(0x1E1B2550)
-        LiquidGlassTone.NAVY_ACCENT -> Color(0x3DFFFFFF)
-        LiquidGlassTone.DARK -> Color(0x34FFFFFF)
-    }
-    drawPath(path = outerPath, color = outerRimColor, style = Stroke(width = outerStroke))
-
-    val rimWidth = 1.25.dp.toPx()
-    val rimInset = outerStroke + rimWidth * 0.5f
-    val rimPath = Path().apply {
-        addRoundRect(
-            RoundRect(
-                rect = Rect(rimInset, rimInset, (w - rimInset).coerceAtLeast(rimInset), (h - rimInset).coerceAtLeast(rimInset)),
-                cornerRadius = CornerRadius((rPx - rimInset).coerceAtLeast(0f))
+            drawPath(path = strokePath, brush = strokeBrush, style = Stroke(width = strokeW))
+        }
+        LiquidGlassTone.DARK -> {
+            val strokeW = 0.75.dp.toPx()
+            val strokePath = outlineStrokePath(outline, strokeW * 0.5f)
+            val strokeBrush = Brush.linearGradient(
+                0.00f to Color.White.copy(alpha = 0.18f),
+                0.50f to Color.White.copy(alpha = 0.06f),
+                1.00f to Color.White.copy(alpha = 0.10f),
+                start = Offset.Zero,
+                end = Offset(w, h)
             )
-        )
+            drawPath(path = strokePath, brush = strokeBrush, style = Stroke(width = strokeW))
+        }
     }
-    val rimBrush = when (tone) {
-        LiquidGlassTone.LIGHT -> Brush.linearGradient(
-            0.00f to Color.White.copy(alpha = 0.98f),
-            0.24f to Color(0xFFB3C3F0).copy(alpha = 0.42f),
-            0.50f to Color(0xFFE4E9F7).copy(alpha = 0.16f),
-            0.76f to Color(0xFFAABCEB).copy(alpha = 0.38f),
-            1.00f to Color.White.copy(alpha = 0.92f),
-            start = Offset.Zero,
-            end = Offset(w, h)
-        )
-        LiquidGlassTone.NAVY_ACCENT -> Brush.linearGradient(
-            0.00f to Color.White.copy(alpha = 0.68f),
-            0.30f to Color(0xFF9FB4FF).copy(alpha = 0.28f),
-            0.52f to Color.White.copy(alpha = 0.12f),
-            1.00f to Color.White.copy(alpha = 0.52f),
-            start = Offset.Zero,
-            end = Offset(w, h)
-        )
-        LiquidGlassTone.DARK -> Brush.linearGradient(
-            0.00f to Color.White.copy(alpha = 0.54f),
-            0.30f to Color(0xFFA4B4DE).copy(alpha = 0.20f),
-            0.55f to Color.White.copy(alpha = 0.10f),
-            1.00f to Color.White.copy(alpha = 0.40f),
-            start = Offset.Zero,
-            end = Offset(w, h)
-        )
-    }
-    drawPath(path = rimPath, brush = rimBrush, style = Stroke(width = rimWidth))
-
-    val insetPad = 1.6.dp.toPx()
-    val bevelAlpha = when (tone) {
-        LiquidGlassTone.LIGHT -> 0.90f
-        LiquidGlassTone.NAVY_ACCENT -> 0.55f
-        LiquidGlassTone.DARK -> 0.42f
-    }
-    drawLine(
-        brush = Brush.horizontalGradient(
-            0f to Color.Transparent,
-            0.2f to Color.White.copy(alpha = bevelAlpha),
-            0.8f to Color.White.copy(alpha = bevelAlpha),
-            1f to Color.Transparent
-        ),
-        start = Offset(rPx.coerceAtMost(w * 0.35f), insetPad),
-        end = Offset((w - rPx).coerceAtLeast(w * 0.65f), insetPad),
-        strokeWidth = 0.85.dp.toPx()
-    )
 }
 
 private data class GlassEffectKey(

@@ -11,9 +11,11 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -101,9 +103,10 @@ fun MicroToastHost(modifier: Modifier = Modifier) {
             }
             Row(
                 Modifier
-                    .shadow(10.dp, RoundedCornerShape(99.dp), ambientColor = Color(0x280C0D10), spotColor = Color(0x360C0D10))
-                    .liquidGlassOverlay(RoundedCornerShape(99.dp), 20.dp, LiquidGlassTone.DARK)
-                    .clip(RoundedCornerShape(99.dp))
+                    .shadow(8.dp, CircleShape, clip = false, ambientColor = Color(0x240C0D10), spotColor = Color(0x300C0D10))
+                    .clip(CircleShape)
+                    .background(Color(0xFF181B24))
+                    .border(0.6.dp, Color(0x1FFFFFFF), CircleShape)
                     .padding(horizontal = 14.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(7.dp)
@@ -154,7 +157,7 @@ fun SpringDualPill(
             .then(
                 if (glassBackdrop != null) {
                     Modifier
-                        .shadow(3.5.dp, trackShape, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
+                        .shadow(3.5.dp, trackShape, clip = false, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
                         .liquidGlassSurface(
                             backdrop = glassBackdrop,
                             shape = trackShape,

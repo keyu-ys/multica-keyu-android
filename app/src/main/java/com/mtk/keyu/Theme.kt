@@ -263,9 +263,10 @@ private fun OpaqueTextContextMenuPopup(
         Box(Modifier.padding(horizontal = 12.dp)) {
             Row(
                 Modifier
-                    .shadow(12.dp, shape, ambientColor = Color(0x280C0E18), spotColor = Color(0x360C0E18))
-                    .liquidGlassOverlay(shape, 14.dp, LiquidGlassTone.DARK)
+                    .shadow(10.dp, shape, clip = false, ambientColor = Color(0x280C0E18), spotColor = Color(0x360C0E18))
                     .clip(shape)
+                    .background(Color(0xFF181B24))
+                    .border(0.6.dp, Color(0x1FFFFFFF), shape)
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically

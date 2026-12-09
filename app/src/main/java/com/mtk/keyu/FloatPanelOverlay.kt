@@ -368,7 +368,7 @@ private fun FloatHubContent(
             Column(
                 Modifier
                     .width(276.dp)
-                    .shadow(20.dp, panelShape, ambientColor = Color(0x45000000), spotColor = Color(0x55000000))
+                    .shadow(20.dp, panelShape, clip = false, ambientColor = Color(0x45000000), spotColor = Color(0x55000000))
                     .liquidGlassOverlay(panelShape, 24.dp, LiquidGlassTone.DARK)
                     .clip(panelShape)
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
@@ -1653,7 +1653,7 @@ private fun CompletionBubbleOverlay(
             Column(
                 Modifier
                     .width(296.dp)
-                    .shadow(18.dp, bubbleShape, ambientColor = Color(0x261B2550), spotColor = Color(0x321B2550))
+                    .shadow(18.dp, bubbleShape, clip = false, ambientColor = Color(0x261B2550), spotColor = Color(0x321B2550))
                     .liquidGlassOverlay(bubbleShape, 24.dp, LiquidGlassTone.LIGHT)
                     .clip(bubbleShape)
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
@@ -1731,7 +1731,7 @@ private fun TopStatusBanner(title: String, subtitle: String, onDone: () -> Unit)
             val bannerShape = RoundedCornerShape(999.dp)
             Row(
                 Modifier
-                    .shadow(14.dp, bannerShape, ambientColor = Color(0x38000000), spotColor = Color(0x48000000))
+                    .shadow(14.dp, bannerShape, clip = false, ambientColor = Color(0x38000000), spotColor = Color(0x48000000))
                     .liquidGlassOverlay(bannerShape, 24.dp, LiquidGlassTone.DARK)
                     .clip(bannerShape)
                     .padding(horizontal = 15.dp, vertical = 10.dp),
