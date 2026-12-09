@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -33,6 +34,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -168,17 +170,26 @@ fun FilePreviewDialog(api: Api, att: Att, file: File, kind: PreviewKind, onDismi
                 .background(Color.White)
                 .systemBarsPadding()
         ) {
-            // 原生顶栏：← 返回 · 文件名 · 源码切换 · 复制 · 外部打开（全部收敛为图标，不再挤一排文字按钮）
+            // 原生顶栏：← 返回玻璃岛 · 文件名 · 操作玻璃岛（全部收敛为图标）
             Row(
                 Modifier
                     .fillMaxWidth()
                     .background(Color.White)
-                    .padding(start = 4.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                    .padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Brand.Ink)
+                Box(
+                    Modifier
+                        .size(36.dp)
+                        .shadow(2.5.dp, CircleShape, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
+                        .liquidGlassOverlay(CircleShape, 18.dp, LiquidGlassTone.LIGHT)
+                        .clip(CircleShape)
+                        .clickable(onClick = onDismiss),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Brand.Ink, modifier = Modifier.size(19.dp))
                 }
+                Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
                         att.name,
@@ -192,32 +203,61 @@ fun FilePreviewDialog(api: Api, att: Att, file: File, kind: PreviewKind, onDismi
                         Text("仅预览前 1 MB", fontSize = 11.sp, color = Brand.Subtle, maxLines = 1)
                     }
                 }
-                if (supportsToggle) {
-                    IconButton(onClick = {
-                        view.tickHaptic()
-                        showSource = !showSource
-                    }, modifier = Modifier.size(40.dp)) {
-                        AppIcons.CodeBrackets(if (showSource) Brand.Navy else Brand.InkSoft, 18.dp)
+                Spacer(Modifier.width(8.dp))
+                Row(
+                    Modifier
+                        .height(36.dp)
+                        .shadow(2.5.dp, CircleShape, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
+                        .liquidGlassOverlay(CircleShape, 18.dp, LiquidGlassTone.LIGHT)
+                        .clip(CircleShape)
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (supportsToggle) {
+                        Box(
+                            Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .clickable {
+                                    view.tickHaptic()
+                                    showSource = !showSource
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            AppIcons.CodeBrackets(if (showSource) Brand.Navy else Brand.InkSoft, 17.dp)
+                        }
                     }
-                }
-                if (isTextKind && textContent != null) {
-                    IconButton(onClick = {
-                        view.tickHaptic()
-                        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText(att.name, textContent))
-                        copied = true
-                        AppState.showToast("已复制")
-                    }, modifier = Modifier.size(40.dp)) {
-                        if (copied) AppIcons.Check(Brand.Success, 16.dp) else AppIcons.CopyDoc(Brand.InkSoft, 18.dp)
+                    if (isTextKind && textContent != null) {
+                        Box(
+                            Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .clickable {
+                                    view.tickHaptic()
+                                    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    cm.setPrimaryClip(ClipData.newPlainText(att.name, textContent))
+                                    copied = true
+                                    AppState.showToast("已复制")
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (copied) AppIcons.Check(Brand.Success, 16.dp) else AppIcons.CopyDoc(Brand.InkSoft, 17.dp)
+                        }
                     }
-                }
-                IconButton(onClick = {
-                    view.tickHaptic()
-                    if (!Installer.openFile(ctx, file, att.type)) {
-                        AppState.showToast("没有可打开的应用", MicroToastIcon.INFO)
+                    Box(
+                        Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                view.tickHaptic()
+                                if (!Installer.openFile(ctx, file, att.type)) {
+                                    AppState.showToast("没有可打开的应用", MicroToastIcon.INFO)
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AppIcons.ShareOut(Brand.InkSoft, 18.dp)
                     }
-                }, modifier = Modifier.size(40.dp)) {
-                    AppIcons.ShareOut(Brand.InkSoft, 19.dp)
                 }
             }
             HorizontalDivider(color = Brand.Border, thickness = 0.5.dp)

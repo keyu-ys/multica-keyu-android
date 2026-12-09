@@ -21,6 +21,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -129,19 +130,32 @@ private fun ZoomableImageOverlay(bitmap: ImageBitmap?, title: String, onDismiss:
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                title,
-                color = Color(0xFFD5DAE6),
-                fontSize = 13.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            IconButton(
-                onClick = onDismiss,
-                modifier = Modifier.size(36.dp).clip(CircleShape).background(Color(0x66000000))
+            Box(
+                Modifier
+                    .weight(1f, fill = false)
+                    .liquidGlassOverlay(CircleShape, 16.dp, LiquidGlassTone.DARK)
+                    .clip(CircleShape)
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
             ) {
-                Icon(Icons.Default.Close, "关闭", tint = Color.White, modifier = Modifier.size(20.dp))
+                Text(
+                    title,
+                    color = Color(0xFFE7ECF8),
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Box(
+                Modifier
+                    .size(36.dp)
+                    .shadow(3.dp, CircleShape, ambientColor = Color(0x30000000), spotColor = Color(0x40000000))
+                    .liquidGlassOverlay(CircleShape, 18.dp, LiquidGlassTone.DARK)
+                    .clip(CircleShape)
+                    .clickable(onClick = onDismiss),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Default.Close, "关闭", tint = Color.White, modifier = Modifier.size(19.dp))
             }
         }
     }

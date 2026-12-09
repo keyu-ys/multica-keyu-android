@@ -348,8 +348,14 @@ fun BoxScope.TimelineRadarOverlay(
                 Box(
                     Modifier
                         .align(Alignment.TopStart)
-                        .clip(RoundedCornerShape(99.dp))
-                        .background(if (cancelling) Color(0xE8D63B30) else Color(0xDE141821))
+                        .then(
+                            if (cancelling) Modifier
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(Color(0xE8D63B30))
+                            else Modifier
+                                .liquidGlassOverlay(RoundedCornerShape(99.dp), 16.dp, LiquidGlassTone.DARK)
+                                .clip(RoundedCornerShape(99.dp))
+                        )
                         .padding(horizontal = 11.dp, vertical = 5.dp)
                 ) {
                     val label = if (isRoundMode) "第 ${safeFocus + 1}/${safeItems.size} 轮" else "${safeFocus + 1} / ${safeItems.size}"

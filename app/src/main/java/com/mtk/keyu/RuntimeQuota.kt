@@ -682,17 +682,25 @@ fun RuntimeQuotaScreen(
             .systemBarsPadding()
     ) {
         Column(Modifier.fillMaxSize()) {
-            // 极简 3 元素顶栏
+            // 极简 3 元素液态玻璃悬浮顶栏
             Row(
                 Modifier
                     .fillMaxWidth()
                     .height(56.dp)
-                    .padding(horizontal = 10.dp),
+                    .padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Brand.Ink)
+                Box(
+                    Modifier
+                        .size(36.dp)
+                        .shadow(3.dp, CircleShape, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
+                        .liquidGlassOverlay(CircleShape, 18.dp, LiquidGlassTone.LIGHT)
+                        .clip(CircleShape)
+                        .clickable(onClick = onBack),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Brand.Ink, modifier = Modifier.size(19.dp))
                 }
 
                 if (currentMachine == null) {
@@ -702,16 +710,19 @@ fun RuntimeQuotaScreen(
                         fontWeight = FontWeight.Bold,
                         color = Brand.Ink,
                     )
-                    Spacer(Modifier.size(48.dp))
+                    Spacer(Modifier.size(36.dp))
                 } else {
                     Row(
                         Modifier
+                            .height(36.dp)
+                            .shadow(3.dp, CircleShape, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
+                            .liquidGlassOverlay(CircleShape, 18.dp, LiquidGlassTone.LIGHT)
                             .clip(CircleShape)
                             .clickable {
                                 view.tickHaptic()
                                 sheetOpen = true
                             }
-                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                            .padding(horizontal = 13.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
@@ -723,7 +734,7 @@ fun RuntimeQuotaScreen(
                         )
                         Text(
                             currentMachine.name,
-                            fontSize = 16.sp,
+                            fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
                             color = Brand.Ink,
                             maxLines = 1,
@@ -743,24 +754,29 @@ fun RuntimeQuotaScreen(
                                 style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
                             )
                         }
-                        Text("▾", fontSize = 11.sp, color = Color(0xFF8A92A6))
+                        Text("▾", fontSize = 11.sp, color = Brand.InkSoft)
                     }
 
-                    IconButton(
-                        enabled = !refreshing,
-                        onClick = {
-                            view.tickHaptic()
-                            refreshMachine(currentMachine, force = true)
-                        }
+                    Box(
+                        Modifier
+                            .size(36.dp)
+                            .shadow(3.dp, CircleShape, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
+                            .liquidGlassOverlay(CircleShape, 18.dp, LiquidGlassTone.LIGHT)
+                            .clip(CircleShape)
+                            .clickable(enabled = !refreshing) {
+                                view.tickHaptic()
+                                refreshMachine(currentMachine, force = true)
+                            },
+                        contentAlignment = Alignment.Center
                     ) {
                         if (refreshing) {
                             CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(16.dp),
                                 strokeWidth = 2.dp,
                                 color = Brand.Navy
                             )
                         } else {
-                            Icon(Icons.Default.Refresh, "刷新", tint = Brand.InkSoft)
+                            Icon(Icons.Default.Refresh, "刷新", tint = Brand.InkSoft, modifier = Modifier.size(18.dp))
                         }
                     }
                 }
@@ -1558,12 +1574,13 @@ private fun MiniVesselDock(
     selectedKey: String,
     onSelect: (QuotaChannelView) -> Unit,
 ) {
+    val dockShape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
     Row(
         Modifier
             .fillMaxWidth()
-            .shadow(12.dp, RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp), ambientColor = Color(0x14182144), spotColor = Color(0x1A182144))
-            .clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
-            .background(Color.White.copy(alpha = 0.94f))
+            .shadow(10.dp, dockShape, ambientColor = Color(0x14182144), spotColor = Color(0x1A182144))
+            .liquidGlassOverlay(dockShape, 26.dp, LiquidGlassTone.LIGHT)
+            .clip(dockShape)
             .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 18.dp)
             .navigationBarsPadding(),
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)

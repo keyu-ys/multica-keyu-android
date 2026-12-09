@@ -272,6 +272,9 @@ internal fun UnifiedMentionPickerPanel(
     squads: List<MentionTarget>,
     members: List<MentionTarget>,
     includeAll: Boolean,
+    glassBackdrop: LiquidGlassBackdropState? = null,
+    glassScrollTick: (() -> Int)? = null,
+    glassContentVersion: Int = 0,
     onPick: (MentionTarget) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
@@ -348,14 +351,31 @@ internal fun UnifiedMentionPickerPanel(
         }
     }
 
+    val panelShape = RoundedCornerShape(18.dp)
     Column(
         modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 4.dp)
-            .shadow(10.dp, RoundedCornerShape(16.dp), ambientColor = Color(0x160C0D10), spotColor = Color(0x200C0D10))
-            .clip(RoundedCornerShape(16.dp))
-            .background(Color.White)
-            .border(0.7.dp, Brand.Border, RoundedCornerShape(16.dp))
+            .shadow(8.dp, panelShape, ambientColor = Color(0x160C0D10), spotColor = Color(0x200C0D10))
+            .then(
+                if (glassBackdrop != null) {
+                    Modifier
+                        .liquidGlassSurface(
+                            backdrop = glassBackdrop,
+                            shape = panelShape,
+                            cornerRadiusDp = 18.dp,
+                            style = LiquidGlassStyle.SHEET_BAR,
+                            scrollTick = glassScrollTick,
+                            contentVersion = glassContentVersion
+                        )
+                        .clip(panelShape)
+                } else {
+                    Modifier
+                        .clip(panelShape)
+                        .background(Color.White)
+                        .border(0.7.dp, Brand.Border, panelShape)
+                }
+            )
     ) {
         // 顶行：极简 4 签（一屏完整露出零横滑） + 右上 ✕
         Row(

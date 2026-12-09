@@ -34,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -307,14 +308,14 @@ fun RichFenceCard(kind: String, body: String, title: String?) {
                         Modifier
                             .align(Alignment.BottomCenter)
                             .padding(bottom = 8.dp)
+                            .shadow(3.5.dp, RoundedCornerShape(99.dp), ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
+                            .liquidGlassOverlay(RoundedCornerShape(99.dp), 16.dp, LiquidGlassTone.LIGHT)
                             .clip(RoundedCornerShape(99.dp))
-                            .background(Color(0xF2FFFFFF))
-                            .border(0.6.dp, Brand.Border, RoundedCornerShape(99.dp))
                             .clickable {
                                 view.tickHaptic()
                                 full = true
                             }
-                            .padding(horizontal = 11.dp, vertical = 4.dp),
+                            .padding(horizontal = 11.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {

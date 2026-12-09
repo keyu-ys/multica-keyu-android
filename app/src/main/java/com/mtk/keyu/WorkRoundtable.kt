@@ -1414,12 +1414,21 @@ internal fun WorkRoundtableOverlay(
                                     }
                                 } else Modifier
                             )
-                            .padding(start = 4.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
+                            .padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(onClick = closeOrBackToList) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = Brand.Ink)
+                        Box(
+                            Modifier
+                                .size(36.dp)
+                                .shadow(3.dp, CircleShape, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
+                                .liquidGlassOverlay(CircleShape, 18.dp, LiquidGlassTone.LIGHT)
+                                .clip(CircleShape)
+                                .clickable(onClick = closeOrBackToList),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = Brand.Ink, modifier = Modifier.size(19.dp))
                         }
+                        Spacer(Modifier.width(8.dp))
                         Text(
                             graph.originNode.fullTitle,
                             fontSize = 16.sp,
@@ -1433,23 +1442,26 @@ internal fun WorkRoundtableOverlay(
                             Spacer(Modifier.width(6.dp))
                             MiniIndigoSpinner(12.dp)
                         }
-                        Spacer(Modifier.width(4.dp))
+                        Spacer(Modifier.width(8.dp))
                         Box(
                             Modifier
+                                .size(36.dp)
+                                .shadow(3.dp, CircleShape, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
+                                .liquidGlassOverlay(CircleShape, 18.dp, LiquidGlassTone.LIGHT)
                                 .clip(CircleShape)
                                 .clickable {
                                     view.tickHaptic()
                                     val childBriefs = flattenTreeChildrenBriefs(loadedTree)
                                     onOpenTaskInfoDrawer(loadedTree.brief, loadedTree.timeline, childBriefs, false)
-                                }
-                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                                },
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 "⋯",
                                 fontSize = 18.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = Brand.InkSoft,
+                                color = Brand.Ink,
+                                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
                             )
                         }
                     }
@@ -1977,17 +1989,13 @@ private fun DualLaneRunwaySection(
             Row(
                 Modifier
                     .shadow(
-                        elevation = 2.5.dp,
+                        elevation = 3.5.dp,
                         shape = CircleShape,
-                        ambientColor = Color(0x161B2550)
+                        ambientColor = Color(0x141B2550),
+                        spotColor = Color(0x1C1B2550)
                     )
+                    .liquidGlassOverlay(CircleShape, 18.dp, LiquidGlassTone.LIGHT)
                     .clip(CircleShape)
-                    .background(Color.White)
-                    .border(
-                        width = 0.9.dp,
-                        color = Color(0xFFD6DDEF),
-                        shape = CircleShape
-                    )
                     .clickable(onClick = onCycleActionable)
                     .padding(
                         start = 11.dp,

@@ -102,8 +102,8 @@ fun MicroToastHost(modifier: Modifier = Modifier) {
             Row(
                 Modifier
                     .shadow(10.dp, RoundedCornerShape(99.dp), ambientColor = Color(0x280C0D10), spotColor = Color(0x360C0D10))
+                    .liquidGlassOverlay(RoundedCornerShape(99.dp), 20.dp, LiquidGlassTone.DARK)
                     .clip(RoundedCornerShape(99.dp))
-                    .background(Brand.Ink)
                     .padding(horizontal = 14.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(7.dp)
@@ -140,15 +140,36 @@ fun SpringDualPill(
     cornerRadius: Dp = 19.dp,
     pad: Dp = 3.dp,
     containerColor: Color = Color(0xFFF2F3F7),
+    glassBackdrop: LiquidGlassBackdropState? = null,
+    glassScrollTick: (() -> Int)? = null,
+    glassContentVersion: Int = 0,
     left: @Composable () -> Unit,
     right: @Composable () -> Unit,
 ) {
     val p = progress.coerceIn(0f, 1f)
     val innerCorner = (cornerRadius - pad).coerceAtLeast(10.dp)
+    val trackShape = RoundedCornerShape(cornerRadius)
     SubcomposeLayout(
         modifier
-            .clip(RoundedCornerShape(cornerRadius))
-            .background(containerColor)
+            .then(
+                if (glassBackdrop != null) {
+                    Modifier
+                        .shadow(3.5.dp, trackShape, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
+                        .liquidGlassSurface(
+                            backdrop = glassBackdrop,
+                            shape = trackShape,
+                            cornerRadiusDp = cornerRadius,
+                            style = LiquidGlassStyle.ISLAND,
+                            scrollTick = glassScrollTick,
+                            contentVersion = glassContentVersion
+                        )
+                        .clip(trackShape)
+                } else {
+                    Modifier
+                        .clip(trackShape)
+                        .background(containerColor)
+                }
+            )
             .padding(pad)
     ) { constraints ->
         val loose = constraints.copy(minWidth = 0, minHeight = 0)
@@ -164,13 +185,13 @@ fun SpringDualPill(
                 Modifier
                     .fillMaxSize()
                     .shadow(
-                        elevation = 1.5.dp,
+                        elevation = if (glassBackdrop != null) 2.dp else 1.5.dp,
                         shape = RoundedCornerShape(innerCorner),
                         ambientColor = Color(0x14000000),
                         spotColor = Color(0x22000000)
                     )
                     .clip(RoundedCornerShape(innerCorner))
-                    .background(Color.White)
+                    .background(if (glassBackdrop != null) Color.White.copy(alpha = 0.94f) else Color.White)
             )
         }.first().measure(Constraints.fixed(thumbW, h))
 

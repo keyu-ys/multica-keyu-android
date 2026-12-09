@@ -46,6 +46,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -92,6 +93,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.zIndex
@@ -408,6 +410,9 @@ fun WorkInbox(
     refreshKey: Int,
     onOpen: (InboxGroup) -> Unit,
     onAuthExpired: () -> Unit,
+    topOverlayPadding: Dp = 0.dp,
+    glassBackdrop: LiquidGlassBackdropState? = null,
+    listState: LazyListState = rememberLazyListState(),
 ) {
     val ctx = LocalContext.current
     val prefs = remember { ctx.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE) }
@@ -662,81 +667,28 @@ fun WorkInbox(
         }
     }
 
-    Column(Modifier.fillMaxSize().background(Color.White)) {
+    Box(Modifier.fillMaxSize().background(Color.White)) {
+        val filterDensity = LocalDensity.current
         val filterView = LocalView.current
+        var filterBarPx by remember { mutableIntStateOf(with(filterDensity) { 44.dp.roundToPx() }) }
+        val filterBarDp = with(filterDensity) { filterBarPx.toDp() }
+        val workListTick = { listState.firstVisibleItemIndex * 10000 + listState.firstVisibleItemScrollOffset }
+        val workListVer = groups.size * 17 + (if (relevantOnly) 1 else 2)
         val filterProgress by animateFloatAsState(
             targetValue = if (relevantOnly) 0f else 1f,
             animationSpec = spring(dampingRatio = 0.80f, stiffness = 480f),
             label = "workFilter"
         )
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .background(Color.White)
-                .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            SpringDualPill(
-                progress = filterProgress,
-                cornerRadius = 17.dp,
-                pad = 2.5.dp,
-                left = {
-                    Text(
-                        "与我相关",
-                        fontSize = 12.5.sp,
-                        fontWeight = if (relevantOnly) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (relevantOnly) Brand.Ink else Brand.Muted,
-                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) {
-                                if (!relevantOnly) {
-                                    filterView.tickHaptic()
-                                    onRelevantChange(true)
-                                }
-                            }
-                            .padding(horizontal = 13.dp, vertical = 5.5.dp)
-                    )
-                },
-                right = {
-                    Text(
-                        "全部",
-                        fontSize = 12.5.sp,
-                        fontWeight = if (!relevantOnly) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (!relevantOnly) Brand.Ink else Brand.Muted,
-                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) {
-                                if (relevantOnly) {
-                                    filterView.tickHaptic()
-                                    onRelevantChange(false)
-                                }
-                            }
-                            .padding(horizontal = 13.dp, vertical = 5.5.dp)
-                    )
-                }
-            )
-            Spacer(Modifier.weight(1f))
-            if (error.isNotEmpty()) {
-                Text(
-                    if (items.isNotEmpty()) "离线" else "网络异常",
-                    fontSize = 11.sp,
-                    color = if (items.isNotEmpty()) Brand.Muted else Brand.Danger
-                )
-            }
-        }
 
         PullToRefreshBox(
             isRefreshing = refreshing,
             onRefresh = { scope.launch { refreshing = true; load(); refreshing = false } },
-            modifier = Modifier.weight(1f).fillMaxWidth()
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (glassBackdrop != null) Modifier.liquidGlassBackdropSource(glassBackdrop, Color.White)
+                    else Modifier.background(Color.White)
+                )
         ) {
             val showInboxSkeleton = rememberSmoothLoadingVisible(loading && groups.isEmpty())
             when {
@@ -745,12 +697,12 @@ fun WorkInbox(
                         visible = showInboxSkeleton,
                         enter = fadeIn(tween(120)),
                         exit = fadeOut(tween(150)),
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier.fillMaxSize().padding(top = topOverlayPadding + filterBarDp)
                     ) {
                         ChatSyncSkeleton()
                     }
                 }
-                groups.isEmpty() -> BoxWithConstraints(Modifier.fillMaxSize()) {
+                groups.isEmpty() -> BoxWithConstraints(Modifier.fillMaxSize().padding(top = topOverlayPadding + filterBarDp)) {
                     Box(
                         Modifier
                             .fillMaxWidth()
@@ -779,8 +731,9 @@ fun WorkInbox(
                     }
                 }
                 else -> LazyColumn(
-                    Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 24.dp)
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(top = topOverlayPadding + filterBarDp + 2.dp, bottom = 24.dp)
                 ) {
                     itemsIndexed(groups, key = { _, g -> g.key }) { idx, g ->
                         val rootId = g.rootIssueId
@@ -832,6 +785,76 @@ fun WorkInbox(
                         }
                     }
                 }
+            }
+        }
+
+        // 悬浮「与我相关 / 全部」液态玻璃过滤条（紧贴主顶栏下方，下方列表贯通滚动）
+        Row(
+            Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .padding(top = topOverlayPadding)
+                .onSizeChanged { filterBarPx = it.height }
+                .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SpringDualPill(
+                progress = filterProgress,
+                cornerRadius = 17.dp,
+                pad = 2.5.dp,
+                glassBackdrop = glassBackdrop,
+                glassScrollTick = workListTick,
+                glassContentVersion = workListVer,
+                left = {
+                    Text(
+                        "与我相关",
+                        fontSize = 12.5.sp,
+                        fontWeight = if (relevantOnly) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (relevantOnly) Brand.Ink else Brand.Muted,
+                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) {
+                                if (!relevantOnly) {
+                                    filterView.tickHaptic()
+                                    onRelevantChange(true)
+                                }
+                            }
+                            .padding(horizontal = 13.dp, vertical = 5.5.dp)
+                    )
+                },
+                right = {
+                    Text(
+                        "全部",
+                        fontSize = 12.5.sp,
+                        fontWeight = if (!relevantOnly) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (!relevantOnly) Brand.Ink else Brand.Muted,
+                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) {
+                                if (relevantOnly) {
+                                    filterView.tickHaptic()
+                                    onRelevantChange(false)
+                                }
+                            }
+                            .padding(horizontal = 13.dp, vertical = 5.5.dp)
+                    )
+                }
+            )
+            Spacer(Modifier.weight(1f))
+            if (error.isNotEmpty()) {
+                Text(
+                    if (items.isNotEmpty()) "离线" else "网络异常",
+                    fontSize = 11.sp,
+                    color = if (items.isNotEmpty()) Brand.Muted else Brand.Danger
+                )
             }
         }
     }
@@ -2690,12 +2713,11 @@ fun IssueScreen(
                 .navigationBarsPadding()
                 .imePadding()
         ) {
-            // Layer 0：底层通栏群聊时间线（液态玻璃真实穿透采样源）
+            // Layer 0：底层通栏群聊时间线（内部铺实色画布底，杜绝普通文字区域透明度为 0 引起的锐字穿透重影）
             Box(
                 Modifier
                     .fillMaxSize()
-                    .background(Brand.CanvasWork)
-                    .liquidGlassBackdropSource(workBackdrop)
+                    .liquidGlassBackdropSource(workBackdrop, Brand.CanvasWork)
                     .pointerInput(Unit) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -3318,20 +3340,17 @@ fun IssueScreen(
                 }
             }
 
-            // 底缝防穿帮羽化：40dp 精确收口（56% 起贴胶囊底缘完全实色，杜绝切半文字从下缝露底）
-            Box(
-                Modifier
+            // ScrollEdgeEffect 柔和边界渐隐：56dp 柔和渐隐缓冲层防文字重影与下缝切半字
+            LiquidGlassScrollEdgeFade(
+                color = Brand.CanvasWork,
+                topEdge = false,
+                height = 56.dp,
+                solidEdgeFraction = 0.34f,
+                midAlpha = 0.34f,
+                modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .height(40.dp)
-                    .background(
-                        Brush.verticalGradient(
-                            0.00f to Color.Transparent,
-                            0.42f to Brand.CanvasWork.copy(alpha = 0.65f),
-                            0.56f to Brand.CanvasWork,
-                            1.00f to Brand.CanvasWork
-                        )
-                    )
+                    .height(56.dp)
             )
 
             // Layer 2：底部悬浮液态玻璃区（透明露底 + 居中液态玻璃回到底部圆钮 + 26dp 液态玻璃输入大胶囊）
@@ -3346,38 +3365,26 @@ fun IssueScreen(
                     exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { it / 2 },
                     modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 10.dp)
                 ) {
-                    val pillBg = when {
-                        hasMentionUnread -> Color(0xFF2B5CE6)
-                        hasUnreadNew -> Brand.Ink
-                        else -> Color.White
-                    }
                     Row(
                         Modifier
                             .animateContentSize(spring(dampingRatio = 0.82f, stiffness = 480f))
                             .height(36.dp)
                             .shadow(
-                                elevation = if (hasUnreadNew) 6.dp else 4.dp,
+                                elevation = if (hasUnreadNew) 5.dp else 4.dp,
                                 shape = RoundedCornerShape(18.dp),
                                 ambientColor = Color(0x141B2550),
                                 spotColor = Color(0x1E1B2550)
                             )
-                            .then(
-                                if (hasUnreadNew) {
-                                    Modifier
-                                        .clip(RoundedCornerShape(18.dp))
-                                        .background(pillBg)
-                                        .border(0.8.dp, Color(0x38FFFFFF), RoundedCornerShape(18.dp))
-                                } else {
-                                    Modifier.liquidGlassSurface(
-                                        backdrop = workBackdrop,
-                                        shape = RoundedCornerShape(18.dp),
-                                        cornerRadiusDp = 18.dp,
-                                        style = LiquidGlassStyle.ORB,
-                                        scrollTick = workGlassTick,
-                                        contentVersion = workGlassVer
-                                    )
-                                }
+                            .liquidGlassSurface(
+                                backdrop = workBackdrop,
+                                shape = RoundedCornerShape(18.dp),
+                                cornerRadiusDp = 18.dp,
+                                style = LiquidGlassStyle.ORB,
+                                scrollTick = workGlassTick,
+                                contentVersion = workGlassVer,
+                                tone = if (hasUnreadNew) LiquidGlassTone.NAVY_ACCENT else LiquidGlassTone.LIGHT
                             )
+                            .clip(RoundedCornerShape(18.dp))
                             .clickable {
                                 botView.tickHaptic()
                                 scope.launch {
@@ -3447,7 +3454,7 @@ fun IssueScreen(
                                 horizontalArrangement = Arrangement.spacedBy((-5).dp)
                             ) {
                                 unreadAuthors.forEach { (aName, aAvatar) ->
-                                    Box(Modifier.border(1.2.dp, pillBg, CircleShape)) {
+                                    Box(Modifier.border(1.2.dp, Color(0xCCFFFFFF), CircleShape)) {
                                         Avatar(aName, aAvatar, size = 17.dp)
                                     }
                                 }
@@ -3506,6 +3513,9 @@ fun IssueScreen(
                     squads = invocableSquads.map { MentionTarget("squad", it.id, it.name, it.avatarUrl) },
                     members = allWorkspaceMembers.filter { it.userId != myId }.map { MentionTarget("member", it.userId, it.name, it.avatarUrl) },
                     includeAll = true,
+                    glassBackdrop = workBackdrop,
+                    glassScrollTick = workGlassTick,
+                    glassContentVersion = workGlassVer,
                     onPick = { insertMention(it) },
                     onClose = {
                         showMentionPicker = false
@@ -3625,13 +3635,13 @@ fun IssueScreen(
                             )
                         }
                         Spacer(Modifier.weight(1f))
-                        // 极简图标停止钮：不抢右下角持续发送按钮，保持冰瓷浅底+冷靛方标克制调性
+                        // 极简液态玻璃停止钮：不抢右下角持续发送按钮，保持清透+冷靛方标克制调性
                         Box(
                             Modifier
                                 .size(28.dp)
+                                .shadow(2.5.dp, CircleShape, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
+                                .liquidGlassOverlay(CircleShape, 14.dp, LiquidGlassTone.LIGHT)
                                 .clip(CircleShape)
-                                .background(Color(0xFFEDF1FC))
-                                .border(0.75.dp, Color(0x282B4BE6), CircleShape)
                                 .clickable(enabled = !stopping) {
                                     pullView.tickHaptic()
                                     stopping = true
@@ -5056,12 +5066,12 @@ private fun ModeChip(text: String, selected: Boolean, onClick: () -> Unit) {
     Text(
         text,
         fontSize = 11.5.sp,
-        color = if (selected) Brand.Navy else Brand.Muted,
+        color = if (selected) Color.White else Brand.InkSoft,
         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
         modifier = Modifier
+            .shadow(if (selected) 3.dp else 2.dp, CircleShape, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
+            .liquidGlassOverlay(CircleShape, 14.dp, if (selected) LiquidGlassTone.NAVY_ACCENT else LiquidGlassTone.LIGHT)
             .clip(CircleShape)
-            .background(Color.White)
-            .border(0.8.dp, if (selected) Brand.Navy else Color(0xFFE2E6F0), CircleShape)
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 4.5.dp)
     )
@@ -6569,7 +6579,13 @@ private fun ActiveWorkDeckOverlay(
         }
 
         val sheetShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
-        Column(
+        val workDeckBackdrop = rememberLiquidGlassBackdrop()
+        val workDeckDensity = LocalDensity.current
+        var workDeckHeaderPx by remember { mutableIntStateOf(with(workDeckDensity) { 64.dp.roundToPx() }) }
+        val workDeckHeaderDp = with(workDeckDensity) { workDeckHeaderPx.toDp() }
+        val workDeckTick = { listState.firstVisibleItemIndex * 10000 + listState.firstVisibleItemScrollOffset }
+        val workDeckVer = groups.size * 19 + WorkCache.activeTasks.size * 7
+        Box(
             Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
@@ -6585,16 +6601,68 @@ private fun ActiveWorkDeckOverlay(
                 )
                 .navigationBarsPadding()
         ) {
-            // 顶部拖拽把手与标题栏
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .liquidGlassBackdropSource(workDeckBackdrop, Color(0xFFF4F5F9))
+            ) {
+                if (groups.isEmpty()) {
+                    Box(Modifier.fillMaxSize().padding(top = workDeckHeaderDp), contentAlignment = Alignment.Center) {
+                        Text("暂无活跃工作", fontSize = 13.5.sp, color = Brand.Subtle)
+                    }
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .nestedScroll(bodyPullDown),
+                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = workDeckHeaderDp + 4.dp, bottom = 18.dp),
+                        verticalArrangement = Arrangement.spacedBy(9.dp)
+                    ) {
+                        itemsIndexed(groups, key = { _, g -> g.rootIssueId.ifEmpty { g.key } }) { idx, g ->
+                            val rid = g.rootIssueId
+                            val act = WorkCache.activeTasks[rid]
+                            val childAct = g.memberIssueIds.firstNotNullOfOrNull { mid ->
+                                if (mid != rid) WorkCache.activeTasks[mid] else null
+                            } ?: WorkCache.childActiveTasks[rid]
+                            InboxCard(
+                                g = g,
+                                inProgress = rid in WorkCache.inProgressIssueIds ||
+                                    g.memberIssueIds.any { it in WorkCache.inProgressIssueIds } ||
+                                    g.activeSubCount > 0 ||
+                                    g.latest.issueStatus == "in_progress",
+                                activeTask = act,
+                                childActiveTask = childAct,
+                                phaseOffset = (idx * 0.27f) % 1f,
+                                muted = rid in mutedIssues,
+                                isCurrent = currentIssueId == rid || currentIssueId in g.memberIssueIds,
+                                cardStyle = true,
+                                onClick = { onSelectWork(g) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 顶部浮动液态玻璃把手里栏
             Column(
                 Modifier
+                    .align(Alignment.TopCenter)
                     .fillMaxWidth()
+                    .onSizeChanged { workDeckHeaderPx = it.height }
+                    .background(
+                        Brush.verticalGradient(
+                            0.00f to Color(0xFFF4F5F9),
+                            0.65f to Color(0xFFF4F5F9).copy(alpha = 0.88f),
+                            1.00f to Color.Transparent
+                        )
+                    )
                     .draggable(
                         orientation = Orientation.Vertical,
                         state = rememberDraggableState { dy -> onDragFraction(-dy / sheetHeightPx) },
                         onDragStopped = { vy -> onDragEnd(vy) }
                     )
-                    .padding(top = 10.dp, bottom = 10.dp, start = 18.dp, end = 14.dp)
+                    .padding(top = 10.dp, bottom = 12.dp, start = 18.dp, end = 14.dp)
             ) {
                 Box(
                     Modifier
@@ -6618,50 +6686,22 @@ private fun ActiveWorkDeckOverlay(
                     Spacer(Modifier.weight(1f))
                     Row(
                         Modifier
-                            .clip(RoundedCornerShape(8.dp))
+                            .shadow(2.5.dp, CircleShape, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
+                            .liquidGlassSurface(
+                                backdrop = workDeckBackdrop,
+                                shape = CircleShape,
+                                cornerRadiusDp = 16.dp,
+                                style = LiquidGlassStyle.ISLAND,
+                                scrollTick = workDeckTick,
+                                contentVersion = workDeckVer
+                            )
+                            .clip(CircleShape)
                             .clickable(onClick = onViewAll)
-                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("全部", fontSize = 13.sp, color = Brand.Muted)
-                        AppIcons.ChevronRight(Brand.Subtle, 14.dp)
-                    }
-                }
-            }
-
-            if (groups.isEmpty()) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("暂无活跃工作", fontSize = 13.5.sp, color = Brand.Subtle)
-                }
-            } else {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .nestedScroll(bodyPullDown),
-                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 18.dp),
-                    verticalArrangement = Arrangement.spacedBy(9.dp)
-                ) {
-                    itemsIndexed(groups, key = { _, g -> g.rootIssueId.ifEmpty { g.key } }) { idx, g ->
-                        val rid = g.rootIssueId
-                        val act = WorkCache.activeTasks[rid]
-                        val childAct = g.memberIssueIds.firstNotNullOfOrNull { mid ->
-                            if (mid != rid) WorkCache.activeTasks[mid] else null
-                        } ?: WorkCache.childActiveTasks[rid]
-                        InboxCard(
-                            g = g,
-                            inProgress = rid in WorkCache.inProgressIssueIds ||
-                                g.memberIssueIds.any { it in WorkCache.inProgressIssueIds } ||
-                                g.activeSubCount > 0 ||
-                                g.latest.issueStatus == "in_progress",
-                            activeTask = act,
-                            childActiveTask = childAct,
-                            phaseOffset = (idx * 0.27f) % 1f,
-                            muted = rid in mutedIssues,
-                            isCurrent = currentIssueId == rid || currentIssueId in g.memberIssueIds,
-                            cardStyle = true,
-                            onClick = { onSelectWork(g) }
-                        )
+                        Text("全部", fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = Brand.InkSoft)
+                        AppIcons.ChevronRight(Brand.InkSoft, 14.dp)
                     }
                 }
             }

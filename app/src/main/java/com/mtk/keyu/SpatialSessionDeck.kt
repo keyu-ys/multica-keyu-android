@@ -43,6 +43,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -369,95 +370,25 @@ internal fun SpatialSessionDeckOverlay(
                     } else Modifier
                 )
         ) {
-            Column(
+            val deckBackdrop = rememberLiquidGlassBackdrop()
+            val deckDensity = LocalDensity.current
+            var deckHeaderPx by remember { mutableIntStateOf(with(deckDensity) { 64.dp.roundToPx() }) }
+            val deckHeaderDp = with(deckDensity) { deckHeaderPx.toDp() }
+            val deckTick = { listState.firstVisibleItemIndex * 10000 + listState.firstVisibleItemScrollOffset }
+            val deckVer = orderedSessions.size * 17 + runningTasks.size * 7
+            Box(
                 Modifier
                     .fillMaxSize()
                     .navigationBarsPadding()
             ) {
-                // 顶部极简把手与标题行（支持直接向下拖拽收起）
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .pointerInput(isInteractive) {
-                            if (!isInteractive) return@pointerInput
-                            detectVerticalDragGestures(
-                                onVerticalDrag = { change, dragAmount ->
-                                    change.consume()
-                                    val next = (handleDragY.value + dragAmount).coerceAtLeast(0f)
-                                    scope.launch { handleDragY.snapTo(next) }
-                                },
-                                onDragEnd = {
-                                    if (handleDragY.value >= handleDismissPx) {
-                                        view.tickHaptic()
-                                        latestOnDismiss()
-                                    } else {
-                                        scope.launch {
-                                            handleDragY.animateTo(
-                                                0f,
-                                                spring(dampingRatio = 0.80f, stiffness = 460f)
-                                            )
-                                        }
-                                    }
-                                },
-                                onDragCancel = {
-                                    scope.launch {
-                                        handleDragY.animateTo(
-                                            0f,
-                                            spring(dampingRatio = 0.80f, stiffness = 460f)
-                                        )
-                                    }
-                                }
-                            )
-                        }
-                        .padding(top = 8.dp, bottom = 5.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Box(
-                        Modifier
-                            .width(34.dp)
-                            .height(3.5.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(Color(0xFFCFD4DF))
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(start = 16.dp, end = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            "活跃会话",
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Brand.Ink,
-                            letterSpacing = (-0.2).sp,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Text(
-                            "全部 ›",
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = Brand.Muted,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable {
-                                    view.tickHaptic()
-                                    onOpenClassicDrawer()
-                                }
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
-                    }
-                }
-
-                // 正向信息流：进行中置顶、最新向下自然延展，滚到顶继续下拉可直接丝滑收起
+                // 底层会话列表（真实不透明背景采样源）
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
+                        .fillMaxSize()
+                        .liquidGlassBackdropSource(deckBackdrop, Brand.CanvasWork)
                         .nestedScroll(listPullToDismiss),
-                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 3.dp, bottom = 14.dp),
+                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = deckHeaderDp + 4.dp, bottom = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
                     itemsIndexed(orderedSessions, key = { _, it -> it.id }) { idx, s ->
@@ -496,6 +427,100 @@ internal fun SpatialSessionDeckOverlay(
                                 view.tickHaptic(strong = true)
                                 onMarkReadOnly(s)
                             }
+                        )
+                    }
+                }
+
+                // 顶部悬浮把手与「全部 ›」液态玻璃岛
+                Column(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .onSizeChanged { deckHeaderPx = it.height }
+                        .background(
+                            Brush.verticalGradient(
+                                0.00f to Brand.CanvasWork,
+                                0.65f to Brand.CanvasWork.copy(alpha = 0.88f),
+                                1.00f to Color.Transparent
+                            )
+                        )
+                        .pointerInput(isInteractive) {
+                            if (!isInteractive) return@pointerInput
+                            detectVerticalDragGestures(
+                                onVerticalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    val next = (handleDragY.value + dragAmount).coerceAtLeast(0f)
+                                    scope.launch { handleDragY.snapTo(next) }
+                                },
+                                onDragEnd = {
+                                    if (handleDragY.value >= handleDismissPx) {
+                                        view.tickHaptic()
+                                        latestOnDismiss()
+                                    } else {
+                                        scope.launch {
+                                            handleDragY.animateTo(
+                                                0f,
+                                                spring(dampingRatio = 0.80f, stiffness = 460f)
+                                            )
+                                        }
+                                    }
+                                },
+                                onDragCancel = {
+                                    scope.launch {
+                                        handleDragY.animateTo(
+                                            0f,
+                                            spring(dampingRatio = 0.80f, stiffness = 460f)
+                                        )
+                                    }
+                                }
+                            )
+                        }
+                        .padding(top = 8.dp, bottom = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(
+                        Modifier
+                            .width(34.dp)
+                            .height(3.5.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(Color(0xFFCFD4DF))
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "活跃会话",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Brand.Ink,
+                            letterSpacing = (-0.2).sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            "全部 ›",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Brand.InkSoft,
+                            modifier = Modifier
+                                .shadow(2.5.dp, CircleShape, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
+                                .liquidGlassSurface(
+                                    backdrop = deckBackdrop,
+                                    shape = CircleShape,
+                                    cornerRadiusDp = 16.dp,
+                                    style = LiquidGlassStyle.ISLAND,
+                                    scrollTick = deckTick,
+                                    contentVersion = deckVer
+                                )
+                                .clip(CircleShape)
+                                .clickable {
+                                    view.tickHaptic()
+                                    onOpenClassicDrawer()
+                                }
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
                         )
                     }
                 }
