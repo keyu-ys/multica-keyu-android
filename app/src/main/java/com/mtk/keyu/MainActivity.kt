@@ -3214,6 +3214,7 @@ fun ChatHome(
             onDismissRequest = { showAgentSheet = false },
             sheetState = pickerSheetState,
             style = LiquidGlassSheetStyle.FLOATING_ISLAND,
+            maxHeightFraction = 0.56f,
         ) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
                 Row(
@@ -3243,8 +3244,7 @@ fun ChatHome(
                     Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0x99EEF2FA))
-                        .border(0.75.dp, Color(0xE8FFFFFF), RoundedCornerShape(12.dp))
+                        .background(Brand.Surface)
                         .padding(horizontal = 12.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -3292,7 +3292,7 @@ fun ChatHome(
                     }
                 } else {
                 LazyColumn(
-                    Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 440.dp),
+                    Modifier.fillMaxWidth().weight(1f, fill = false),
                     verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     items(sortedAgents, key = { it.id }) { a ->
@@ -3309,12 +3309,7 @@ fun ChatHome(
                             Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
-                                .then(
-                                    if (sel) Modifier
-                                        .background(Color(0xCCEEF2FC))
-                                        .border(0.75.dp, Color(0xF0FFFFFF), RoundedCornerShape(14.dp))
-                                    else Modifier
-                                )
+                                .background(if (sel) Brand.LavenderSoft else Color.Transparent)
                                 .clickable {
                                     showAgentSheet = false
                                     switchAgent(a.id)

@@ -71,7 +71,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -5668,6 +5667,7 @@ fun ShareCollabSheet(
         Column(
             Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 18.dp)
                 .padding(bottom = 22.dp)
         ) {
@@ -6490,7 +6490,7 @@ private fun ActiveWorkDeckOverlay(
             }
         }
 
-        val sheetShape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
+        val sheetShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
         val workDeckDensity = LocalDensity.current
         var workDeckHeaderPx by remember { mutableIntStateOf(with(workDeckDensity) { 64.dp.roundToPx() }) }
         val workDeckHeaderDp = with(workDeckDensity) { workDeckHeaderPx.toDp() }
@@ -6498,26 +6498,11 @@ private fun ActiveWorkDeckOverlay(
             Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .fillMaxHeight(0.72f)
+                .fillMaxHeight(0.56f)
                 .offset { IntOffset(0, sheetOffsetY) }
                 .shadow(20.dp, sheetShape, ambientColor = Color(0x28000000), spotColor = Color(0x28000000))
                 .clip(sheetShape)
                 .background(Color(0xFFF4F5F9))
-                .drawWithContent {
-                    drawContent()
-                    val rPx = 26.dp.toPx()
-                    drawLine(
-                        brush = Brush.horizontalGradient(
-                            0f to Color.Transparent,
-                            0.18f to Color.White.copy(alpha = 0.96f),
-                            0.82f to Color.White.copy(alpha = 0.96f),
-                            1f to Color.Transparent
-                        ),
-                        start = Offset(rPx, 1.dp.toPx()),
-                        end = Offset((size.width - rPx).coerceAtLeast(rPx), 1.dp.toPx()),
-                        strokeWidth = 1.dp.toPx()
-                    )
-                }
                 .then(
                     if (isInteractive) {
                         Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}

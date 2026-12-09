@@ -15,7 +15,6 @@ import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -1830,40 +1829,29 @@ private fun ReplyDigestSheet(
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
         LightDialogSystemBars()
-        val ctx = LocalContext.current
-        val hasWindowBlur = remember(ctx) { supportsDialogWindowBlur(ctx) }
         val dragRatio = (dragOffsetPx / maxSlidePx).coerceIn(0f, 1f)
-        val blurFraction = (enterAnim.value * (1f - dragRatio)).coerceIn(0f, 1f)
-        ApplyDialogWindowBlur(blurBehindDp = 9.dp, fraction = blurFraction)
-        val scrimColor = if (hasWindowBlur) {
-            Color(0xFF121930).copy(alpha = (0.22f * blurFraction).coerceIn(0f, 0.24f))
-        } else {
-            Color.Black.copy(alpha = (0.36f * blurFraction).coerceIn(0f, 0.40f))
-        }
+        val scrimAlpha = (0.28f * enterAnim.value * (1f - dragRatio)).coerceIn(0f, 0.30f)
         val sheetTranslateY = ((1f - enterAnim.value) * maxSlidePx + dragOffsetPx).coerceAtLeast(0f)
-        val sheetShape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
 
         Box(
             Modifier
                 .fillMaxSize()
-                .background(scrimColor)
+                .background(Color(0xFF0C0D10).copy(alpha = scrimAlpha))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = { dismissSmooth() }
                 )
         ) {
-            // 约 78% 屏高：顶部液态玻璃光棱帽 + 杂志留白高对比白纸芯
+            // 半屏略多（58% 屏高）：规整贴底通栏纯白抽屉，单手易操作兼顾杂志留白阅读
             Column(
                 Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .padding(horizontal = 6.dp)
-                    .fillMaxHeight(0.78f)
+                    .fillMaxHeight(0.58f)
                     .offset { IntOffset(0, sheetTranslateY.roundToInt()) }
-                    .shadow(16.dp, sheetShape, ambientColor = Color(0x22141C3A), spotColor = Color(0x2E141C3A))
-                    .liquidGlassSheetShell(sheetShape, 26.dp, tallReader = true)
-                    .clip(sheetShape)
+                    .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
+                    .background(Color.White)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -1888,10 +1876,10 @@ private fun ReplyDigestSheet(
                 ) {
                     Box(
                         Modifier
-                            .width(38.dp)
+                            .width(36.dp)
                             .height(4.dp)
                             .clip(CircleShape)
-                            .background(Color(0x301B2550))
+                            .background(Color(0xFFD0D4E0))
                     )
                 }
 
@@ -2065,23 +2053,14 @@ internal fun TaskOriginDetailSheet(
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
         LightDialogSystemBars()
-        val ctx = LocalContext.current
-        val hasWindowBlur = remember(ctx) { supportsDialogWindowBlur(ctx) }
         val dragRatio = (dragOffsetPx / maxSlidePx).coerceIn(0f, 1f)
-        val blurFraction = (enterAnim.value * (1f - dragRatio)).coerceIn(0f, 1f)
-        ApplyDialogWindowBlur(blurBehindDp = 9.dp, fraction = blurFraction)
-        val scrimColor = if (hasWindowBlur) {
-            Color(0xFF121930).copy(alpha = (0.22f * blurFraction).coerceIn(0f, 0.24f))
-        } else {
-            Color.Black.copy(alpha = (0.36f * blurFraction).coerceIn(0f, 0.40f))
-        }
+        val scrimAlpha = (0.28f * enterAnim.value * (1f - dragRatio)).coerceIn(0f, 0.30f)
         val sheetTranslateY = ((1f - enterAnim.value) * maxSlidePx + dragOffsetPx).coerceAtLeast(0f)
-        val sheetShape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
 
         Box(
             Modifier
                 .fillMaxSize()
-                .background(scrimColor)
+                .background(Color(0xFF0C0D10).copy(alpha = scrimAlpha))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -2092,12 +2071,10 @@ internal fun TaskOriginDetailSheet(
                 Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .padding(horizontal = 6.dp)
-                    .fillMaxHeight(0.78f)
+                    .fillMaxHeight(0.58f)
                     .offset { IntOffset(0, sheetTranslateY.roundToInt()) }
-                    .shadow(16.dp, sheetShape, ambientColor = Color(0x22141C3A), spotColor = Color(0x2E141C3A))
-                    .liquidGlassSheetShell(sheetShape, 26.dp, tallReader = true)
-                    .clip(sheetShape)
+                    .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
+                    .background(Color.White)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -2121,10 +2098,10 @@ internal fun TaskOriginDetailSheet(
                 ) {
                     Box(
                         Modifier
-                            .width(38.dp)
+                            .width(36.dp)
                             .height(4.dp)
                             .clip(CircleShape)
-                            .background(Color(0x301B2550))
+                            .background(Color(0xFFD0D4E0))
                     )
                 }
 

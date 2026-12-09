@@ -492,16 +492,31 @@ fun AgentSettingsSheet(
         onDismissRequest = { if (!saving) onDismiss() },
         sheetState = sheetState,
         style = LiquidGlassSheetStyle.TALL_READER,
+        showDragHandle = false,
+        containerColor = SheetCanvas,
+        maxHeightFraction = 0.58f,
     ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .heightIn(max = 680.dp)
-        ) {
-            // 玻璃顶帽精致顶栏：聚焦当前智能体
+        Column(Modifier.fillMaxWidth()) {
+            // 纯白一体顶部把手 + 精致顶栏：聚焦当前智能体
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .background(Color.White)
+                    .padding(top = 10.dp, bottom = 6.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    Modifier
+                        .width(36.dp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFD0D4E0))
+                )
+            }
             Row(
                 Modifier
                     .fillMaxWidth()
+                    .background(Color.White)
                     .padding(start = 16.dp, end = 14.dp, top = 4.dp, bottom = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1138,7 +1153,7 @@ fun AgentSettingsSheet(
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .background(Color(0xEBFFFFFF))
+                        .background(Color.White)
                 ) {
                     HorizontalDivider(color = Brand.Border, thickness = 0.6.dp)
                     if (saveError.isNotEmpty()) {
@@ -1335,14 +1350,12 @@ internal fun SheetGroupLabel(text: String) {
 
 @Composable
 internal fun SheetCard(content: @Composable ColumnScope.() -> Unit) {
-    val shape = RoundedCornerShape(16.dp)
     Column(
         Modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(Color(0xD9FFFFFF))
-            .border(0.8.dp, Color(0xEBFFFFFF), shape)
-            .border(0.5.dp, Color(0x141B2550), shape)
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color.White)
+            .border(0.6.dp, Brand.Border, RoundedCornerShape(16.dp))
             .padding(horizontal = 15.dp, vertical = 13.dp),
         content = content
     )

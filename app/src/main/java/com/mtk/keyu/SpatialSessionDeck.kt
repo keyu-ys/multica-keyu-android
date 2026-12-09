@@ -53,7 +53,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -343,12 +342,12 @@ internal fun SpatialSessionDeckOverlay(
                 )
         )
 
-        // 底部生长 72% 纸雾浮层（高度可控，顶部第一条卡即落在单手舒适区）
+        // 底部生长半屏（56%）纸雾浮层（高度可控，单手拇指舒适区）
         Box(
             Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .fillMaxHeight(0.72f)
+                .fillMaxHeight(0.56f)
                 .onSizeChanged { if (it.height > 0) sheetHeightPx = it.height.toFloat() }
                 .graphicsLayer {
                     translationY = (1f - p) * sheetHeightPx + handleDragY.value
@@ -361,21 +360,6 @@ internal fun SpatialSessionDeckOverlay(
                 )
                 .clip(sheetShape)
                 .background(Brand.CanvasWork)
-                .drawWithContent {
-                    drawContent()
-                    val rPx = 26.dp.toPx()
-                    drawLine(
-                        brush = Brush.horizontalGradient(
-                            0f to Color.Transparent,
-                            0.18f to Color.White.copy(alpha = 0.96f),
-                            0.82f to Color.White.copy(alpha = 0.96f),
-                            1f to Color.Transparent
-                        ),
-                        start = Offset(rPx, 1.dp.toPx()),
-                        end = Offset((size.width - rPx).coerceAtLeast(rPx), 1.dp.toPx()),
-                        strokeWidth = 1.dp.toPx()
-                    )
-                }
                 .then(
                     if (isInteractive) {
                         Modifier.clickable(

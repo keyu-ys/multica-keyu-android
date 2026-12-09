@@ -720,11 +720,11 @@ private fun RadarChaptersSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         style = LiquidGlassSheetStyle.FLOATING_ISLAND,
+        maxHeightFraction = 0.56f,
     ) {
         Column(
             Modifier
                 .fillMaxWidth()
-                .heightIn(max = 520.dp)
                 .padding(bottom = 14.dp)
         ) {
             if (filterItems.size >= 2) {
