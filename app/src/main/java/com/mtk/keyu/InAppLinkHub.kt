@@ -1793,21 +1793,13 @@ fun InAppBrowserDialog(
                     Modifier
                         .fillMaxWidth()
                         .background(Color.White)
-                        .padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 7.dp),
+                        .padding(start = 4.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
-                        Modifier
-                            .size(36.dp)
-                            .shadow(2.5.dp, CircleShape, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
-                            .liquidGlassOverlay(CircleShape, 18.dp, LiquidGlassTone.LIGHT)
-                            .clip(CircleShape)
-                            .clickable(onClick = onDismiss),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Default.Close, "关闭", tint = Brand.Ink, modifier = Modifier.size(19.dp))
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(40.dp)) {
+                        Icon(Icons.Default.Close, "关闭", tint = Brand.Ink, modifier = Modifier.size(21.dp))
                     }
-                    Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                    Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
                         val host = hostLabelOfUrl(currentUrl)
                         val displayTitle = pageTitle.ifBlank { host.ifBlank { "网页" } }
                         Text(
@@ -1834,16 +1826,8 @@ fun InAppBrowserDialog(
                         }
                     }
                     Box {
-                        Box(
-                            Modifier
-                                .size(36.dp)
-                                .shadow(2.5.dp, CircleShape, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
-                                .liquidGlassOverlay(CircleShape, 18.dp, LiquidGlassTone.LIGHT)
-                                .clip(CircleShape)
-                                .clickable { showMoreMenu = true },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Default.MoreVert, "更多", tint = Brand.InkSoft, modifier = Modifier.size(19.dp))
+                        IconButton(onClick = { showMoreMenu = true }, modifier = Modifier.size(40.dp)) {
+                            Icon(Icons.Default.MoreVert, "更多", tint = Brand.InkSoft, modifier = Modifier.size(20.dp))
                         }
                         DropdownMenu(
                             expanded = showMoreMenu,

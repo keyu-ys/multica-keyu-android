@@ -238,6 +238,7 @@ object FloatPanelOverlay {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
+            applySystemBlurBehind(ctx, 24)
         }
         runCatching {
             wm.addView(container, lp)
@@ -257,6 +258,16 @@ object FloatPanelOverlay {
         owner?.onDestroy()
         owner = null
         if (AppState.overlayVisible) AppState.overlayVisible = false
+    }
+
+    private fun WindowManager.LayoutParams.applySystemBlurBehind(ctx: Context, radiusDp: Int) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val wm = ctx.getSystemService(WindowManager::class.java)
+            if (wm?.isCrossWindowBlurEnabled == true) {
+                flags = flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+                blurBehindRadius = (radiusDp * ctx.resources.displayMetrics.density).toInt()
+            }
+        }
     }
 
     fun dismissAll(ctx: Context) {
@@ -353,13 +364,13 @@ private fun FloatHubContent(
                 .align(if (anchorRight) Alignment.TopEnd else Alignment.TopStart)
                 .padding(top = topPad, start = 16.dp, end = 16.dp)
         ) {
+            val panelShape = RoundedCornerShape(24.dp)
             Column(
                 Modifier
                     .width(276.dp)
-                    .shadow(18.dp, RoundedCornerShape(22.dp))
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(Color(0xF613151B))
-                    .border(0.8.dp, Color(0x22FFFFFF), RoundedCornerShape(22.dp))
+                    .shadow(20.dp, panelShape, ambientColor = Color(0x45000000), spotColor = Color(0x55000000))
+                    .liquidGlassOverlay(panelShape, 24.dp, LiquidGlassTone.DARK)
+                    .clip(panelShape)
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                     .padding(13.dp)
             ) {
@@ -1638,13 +1649,13 @@ private fun CompletionBubbleOverlay(
             enter = fadeIn(tween(170)) + scaleIn(spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium), initialScale = 0.88f),
             exit = fadeOut(tween(120))
         ) {
+            val bubbleShape = RoundedCornerShape(24.dp)
             Column(
                 Modifier
                     .width(296.dp)
-                    .shadow(18.dp, RoundedCornerShape(22.dp))
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(Color.White)
-                    .border(0.6.dp, Brand.Border, RoundedCornerShape(22.dp))
+                    .shadow(18.dp, bubbleShape, ambientColor = Color(0x261B2550), spotColor = Color(0x321B2550))
+                    .liquidGlassOverlay(bubbleShape, 24.dp, LiquidGlassTone.LIGHT)
+                    .clip(bubbleShape)
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                     .padding(16.dp)
             ) {
@@ -1717,12 +1728,12 @@ private fun TopStatusBanner(title: String, subtitle: String, onDone: () -> Unit)
             enter = slideInVertically(tween(200)) { -it } + fadeIn(tween(160)),
             exit = slideOutVertically(tween(160)) { -it } + fadeOut(tween(140))
         ) {
+            val bannerShape = RoundedCornerShape(999.dp)
             Row(
                 Modifier
-                    .shadow(14.dp, RoundedCornerShape(999.dp))
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(Color(0xF613151B))
-                    .border(0.7.dp, Color(0x24FFFFFF), RoundedCornerShape(999.dp))
+                    .shadow(14.dp, bannerShape, ambientColor = Color(0x38000000), spotColor = Color(0x48000000))
+                    .liquidGlassOverlay(bannerShape, 24.dp, LiquidGlassTone.DARK)
+                    .clip(bannerShape)
                     .padding(horizontal = 15.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {

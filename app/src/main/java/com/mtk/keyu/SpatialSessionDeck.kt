@@ -504,23 +504,14 @@ internal fun SpatialSessionDeckOverlay(
                             "全部 ›",
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.Medium,
-                            color = Brand.InkSoft,
+                            color = Brand.Muted,
                             modifier = Modifier
-                                .shadow(2.5.dp, CircleShape, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
-                                .liquidGlassSurface(
-                                    backdrop = deckBackdrop,
-                                    shape = CircleShape,
-                                    cornerRadiusDp = 16.dp,
-                                    style = LiquidGlassStyle.ISLAND,
-                                    scrollTick = deckTick,
-                                    contentVersion = deckVer
-                                )
-                                .clip(CircleShape)
+                                .clip(RoundedCornerShape(8.dp))
                                 .clickable {
                                     view.tickHaptic()
                                     onOpenClassicDrawer()
                                 }
-                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
                 }

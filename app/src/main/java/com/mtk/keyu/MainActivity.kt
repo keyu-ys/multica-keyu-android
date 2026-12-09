@@ -2051,7 +2051,7 @@ fun ChatHome(
                 }
             }
 
-            // Layer 1：智能体切换「独立悬浮玻璃岛」（紧贴主顶栏下方无白边刀切，胶囊间完全通透）
+            // Layer 1：顶部智能体行（去圆框去分块，融入统一整洁柔幕，液态玻璃聚焦底部操作区）
             Column(
                 Modifier
                     .align(Alignment.TopCenter)
@@ -2062,7 +2062,14 @@ fun ChatHome(
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .padding(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 8.dp),
+                        .background(
+                            Brush.verticalGradient(
+                                0.00f to Brand.CanvasChat,
+                                0.78f to Brand.CanvasChat.copy(alpha = 0.96f),
+                                1.00f to Color.Transparent
+                            )
+                        )
+                        .padding(start = 14.dp, end = 10.dp, top = 2.dp, bottom = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -2070,30 +2077,21 @@ fun ChatHome(
                         Modifier
                             .weight(1f, fill = false)
                             .height(32.dp)
-                            .shadow(3.5.dp, CircleShape, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
-                            .liquidGlassSurface(
-                                backdrop = chatBackdrop,
-                                shape = CircleShape,
-                                cornerRadiusDp = 16.dp,
-                                style = LiquidGlassStyle.ISLAND,
-                                scrollTick = chatGlassTick,
-                                contentVersion = chatGlassVer
-                            )
                             .clip(CircleShape)
                             .clickable { dismissKeyboard(); showAgentSheet = true }
-                            .padding(start = 5.dp, end = 9.dp),
+                            .padding(start = 2.dp, end = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         AgentAvatar(
                             agent = currentAgent,
                             fallbackName = currentAgent?.name ?: "M",
                             size = 22.dp,
-                            badgeSurfaceColor = Color.White
+                            badgeSurfaceColor = Brand.CanvasChat
                         )
                         Spacer(Modifier.width(7.dp))
                         Text(
                             agentName,
-                            fontSize = 13.5.sp,
+                            fontSize = 14.sp,
                             fontWeight = FontWeight.Medium,
                             color = Brand.Ink,
                             maxLines = 1,
@@ -2102,7 +2100,7 @@ fun ChatHome(
                             modifier = Modifier.weight(1f, fill = false)
                         )
                         Spacer(Modifier.width(2.dp))
-                        Icon(Icons.Default.KeyboardArrowDown, null, tint = Brand.InkSoft, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.KeyboardArrowDown, null, tint = Brand.Subtle, modifier = Modifier.size(16.dp))
                     }
                     if (currentAgent != null) {
                         Spacer(Modifier.width(8.dp))
@@ -2110,9 +2108,7 @@ fun ChatHome(
                         AgentSettingsIconButton(
                             agent = currentAgent,
                             runtime = curRt,
-                            glassBackdrop = chatBackdrop,
-                            glassScrollTick = chatGlassTick,
-                            glassContentVersion = chatGlassVer,
+                            naked = true,
                             onClick = {
                                 dismissKeyboard()
                                 settingsAgentId = currentAgent.id
@@ -2706,56 +2702,28 @@ fun ChatHome(
             }
             }
 
-            // 主顶栏悬浮玻璃岛（≡ | 聊天·工作 | ✎ / 全部已读）：全屏贯通聊天/工作底层滚动流
+            // 主顶栏：彻底去圆框回归裸图标与纯净柔幕，与次行无缝融为整体
             run {
-                val activeTopBackdrop = if (pagerState.currentPage == 1) workInboxBackdrop else chatBackdrop
-                val activeTopTick = if (pagerState.currentPage == 1) workInboxGlassTick else chatGlassTick
-                val activeTopVer = if (pagerState.currentPage == 1) workInboxGlassVer else chatGlassVer
                 val activeEdgeColor = if (pagerState.currentPage == 1) Color.White else Brand.CanvasChat
-                LiquidGlassScrollEdgeFade(
-                    color = activeEdgeColor,
-                    topEdge = true,
-                    height = mainTopBarDp + 14.dp,
-                    solidEdgeFraction = 0.44f,
-                    midAlpha = 0.42f,
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .height(mainTopBarDp + 14.dp)
-                )
                 Box(
                     Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
+                        .background(activeEdgeColor)
                         .onSizeChanged { mainTopBarPx = it.height }
                         .statusBarsPadding()
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { dismissKeyboard() }
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .padding(horizontal = 6.dp, vertical = 6.dp)
                 ) {
                         Box(Modifier.align(Alignment.CenterStart)) {
-                            Box(
-                                Modifier
-                                    .size(38.dp)
-                                    .shadow(3.5.dp, CircleShape, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
-                                    .liquidGlassSurface(
-                                        backdrop = activeTopBackdrop,
-                                        shape = CircleShape,
-                                        cornerRadiusDp = 19.dp,
-                                        style = LiquidGlassStyle.ORB,
-                                        scrollTick = activeTopTick,
-                                        contentVersion = activeTopVer
-                                    )
-                                    .clip(CircleShape)
-                                    .clickable { dismissKeyboard(); scope.launch { drawer.open() } },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                AppIcons.MenuLines(Brand.Ink, 20.dp)
+                            IconButton(onClick = { dismissKeyboard(); scope.launch { drawer.open() } }) {
+                                AppIcons.MenuLines(Brand.Ink, 21.dp)
                             }
                             if (unreadSessions > 0) {
                                 Box(
                                     Modifier
                                         .align(Alignment.TopEnd)
-                                        .padding(top = 5.dp, end = 5.dp)
+                                        .padding(top = 11.dp, end = 10.dp)
                                         .size(7.dp)
                                         .clip(CircleShape)
                                         .background(Brand.Navy)
@@ -2770,9 +2738,6 @@ fun ChatHome(
                                 progress = pagerProgress,
                                 cornerRadius = 19.dp,
                                 pad = 3.dp,
-                                glassBackdrop = activeTopBackdrop,
-                                glassScrollTick = activeTopTick,
-                                glassContentVersion = activeTopVer,
                                 left = {
                                     Row(
                                         Modifier
@@ -2842,66 +2807,27 @@ fun ChatHome(
 
                         Row(Modifier.align(Alignment.CenterEnd), verticalAlignment = Alignment.CenterVertically) {
                             if (tab == "work") {
-                                Box(
-                                    Modifier
-                                        .height(36.dp)
-                                        .shadow(3.5.dp, CircleShape, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
-                                        .liquidGlassSurface(
-                                            backdrop = activeTopBackdrop,
-                                            shape = CircleShape,
-                                            cornerRadiusDp = 18.dp,
-                                            style = LiquidGlassStyle.ISLAND,
-                                            scrollTick = activeTopTick,
-                                            contentVersion = activeTopVer
-                                        )
-                                        .clip(CircleShape)
-                                        .clickable {
-                                            scope.launch {
-                                                io { api.markAllInboxRead() }.onSuccess {
-                                                    val next = WorkCache.items.map { it.copy(read = true) }
-                                                    WorkCache.setInbox(scopeKey, next)
-                                                    AppState.workUnread.intValue = 0
-                                                    workRefreshKey++
-                                                    AppState.showToast("已全部标为已读")
-                                                }
-                                            }
+                                TextButton(onClick = {
+                                    scope.launch {
+                                        io { api.markAllInboxRead() }.onSuccess {
+                                            val next = WorkCache.items.map { it.copy(read = true) }
+                                            WorkCache.setInbox(scopeKey, next)
+                                            AppState.workUnread.intValue = 0
+                                            workRefreshKey++
+                                            AppState.showToast("已全部标为已读")
                                         }
-                                        .padding(horizontal = 12.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        "全部已读",
-                                        fontSize = 12.5.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = Brand.Navy,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
-                                    )
+                                    }
+                                }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                    Text("全部已读", fontSize = 12.5.sp, color = Brand.Navy, maxLines = 1, softWrap = false)
                                 }
                             } else {
-                                Box(
-                                    Modifier
-                                        .size(38.dp)
-                                        .shadow(3.5.dp, CircleShape, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
-                                        .liquidGlassSurface(
-                                            backdrop = activeTopBackdrop,
-                                            shape = CircleShape,
-                                            cornerRadiusDp = 19.dp,
-                                            style = LiquidGlassStyle.ORB,
-                                            scrollTick = activeTopTick,
-                                            contentVersion = activeTopVer
-                                        )
-                                        .clip(CircleShape)
-                                        .clickable { newChat() },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    AppIcons.NewChat(Brand.Ink, 19.dp)
+                                IconButton(onClick = { newChat() }) {
+                                    AppIcons.NewChat(Brand.Ink, 20.dp)
                                 }
                             }
                         }
-                    }
                 }
+            }
             }
 
             // 方案 1 底部生长 75% 浮层（zIndex 在原聊天之上，升起时原聊天微微缩小退在上方 25%）

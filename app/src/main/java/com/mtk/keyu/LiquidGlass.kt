@@ -310,8 +310,8 @@ private fun DrawScope.drawCrystalTintAndRim(
         )
         LiquidGlassTone.DARK -> Brush.linearGradient(
             colors = listOf(
-                Color(0xFF141824).copy(alpha = if (hasBackdrop) 0.76f else 0.88f),
-                Color(0xFF1E2436).copy(alpha = if (hasBackdrop) 0.66f else 0.82f)
+                Color(0xFF12151F).copy(alpha = if (hasBackdrop) 0.78f else 0.88f),
+                Color(0xFF1C2234).copy(alpha = if (hasBackdrop) 0.68f else 0.82f)
             ),
             start = Offset.Zero,
             end = Offset(w, h)

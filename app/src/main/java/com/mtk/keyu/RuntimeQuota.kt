@@ -682,25 +682,17 @@ fun RuntimeQuotaScreen(
             .systemBarsPadding()
     ) {
         Column(Modifier.fillMaxSize()) {
-            // 极简 3 元素液态玻璃悬浮顶栏
+            // 极简 3 元素顶栏（去圆框回归裸图标与整洁一体）
             Row(
                 Modifier
                     .fillMaxWidth()
                     .height(56.dp)
-                    .padding(horizontal = 14.dp),
+                    .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Box(
-                    Modifier
-                        .size(36.dp)
-                        .shadow(3.dp, CircleShape, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
-                        .liquidGlassOverlay(CircleShape, 18.dp, LiquidGlassTone.LIGHT)
-                        .clip(CircleShape)
-                        .clickable(onClick = onBack),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Brand.Ink, modifier = Modifier.size(19.dp))
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Brand.Ink)
                 }
 
                 if (currentMachine == null) {
@@ -710,19 +702,16 @@ fun RuntimeQuotaScreen(
                         fontWeight = FontWeight.Bold,
                         color = Brand.Ink,
                     )
-                    Spacer(Modifier.size(36.dp))
+                    Spacer(Modifier.size(48.dp))
                 } else {
                     Row(
                         Modifier
-                            .height(36.dp)
-                            .shadow(3.dp, CircleShape, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
-                            .liquidGlassOverlay(CircleShape, 18.dp, LiquidGlassTone.LIGHT)
                             .clip(CircleShape)
                             .clickable {
                                 view.tickHaptic()
                                 sheetOpen = true
                             }
-                            .padding(horizontal = 13.dp),
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
@@ -734,7 +723,7 @@ fun RuntimeQuotaScreen(
                         )
                         Text(
                             currentMachine.name,
-                            fontSize = 15.sp,
+                            fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
                             color = Brand.Ink,
                             maxLines = 1,
@@ -754,29 +743,24 @@ fun RuntimeQuotaScreen(
                                 style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
                             )
                         }
-                        Text("▾", fontSize = 11.sp, color = Brand.InkSoft)
+                        Text("▾", fontSize = 11.sp, color = Color(0xFF8A92A6))
                     }
 
-                    Box(
-                        Modifier
-                            .size(36.dp)
-                            .shadow(3.dp, CircleShape, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
-                            .liquidGlassOverlay(CircleShape, 18.dp, LiquidGlassTone.LIGHT)
-                            .clip(CircleShape)
-                            .clickable(enabled = !refreshing) {
-                                view.tickHaptic()
-                                refreshMachine(currentMachine, force = true)
-                            },
-                        contentAlignment = Alignment.Center
+                    IconButton(
+                        enabled = !refreshing,
+                        onClick = {
+                            view.tickHaptic()
+                            refreshMachine(currentMachine, force = true)
+                        }
                     ) {
                         if (refreshing) {
                             CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
+                                modifier = Modifier.size(18.dp),
                                 strokeWidth = 2.dp,
                                 color = Brand.Navy
                             )
                         } else {
-                            Icon(Icons.Default.Refresh, "刷新", tint = Brand.InkSoft, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Default.Refresh, "刷新", tint = Brand.InkSoft)
                         }
                     }
                 }

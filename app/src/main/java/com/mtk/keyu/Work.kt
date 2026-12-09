@@ -788,23 +788,27 @@ fun WorkInbox(
             }
         }
 
-        // 悬浮「与我相关 / 全部」液态玻璃过滤条（紧贴主顶栏下方，下方列表贯通滚动）
+        // 顶栏下方统一柔幕过滤条（紧贴主顶栏下方无割裂，下方列表顺滑柔隐进入）
         Row(
             Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
                 .padding(top = topOverlayPadding)
                 .onSizeChanged { filterBarPx = it.height }
-                .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 8.dp),
+                .background(
+                    Brush.verticalGradient(
+                        0.00f to Color.White,
+                        0.78f to Color.White.copy(alpha = 0.96f),
+                        1.00f to Color.Transparent
+                    )
+                )
+                .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             SpringDualPill(
                 progress = filterProgress,
                 cornerRadius = 17.dp,
                 pad = 2.5.dp,
-                glassBackdrop = glassBackdrop,
-                glassScrollTick = workListTick,
-                glassContentVersion = workListVer,
                 left = {
                     Text(
                         "与我相关",
@@ -3050,7 +3054,7 @@ fun IssueScreen(
                 }
             }
 
-            // Layer 1：顶部极简 4 元素「独立悬浮玻璃岛」（纯净顶缘羽化保标题与状态栏洁净，左右键各成水晶岛）
+            // Layer 1：顶部极简 4 元素柔幕顶栏（去圆框回归裸图标与纯净柔幕，液态玻璃聚焦底部操作区）
             Column(
                 Modifier
                     .align(Alignment.TopCenter)
@@ -3063,30 +3067,23 @@ fun IssueScreen(
                         .background(
                             Brush.verticalGradient(
                                 0.00f to Brand.CanvasWork,
-                                0.76f to Brand.CanvasWork.copy(alpha = 0.96f),
-                                0.90f to Brand.CanvasWork.copy(alpha = 0.68f),
+                                0.78f to Brand.CanvasWork.copy(alpha = 0.96f),
+                                0.92f to Brand.CanvasWork.copy(alpha = 0.68f),
                                 1.00f to Color.Transparent
                             )
                         )
                         .statusBarsPadding()
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { dismissKeyboard() }
-                        .padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 8.dp),
+                        .padding(start = 4.dp, end = 10.dp, top = 6.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (returnFlowSpecState != null) {
                         Row(
                             Modifier
-                                .height(36.dp)
-                                .shadow(3.5.dp, CircleShape, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
-                                .liquidGlassSurface(
-                                    backdrop = workBackdrop,
-                                    shape = CircleShape,
-                                    cornerRadiusDp = 18.dp,
-                                    style = LiquidGlassStyle.ISLAND,
-                                    scrollTick = workGlassTick,
-                                    contentVersion = workGlassVer
-                                )
+                                .padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 4.dp)
                                 .clip(CircleShape)
+                                .background(Color(0xFFEEF2FF))
+                                .border(0.8.dp, Color(0xFF3B5BFF).copy(alpha = 0.28f), CircleShape)
                                 .clickable {
                                     rootView.tickHaptic()
                                     dismissKeyboard()
@@ -3096,7 +3093,7 @@ fun IssueScreen(
                                     returnFlowSpecState = null
                                     showRoundtable = true
                                 }
-                                .padding(horizontal = 11.dp),
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
@@ -3115,26 +3112,11 @@ fun IssueScreen(
                             )
                         }
                     } else {
-                        Box(
-                            Modifier
-                                .size(36.dp)
-                                .shadow(3.5.dp, CircleShape, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
-                                .liquidGlassSurface(
-                                    backdrop = workBackdrop,
-                                    shape = CircleShape,
-                                    cornerRadiusDp = 18.dp,
-                                    style = LiquidGlassStyle.ORB,
-                                    scrollTick = workGlassTick,
-                                    contentVersion = workGlassVer
-                                )
-                                .clip(CircleShape)
-                                .clickable { dismissKeyboard(); onBack() },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Brand.Ink, modifier = Modifier.size(19.dp))
+                        IconButton(onClick = { dismissKeyboard(); onBack() }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Brand.Ink)
                         }
                     }
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(4.dp))
                     Row(
                         Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically
@@ -3195,136 +3177,81 @@ fun IssueScreen(
                         } else 0f
                         Row(
                             Modifier
-                                .height(36.dp)
-                                .shadow(3.5.dp, CircleShape, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
-                                .liquidGlassSurface(
-                                    backdrop = workBackdrop,
-                                    shape = CircleShape,
-                                    cornerRadiusDp = 18.dp,
-                                    style = LiquidGlassStyle.ISLAND,
-                                    scrollTick = workGlassTick,
-                                    contentVersion = workGlassVer
-                                )
+                                .graphicsLayer {
+                                    scaleX = stackScale
+                                    scaleY = stackScale
+                                }
                                 .clip(CircleShape)
-                                .padding(start = 6.dp, end = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .clickable(
+                                    interactionSource = stackInteraction,
+                                    indication = null
+                                ) {
+                                    rootView.tickHaptic()
+                                    dismissKeyboard()
+                                    if (workDeckOpen) closeWorkDeck()
+                                    showDrawer = false
+                                    showRoundtable = true
+                                }
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy((-6).dp)
                         ) {
-                            Row(
-                                Modifier
-                                    .graphicsLayer {
-                                        scaleX = stackScale
-                                        scaleY = stackScale
-                                    }
-                                    .clip(CircleShape)
-                                    .clickable(
-                                        interactionSource = stackInteraction,
-                                        indication = null
+                            stack.forEachIndexed { idx, p ->
+                                Box {
+                                    Box(
+                                        Modifier.border(
+                                            width = 1.6.dp,
+                                            color = if (roundtableLive && idx == 0) Color(0xFF3B5BFF).copy(alpha = livePulse) else Color.White,
+                                            shape = CircleShape
+                                        )
                                     ) {
-                                        rootView.tickHaptic()
-                                        dismissKeyboard()
-                                        if (workDeckOpen) closeWorkDeck()
-                                        showDrawer = false
-                                        showRoundtable = true
-                                    }
-                                    .padding(horizontal = 4.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy((-6).dp)
-                            ) {
-                                stack.forEachIndexed { idx, p ->
-                                    Box {
-                                        Box(
-                                            Modifier.border(
-                                                width = 1.6.dp,
-                                                color = if (roundtableLive && idx == 0) Color(0xFF3B5BFF).copy(alpha = livePulse) else Color.White,
-                                                shape = CircleShape
-                                            )
-                                        ) {
-                                            if (idx == stack.lastIndex) {
-                                                Avatar(p.name, p.avatarUrl, size = 23.dp)
-                                            } else {
-                                                ActorAvatar(p.type, p.id, p.name, p.avatarUrl, size = 23.dp)
-                                            }
-                                        }
                                         if (idx == stack.lastIndex) {
-                                            Box(
-                                                Modifier
-                                                    .align(Alignment.BottomEnd)
-                                                    .size(12.dp)
-                                                    .clip(CircleShape)
-                                                    .background(Color.White)
-                                                    .padding(1.dp)
-                                                    .clip(CircleShape)
-                                                    .background(Color(0xFFEEF2FF)),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Image(
-                                                    painter = painterResource(R.drawable.ic_rt_flow),
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(8.5.dp)
-                                                )
-                                            }
+                                            Avatar(p.name, p.avatarUrl, size = 23.dp)
+                                        } else {
+                                            ActorAvatar(p.type, p.id, p.name, p.avatarUrl, size = 23.dp)
+                                        }
+                                    }
+                                    if (idx == stack.lastIndex) {
+                                        Box(
+                                            Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .size(12.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.White)
+                                                .padding(1.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0xFFEEF2FF)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Image(
+                                                painter = painterResource(R.drawable.ic_rt_flow),
+                                                contentDescription = null,
+                                                modifier = Modifier.size(8.5.dp)
+                                            )
                                         }
                                     }
                                 }
                             }
-                            Box(
-                                Modifier
-                                    .padding(horizontal = 2.dp)
-                                    .width(0.6.dp)
-                                    .height(16.dp)
-                                    .background(Color(0x181B2550))
-                            )
-                            Box(
-                                Modifier
-                                    .clip(CircleShape)
-                                    .clickable {
-                                        dismissKeyboard()
-                                        drawerOverFlow = false
-                                        showRoundtable = false
-                                        showDrawer = true
-                                    }
-                                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    "⋯",
-                                    fontSize = 17.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Brand.Ink,
-                                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
-                                )
+                        }
+                    }
+                    Box(
+                        Modifier
+                            .clip(CircleShape)
+                            .clickable {
+                                dismissKeyboard()
+                                drawerOverFlow = false
+                                showRoundtable = false
+                                showDrawer = true
                             }
-                        }
-                    } else {
-                        Box(
-                            Modifier
-                                .size(36.dp)
-                                .shadow(3.5.dp, CircleShape, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
-                                .liquidGlassSurface(
-                                    backdrop = workBackdrop,
-                                    shape = CircleShape,
-                                    cornerRadiusDp = 18.dp,
-                                    style = LiquidGlassStyle.ORB,
-                                    scrollTick = workGlassTick,
-                                    contentVersion = workGlassVer
-                                )
-                                .clip(CircleShape)
-                                .clickable {
-                                    dismissKeyboard()
-                                    drawerOverFlow = false
-                                    showRoundtable = false
-                                    showDrawer = true
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                "⋯",
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Brand.Ink,
-                                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
-                            )
-                        }
+                            .padding(horizontal = 7.dp, vertical = 5.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "⋯",
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Brand.InkSoft,
+                        )
                     }
                 }
                 if (error.isNotEmpty() && allWithLocal.isNotEmpty()) {
@@ -6686,22 +6613,13 @@ private fun ActiveWorkDeckOverlay(
                     Spacer(Modifier.weight(1f))
                     Row(
                         Modifier
-                            .shadow(2.5.dp, CircleShape, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
-                            .liquidGlassSurface(
-                                backdrop = workDeckBackdrop,
-                                shape = CircleShape,
-                                cornerRadiusDp = 16.dp,
-                                style = LiquidGlassStyle.ISLAND,
-                                scrollTick = workDeckTick,
-                                contentVersion = workDeckVer
-                            )
-                            .clip(CircleShape)
+                            .clip(RoundedCornerShape(8.dp))
                             .clickable(onClick = onViewAll)
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                            .padding(horizontal = 6.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("全部", fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = Brand.InkSoft)
-                        AppIcons.ChevronRight(Brand.InkSoft, 14.dp)
+                        Text("全部", fontSize = 13.sp, color = Brand.Muted)
+                        AppIcons.ChevronRight(Brand.Subtle, 14.dp)
                     }
                 }
             }

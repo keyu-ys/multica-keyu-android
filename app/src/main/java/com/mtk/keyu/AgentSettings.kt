@@ -164,6 +164,7 @@ fun AgentSettingsIconButton(
     glassBackdrop: LiquidGlassBackdropState? = null,
     glassScrollTick: (() -> Int)? = null,
     glassContentVersion: Int = 0,
+    naked: Boolean = false,
 ) {
     val warnDot = when {
         !agent.runtimeBound || agent.runtimeId.isEmpty() -> Brand.Danger
@@ -173,10 +174,11 @@ fun AgentSettingsIconButton(
     val shape = CircleShape
     Box(
         modifier = modifier
-            .size(32.dp)
+            .size(if (naked) 34.dp else 32.dp)
             .then(
-                if (glassBackdrop != null) {
-                    Modifier
+                when {
+                    naked -> Modifier.clip(shape)
+                    glassBackdrop != null -> Modifier
                         .shadow(3.5.dp, shape, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
                         .liquidGlassSurface(
                             backdrop = glassBackdrop,
@@ -187,8 +189,7 @@ fun AgentSettingsIconButton(
                             contentVersion = glassContentVersion
                         )
                         .clip(shape)
-                } else {
-                    Modifier
+                    else -> Modifier
                         .shadow(
                             elevation = 2.dp,
                             shape = shape,
@@ -205,11 +206,12 @@ fun AgentSettingsIconButton(
     ) {
         AppIcons.Sliders(
             tint = when {
+                naked -> if (agent.isOwner) Brand.InkSoft else Brand.Muted
                 glassBackdrop != null -> if (agent.isOwner) Brand.InkSoft else Brand.Muted
                 agent.isOwner -> Brand.Muted
                 else -> Brand.Subtle
             },
-            size = 15.dp
+            size = if (naked) 17.dp else 15.dp
         )
         if (warnDot != null) {
             Box(
