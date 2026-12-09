@@ -1138,8 +1138,7 @@ fun AgentSettingsSheet(
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .background(Color.White)
-                        .navigationBarsPadding()
+                        .background(Color(0xEBFFFFFF))
                 ) {
                     HorizontalDivider(color = Brand.Border, thickness = 0.6.dp)
                     if (saveError.isNotEmpty()) {

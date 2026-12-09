@@ -59,7 +59,7 @@ fun UpdateTip(
     )
 
     AnimatedVisibility(
-        visible = visible && manifest != null,
+        visible = visible,
         enter = expandVertically() + fadeIn(),
         exit = shrinkVertically() + fadeOut()
     ) {

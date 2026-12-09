@@ -1703,15 +1703,12 @@ fun ChatHome(
                 .background(if (sp > 0.004f || spaceOpen) Color(0xFF141720) else Color.White)
         ) {
             val chatBackdrop = rememberLiquidGlassBackdrop()
-            val workInboxBackdrop = rememberLiquidGlassBackdrop()
             val workInboxListState = rememberLazyListState()
             var mainTopBarPx by remember { mutableIntStateOf(with(mainDensity) { 88.dp.roundToPx() }) }
             val mainTopBarDp = with(mainDensity) { mainTopBarPx.toDp() }
             val chatGlassTick = { listState.firstVisibleItemIndex * 10000 + listState.firstVisibleItemScrollOffset }
             val chatGlassVer = msgs.size * 31 + (liveTaskMsgs.lastOrNull()?.content?.length ?: 0) +
                 (if (waiting) 7 else 0) + (if (pendingLocalMsg != null) 13 else 0)
-            val workInboxGlassTick = { workInboxListState.firstVisibleItemIndex * 10000 + workInboxListState.firstVisibleItemScrollOffset }
-            val workInboxGlassVer = workRefreshKey * 17 + AppState.workUnread.intValue * 7 + (if (workRelevantOnly) 1 else 2)
 
             // 原聊天页保持在底层，底部浮层升起时优雅微缩退后、上方露出 25% 景深（点任意处即收起）
             Box(
@@ -1796,7 +1793,6 @@ fun ChatHome(
                         },
                         onAuthExpired = onAuthExpired,
                         topOverlayPadding = mainTopBarDp,
-                        glassBackdrop = workInboxBackdrop,
                         listState = workInboxListState,
                     )
                 }
@@ -3296,7 +3292,7 @@ fun ChatHome(
                     }
                 } else {
                 LazyColumn(
-                    Modifier.fillMaxWidth().heightIn(max = 440.dp),
+                    Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 440.dp),
                     verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     items(sortedAgents, key = { it.id }) { a ->

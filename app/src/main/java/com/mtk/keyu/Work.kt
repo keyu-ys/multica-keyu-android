@@ -412,7 +412,6 @@ fun WorkInbox(
     onOpen: (InboxGroup) -> Unit,
     onAuthExpired: () -> Unit,
     topOverlayPadding: Dp = 0.dp,
-    glassBackdrop: LiquidGlassBackdropState? = null,
     listState: LazyListState = rememberLazyListState(),
 ) {
     val ctx = LocalContext.current
@@ -686,10 +685,7 @@ fun WorkInbox(
             onRefresh = { scope.launch { refreshing = true; load(); refreshing = false } },
             modifier = Modifier
                 .fillMaxSize()
-                .then(
-                    if (glassBackdrop != null) Modifier.liquidGlassBackdropSource(glassBackdrop, Color.White)
-                    else Modifier.background(Color.White)
-                )
+                .background(Color.White)
         ) {
             val showInboxSkeleton = rememberSmoothLoadingVisible(loading && groups.isEmpty())
             when {
@@ -6495,12 +6491,9 @@ private fun ActiveWorkDeckOverlay(
         }
 
         val sheetShape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
-        val workDeckBackdrop = rememberLiquidGlassBackdrop()
         val workDeckDensity = LocalDensity.current
         var workDeckHeaderPx by remember { mutableIntStateOf(with(workDeckDensity) { 64.dp.roundToPx() }) }
         val workDeckHeaderDp = with(workDeckDensity) { workDeckHeaderPx.toDp() }
-        val workDeckTick = { listState.firstVisibleItemIndex * 10000 + listState.firstVisibleItemScrollOffset }
-        val workDeckVer = groups.size * 19 + WorkCache.activeTasks.size * 7
         Box(
             Modifier
                 .align(Alignment.BottomCenter)
@@ -6535,7 +6528,7 @@ private fun ActiveWorkDeckOverlay(
             Box(
                 Modifier
                     .fillMaxSize()
-                    .liquidGlassBackdropSource(workDeckBackdrop, Color(0xFFF4F5F9))
+                    .background(Color(0xFFF4F5F9))
             ) {
                 if (groups.isEmpty()) {
                     Box(Modifier.fillMaxSize().padding(top = workDeckHeaderDp), contentAlignment = Alignment.Center) {

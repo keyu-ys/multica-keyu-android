@@ -984,6 +984,7 @@ fun FileActionSheetDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
+        LightDialogSystemBars()
         ApplyDialogWindowBlur(blurBehindDp = 13.dp)
         val hasWindowBlur = remember(ctx) { supportsDialogWindowBlur(ctx) }
         val sheetShape = RoundedCornerShape(26.dp)
@@ -997,7 +998,7 @@ fun FileActionSheetDialog(
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
+                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
                     .padding(horizontal = 10.dp, vertical = 10.dp)
                     .shadow(16.dp, sheetShape, ambientColor = Color(0x24141C3A), spotColor = Color(0x30141C3A))
                     .liquidGlassSheetShell(sheetShape, 26.dp, tallReader = false)

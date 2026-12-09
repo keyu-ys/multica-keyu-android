@@ -386,23 +386,20 @@ internal fun SpatialSessionDeckOverlay(
                     } else Modifier
                 )
         ) {
-            val deckBackdrop = rememberLiquidGlassBackdrop()
             val deckDensity = LocalDensity.current
             var deckHeaderPx by remember { mutableIntStateOf(with(deckDensity) { 64.dp.roundToPx() }) }
             val deckHeaderDp = with(deckDensity) { deckHeaderPx.toDp() }
-            val deckTick = { listState.firstVisibleItemIndex * 10000 + listState.firstVisibleItemScrollOffset }
-            val deckVer = orderedSessions.size * 17 + runningTasks.size * 7
             Box(
                 Modifier
                     .fillMaxSize()
                     .navigationBarsPadding()
             ) {
-                // 底层会话列表（真实不透明背景采样源）
+                // 底层会话列表（纯白灰底）
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
                         .fillMaxSize()
-                        .liquidGlassBackdropSource(deckBackdrop, Brand.CanvasWork)
+                        .background(Brand.CanvasWork)
                         .nestedScroll(listPullToDismiss),
                     contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = deckHeaderDp + 4.dp, bottom = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(7.dp)

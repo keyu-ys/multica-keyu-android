@@ -1630,7 +1630,7 @@ private fun DecisionOptionCard(
                 cornerRadiusDp = 16.dp,
                 selected = selected,
                 recommended = isRec,
-                sweepProgress = sweep.value,
+                sweepProgress = { sweep.value },
             )
             .clip(tileShape)
             .clickable(
@@ -1830,14 +1830,15 @@ private fun ReplyDigestSheet(
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
         LightDialogSystemBars()
-        ApplyDialogWindowBlur(blurBehindDp = 13.dp)
         val ctx = LocalContext.current
         val hasWindowBlur = remember(ctx) { supportsDialogWindowBlur(ctx) }
         val dragRatio = (dragOffsetPx / maxSlidePx).coerceIn(0f, 1f)
+        val blurFraction = (enterAnim.value * (1f - dragRatio)).coerceIn(0f, 1f)
+        ApplyDialogWindowBlur(blurBehindDp = 9.dp, fraction = blurFraction)
         val scrimColor = if (hasWindowBlur) {
-            Color(0xFF121930).copy(alpha = (0.22f * enterAnim.value * (1f - dragRatio)).coerceIn(0f, 0.24f))
+            Color(0xFF121930).copy(alpha = (0.22f * blurFraction).coerceIn(0f, 0.24f))
         } else {
-            Color.Black.copy(alpha = (0.36f * enterAnim.value * (1f - dragRatio)).coerceIn(0f, 0.40f))
+            Color.Black.copy(alpha = (0.36f * blurFraction).coerceIn(0f, 0.40f))
         }
         val sheetTranslateY = ((1f - enterAnim.value) * maxSlidePx + dragOffsetPx).coerceAtLeast(0f)
         val sheetShape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
@@ -2064,14 +2065,15 @@ internal fun TaskOriginDetailSheet(
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
         LightDialogSystemBars()
-        ApplyDialogWindowBlur(blurBehindDp = 13.dp)
         val ctx = LocalContext.current
         val hasWindowBlur = remember(ctx) { supportsDialogWindowBlur(ctx) }
         val dragRatio = (dragOffsetPx / maxSlidePx).coerceIn(0f, 1f)
+        val blurFraction = (enterAnim.value * (1f - dragRatio)).coerceIn(0f, 1f)
+        ApplyDialogWindowBlur(blurBehindDp = 9.dp, fraction = blurFraction)
         val scrimColor = if (hasWindowBlur) {
-            Color(0xFF121930).copy(alpha = (0.22f * enterAnim.value * (1f - dragRatio)).coerceIn(0f, 0.24f))
+            Color(0xFF121930).copy(alpha = (0.22f * blurFraction).coerceIn(0f, 0.24f))
         } else {
-            Color.Black.copy(alpha = (0.36f * enterAnim.value * (1f - dragRatio)).coerceIn(0f, 0.40f))
+            Color.Black.copy(alpha = (0.36f * blurFraction).coerceIn(0f, 0.40f))
         }
         val sheetTranslateY = ((1f - enterAnim.value) * maxSlidePx + dragOffsetPx).coerceAtLeast(0f)
         val sheetShape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
