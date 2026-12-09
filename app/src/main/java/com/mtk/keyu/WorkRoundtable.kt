@@ -3157,14 +3157,7 @@ private fun FocusWhisperCapsule(
     node: MissionFlowNode,
     onTrigger: () -> Unit,
 ) {
-    val promptText = when {
-        !node.isHuman && node.canWhisper -> when (node.reportState) {
-            NodeReportState.REPORTED_REVIEW -> "进入现场，向 ${node.shortActorName} 批复…"
-            NodeReportState.WORKING -> "进入现场，给 ${node.shortActorName} 补充指令…"
-            else -> "进入现场，向 ${node.shortActorName} 发言…"
-        }
-        else -> "进入原任务讨论发言…"
-    }
+    val promptText = if (!node.isHuman && node.canWhisper) "给 ${node.shortActorName} 留言…" else "去现场发言…"
     Row(
         Modifier
             .fillMaxWidth()

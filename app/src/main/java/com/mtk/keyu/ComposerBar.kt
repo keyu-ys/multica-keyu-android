@@ -200,7 +200,7 @@ fun UnifiedComposerCapsule(
                     if (value.text.isEmpty()) {
                         Text(
                             placeholder,
-                            color = if (glassBackdrop != null) Color(0xFF475066) else Brand.Subtle,
+                            color = if (glassBackdrop != null) Color(0xFF8C93A4) else Brand.Subtle,
                             fontSize = 15.5.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis

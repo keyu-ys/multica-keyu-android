@@ -3578,7 +3578,7 @@ fun IssueScreen(
                         Icon(
                             Icons.Default.KeyboardArrowDown,
                             contentDescription = "查看任务目标",
-                            tint = Color(0xFF3B5BFF),
+                            tint = Brand.Navy,
                             modifier = Modifier
                                 .size(15.dp)
                                 .graphicsLayer { rotationZ = 180f }
@@ -3649,10 +3649,8 @@ fun IssueScreen(
                     if (returnFlowSpecState != null) {
                         Row(
                             Modifier
-                                .padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 4.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFFEEF2FF))
-                                .border(0.8.dp, Color(0xFF3B5BFF).copy(alpha = 0.28f), CircleShape)
+                                .padding(start = 6.dp, end = 4.dp)
+                                .clip(RoundedCornerShape(8.dp))
                                 .clickable {
                                     rootView.tickHaptic()
                                     dismissKeyboard()
@@ -3662,21 +3660,21 @@ fun IssueScreen(
                                     returnFlowSpecState = null
                                     showRoundtable = true
                                 }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                .padding(horizontal = 4.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             Icon(
                                 Icons.AutoMirrored.Filled.ArrowBack,
                                 contentDescription = "返回脉络",
-                                tint = Color(0xFF3B5BFF),
-                                modifier = Modifier.size(15.dp)
+                                tint = Brand.Navy,
+                                modifier = Modifier.size(17.dp)
                             )
                             Text(
                                 "脉络",
-                                fontSize = 12.5.sp,
+                                fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = Color(0xFF3B5BFF),
+                                color = Brand.Navy,
                                 style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
                             )
                         }
@@ -4267,10 +4265,10 @@ fun IssueScreen(
                     }
                 }
 
-                val placeholder = when {
-                    replyTo != null -> "回复 ${foldDisplayName(WorkText.actorName(replyTo!!.actorType, replyTo!!.actorId, replyTo!!.actorName), 8)}…"
-                    assigneeAgent != null || assigneeSquad != null -> "发消息，@ 可提及他人…"
-                    else -> "输入消息，@ 可提及智能体或同事…"
+                val placeholder = if (replyTo != null) {
+                    "回复 ${foldDisplayName(WorkText.actorName(replyTo!!.actorType, replyTo!!.actorId, replyTo!!.actorName), 8)}…"
+                } else {
+                    "发消息…"
                 }
                 val workMentionVisual = remember(knownTargetNames) {
                     MentionHighlightTransformation(knownTargetNames.distinct().sortedByDescending { it.length })
@@ -4994,320 +4992,316 @@ private fun IssueRightDrawer(
                         }
 
                         DrawerGroupCard(Modifier.padding(0.dp)) {
-                            Column(Modifier.fillMaxWidth().padding(13.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
-                        Column(Modifier.fillMaxWidth()) {
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
+                            Column(Modifier.fillMaxWidth()) {
                                 Row(
                                     Modifier
-                                        .clip(CircleShape)
-                                        .background(Color(0xFFF3F4FA))
-                                        .clickable(enabled = !isUpdatingSelf) {
-                                            pickerOpen = !pickerOpen
-                                            cascadeOpen = false
-                                        }
-                                        .padding(start = 10.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Box(
+                                    Row(
                                         Modifier
-                                            .size(7.dp)
-                                            .clip(CircleShape)
-                                            .background(statusDotColor(curStatus))
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        WorkText.statusLabel(curStatus, iss.statusName),
-                                        fontSize = 12.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = Brand.Ink,
-                                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
-                                    )
-                                    Spacer(Modifier.width(2.dp))
-                                    Icon(
-                                        Icons.Default.KeyboardArrowDown,
-                                        contentDescription = "切换状态",
-                                        tint = Brand.Subtle,
-                                        modifier = Modifier
-                                            .size(14.5.dp)
-                                            .graphicsLayer { rotationZ = if (pickerOpen) 180f else 0f }
-                                    )
-                                }
-
-                                Spacer(Modifier.width(6.dp))
-
-                                when {
-                                    isUpdatingSelf -> {
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable(enabled = !isUpdatingSelf) {
+                                                pickerOpen = !pickerOpen
+                                                cascadeOpen = false
+                                            }
+                                            .padding(horizontal = 2.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
                                         Box(
                                             Modifier
+                                                .size(7.dp)
                                                 .clip(CircleShape)
-                                                .background(Brand.SurfaceAlt)
-                                                .padding(horizontal = 13.dp, vertical = 6.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            MiniIndigoSpinner(12.5.dp)
-                                        }
+                                                .background(statusDotColor(curStatus))
+                                        )
+                                        Spacer(Modifier.width(7.dp))
+                                        Text(
+                                            WorkText.statusLabel(curStatus, iss.statusName),
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Brand.Ink,
+                                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                                        )
+                                        Spacer(Modifier.width(3.dp))
+                                        Icon(
+                                            Icons.Default.KeyboardArrowDown,
+                                            contentDescription = "切换状态",
+                                            tint = Brand.Subtle,
+                                            modifier = Modifier
+                                                .size(15.dp)
+                                                .graphicsLayer { rotationZ = if (pickerOpen) 180f else 0f }
+                                        )
                                     }
-                                    !isTerminal && cascadeOpen && openChildren.isNotEmpty() -> {
-                                        // 零增高、零弹窗、零废话：同一行内丝滑展开「仅本单 / 含N子单」双短胶囊
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                        ) {
+
+                                    Spacer(Modifier.width(6.dp))
+
+                                    when {
+                                        isUpdatingSelf -> {
                                             Box(
                                                 Modifier
                                                     .clip(CircleShape)
-                                                    .background(Brand.Surface)
-                                                    .clickable {
-                                                        cascadeOpen = false
-                                                        onChangeIssueStatus("done", emptyList(), false)
-                                                    }
-                                                    .padding(horizontal = 9.5.dp, vertical = 6.dp),
+                                                    .background(Brand.SurfaceAlt)
+                                                    .padding(horizontal = 13.dp, vertical = 6.dp),
                                                 contentAlignment = Alignment.Center
                                             ) {
-                                                Text(
-                                                    "仅本单",
-                                                    fontSize = 11.5.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    color = Brand.InkSoft,
-                                                    maxLines = 1,
-                                                    softWrap = false,
-                                                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
-                                                )
+                                                MiniIndigoSpinner(12.5.dp)
                                             }
+                                        }
+                                        !isTerminal && cascadeOpen && openChildren.isNotEmpty() -> {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                            ) {
+                                                Box(
+                                                    Modifier
+                                                        .clip(CircleShape)
+                                                        .background(Brand.Surface)
+                                                        .clickable {
+                                                            cascadeOpen = false
+                                                            onChangeIssueStatus("done", emptyList(), false)
+                                                        }
+                                                        .padding(horizontal = 9.5.dp, vertical = 6.dp),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text(
+                                                        "仅本单",
+                                                        fontSize = 11.5.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = Brand.InkSoft,
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                                                    )
+                                                }
+                                                Row(
+                                                    Modifier
+                                                        .clip(CircleShape)
+                                                        .background(Brand.Navy)
+                                                        .clickable {
+                                                            val kids = openChildren.map { it.id }
+                                                            cascadeOpen = false
+                                                            onChangeIssueStatus("done", kids, false)
+                                                        }
+                                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                ) {
+                                                    AppIcons.Check(Color.White, 11.5.dp)
+                                                    Text(
+                                                        "含${openChildren.size}子单",
+                                                        fontSize = 11.5.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = Color.White,
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                                                    )
+                                                }
+                                                Box(
+                                                    Modifier
+                                                        .size(24.dp)
+                                                        .clip(CircleShape)
+                                                        .clickable { cascadeOpen = false },
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(Icons.Default.Close, "取消", tint = Brand.Subtle, modifier = Modifier.size(13.5.dp))
+                                                }
+                                            }
+                                        }
+                                        !isTerminal -> {
                                             Row(
                                                 Modifier
                                                     .clip(CircleShape)
                                                     .background(Brand.Navy)
                                                     .clickable {
-                                                        val kids = openChildren.map { it.id }
-                                                        cascadeOpen = false
-                                                        onChangeIssueStatus("done", kids, false)
+                                                        pickerOpen = false
+                                                        if (openChildren.isNotEmpty()) {
+                                                            cascadeOpen = true
+                                                        } else {
+                                                            onChangeIssueStatus("done", emptyList(), false)
+                                                        }
                                                     }
-                                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                                    .padding(horizontal = 12.dp, vertical = 6.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                horizontalArrangement = Arrangement.spacedBy(3.5.dp)
                                             ) {
-                                                AppIcons.Check(Color.White, 11.5.dp)
+                                                AppIcons.Check(Color.White, 12.dp)
                                                 Text(
-                                                    "含${openChildren.size}子单",
-                                                    fontSize = 11.5.sp,
+                                                    if (curStatus == "in_review") "验收结单" else "结单",
+                                                    fontSize = 12.sp,
                                                     fontWeight = FontWeight.SemiBold,
                                                     color = Color.White,
-                                                    maxLines = 1,
-                                                    softWrap = false,
                                                     style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
                                                 )
                                             }
+                                        }
+                                        else -> {
                                             Box(
                                                 Modifier
-                                                    .size(24.dp)
                                                     .clip(CircleShape)
-                                                    .clickable { cascadeOpen = false },
+                                                    .background(Brand.Surface)
+                                                    .clickable {
+                                                        pickerOpen = false
+                                                        cascadeOpen = false
+                                                        onChangeIssueStatus("in_progress", emptyList(), true)
+                                                    }
+                                                    .padding(horizontal = 11.dp, vertical = 6.dp),
                                                 contentAlignment = Alignment.Center
                                             ) {
-                                                Icon(Icons.Default.Close, "取消", tint = Brand.Subtle, modifier = Modifier.size(13.5.dp))
+                                                Text(
+                                                    "重新打开",
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = Brand.InkSoft,
+                                                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                                                )
                                             }
                                         }
                                     }
-                                    !isTerminal -> {
-                                        Row(
-                                            Modifier
-                                                .clip(CircleShape)
-                                                .background(Brand.Navy)
-                                                .clickable {
-                                                    pickerOpen = false
-                                                    if (openChildren.isNotEmpty()) {
-                                                        cascadeOpen = true
-                                                    } else {
-                                                        onChangeIssueStatus("done", emptyList(), false)
-                                                    }
-                                                }
-                                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(3.5.dp)
-                                        ) {
-                                            AppIcons.Check(Color.White, 12.dp)
-                                            Text(
-                                                if (curStatus == "in_review") "验收结单" else "结单",
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = Color.White,
-                                                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
-                                            )
-                                        }
-                                    }
-                                    else -> {
-                                        Box(
-                                            Modifier
-                                                .clip(CircleShape)
-                                                .background(Brand.Surface)
-                                                .clickable {
-                                                    pickerOpen = false
-                                                    cascadeOpen = false
-                                                    onChangeIssueStatus("in_progress", emptyList(), true)
-                                                }
-                                                .padding(horizontal = 11.dp, vertical = 6.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text(
-                                                "重新打开",
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                color = Brand.InkSoft,
-                                                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
-                                            )
-                                        }
-                                    }
                                 }
-                            }
 
-                            AnimatedVisibility(visible = pickerOpen) {
-                                val options = remember {
-                                    listOf(
-                                        "todo" to "待办",
-                                        "in_progress" to "进行中",
-                                        "in_review" to "待验收",
-                                        "blocked" to "已阻塞",
-                                        "done" to "已完成",
-                                        "cancelled" to "已取消",
-                                    )
-                                }
-                                Column(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    options.chunked(3).forEach { rowOpts ->
-                                        Row(
-                                            Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            rowOpts.forEach { (stKey, stLabel) ->
-                                                val sel = curStatus == stKey
-                                                Row(
-                                                    Modifier
-                                                        .weight(1f)
-                                                        .clip(RoundedCornerShape(10.dp))
-                                                        .background(if (sel) Brand.AgentBadgeBg else Brand.SurfaceAlt)
-                                                        .border(
-                                                            width = if (sel) 1.dp else 0.5.dp,
-                                                            color = if (sel) Brand.Navy.copy(alpha = 0.45f) else Color(0x10181E3E),
-                                                            shape = RoundedCornerShape(10.dp)
-                                                        )
-                                                        .clickable {
-                                                            pickerOpen = false
-                                                            if (stKey != curStatus) {
-                                                                if (stKey == "done" && openChildren.isNotEmpty()) {
-                                                                    cascadeOpen = true
-                                                                } else {
-                                                                    val suppress = isTerminal && stKey !in setOf("done", "cancelled")
-                                                                    onChangeIssueStatus(stKey, emptyList(), suppress)
+                                AnimatedVisibility(visible = pickerOpen) {
+                                    val options = remember {
+                                        listOf(
+                                            "todo" to "待办",
+                                            "in_progress" to "进行中",
+                                            "in_review" to "待验收",
+                                            "blocked" to "已阻塞",
+                                            "done" to "已完成",
+                                            "cancelled" to "已取消",
+                                        )
+                                    }
+                                    Column(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        options.chunked(3).forEach { rowOpts ->
+                                            Row(
+                                                Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                rowOpts.forEach { (stKey, stLabel) ->
+                                                    val sel = curStatus == stKey
+                                                    Row(
+                                                        Modifier
+                                                            .weight(1f)
+                                                            .clip(RoundedCornerShape(10.dp))
+                                                            .background(if (sel) Brand.LavenderSoft else Brand.SurfaceAlt)
+                                                            .border(
+                                                                width = if (sel) 1.dp else 0.5.dp,
+                                                                color = if (sel) Brand.Navy.copy(alpha = 0.45f) else Color(0x10181E3E),
+                                                                shape = RoundedCornerShape(10.dp)
+                                                            )
+                                                            .clickable {
+                                                                pickerOpen = false
+                                                                if (stKey != curStatus) {
+                                                                    if (stKey == "done" && openChildren.isNotEmpty()) {
+                                                                        cascadeOpen = true
+                                                                    } else {
+                                                                        val suppress = isTerminal && stKey !in setOf("done", "cancelled")
+                                                                        onChangeIssueStatus(stKey, emptyList(), suppress)
+                                                                    }
                                                                 }
                                                             }
-                                                        }
-                                                        .padding(vertical = 6.5.dp, horizontal = 4.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.Center
-                                                ) {
-                                                    Box(
-                                                        Modifier
-                                                            .size(6.dp)
-                                                            .clip(CircleShape)
-                                                            .background(statusDotColor(stKey))
-                                                    )
-                                                    Spacer(Modifier.width(5.dp))
-                                                    Text(
-                                                        stLabel,
-                                                        fontSize = 11.5.sp,
-                                                        fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
-                                                        color = if (sel) Brand.Navy else Brand.InkSoft,
-                                                        maxLines = 1,
-                                                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
-                                                    )
+                                                            .padding(vertical = 6.5.dp, horizontal = 4.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.Center
+                                                    ) {
+                                                        Box(
+                                                            Modifier
+                                                                .size(6.dp)
+                                                                .clip(CircleShape)
+                                                                .background(statusDotColor(stKey))
+                                                        )
+                                                        Spacer(Modifier.width(5.dp))
+                                                        Text(
+                                                            stLabel,
+                                                            fontSize = 11.5.sp,
+                                                            fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
+                                                            color = if (sel) Brand.Navy else Brand.InkSoft,
+                                                            maxLines = 1,
+                                                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
                                     }
                                 }
-                            }
-                        }
 
-                        // 任务链接
-                        val ctx = LocalContext.current
-                        val issueUrl = remember(iss.id, iss.identifier) {
-                            api.issueWebUrl(iss.identifier.ifEmpty { iss.id })
-                        }
-                        var copiedUrl by remember(issueUrl) { mutableStateOf(false) }
-                        LaunchedEffect(copiedUrl) { if (copiedUrl) { delay(1500); copiedUrl = false } }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Box(
-                                Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(11.dp))
-                                    .background(Brand.AgentBadgeBg)
-                                    .clickable { if (inFlowMap) onEnterOriginChat() else onOpenFlowMap() }
-                                    .padding(vertical = 8.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (inFlowMap) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            "进入总单对话",
-                                            fontSize = 12.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = Brand.Navy
-                                        )
-                                        Spacer(Modifier.width(4.dp))
-                                        AppIcons.ChevronRight(Brand.Navy, 14.dp)
-                                    }
-                                } else {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(horizontal = 14.dp),
+                                    thickness = 0.5.dp,
+                                    color = Brand.Hairline
+                                )
+
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clickable { if (inFlowMap) onEnterOriginChat() else onOpenFlowMap() }
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (inFlowMap) {
+                                        AppIcons.BubbleChat(Brand.Navy, 16.dp)
+                                    } else {
                                         Image(
                                             painter = painterResource(R.drawable.ic_rt_flow),
                                             contentDescription = null,
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(
-                                            "全局脉络",
-                                            fontSize = 12.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = Brand.Navy
+                                            modifier = Modifier.size(16.dp)
                                         )
                                     }
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(
+                                        if (inFlowMap) "进入总单对话" else "全局脉络",
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = Brand.Ink,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    AppIcons.ChevronRight(Brand.Subtle, 15.dp)
                                 }
-                            }
-                            Box(
-                                Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(11.dp))
-                                    .background(if (copiedUrl) Brand.LavenderSoft else Color(0xFFF4F5FA))
-                                    .clickable {
-                                        val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                                        cm.setPrimaryClip(android.content.ClipData.newPlainText("issue_link", issueUrl))
-                                        copiedUrl = true
+
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(horizontal = 14.dp),
+                                    thickness = 0.5.dp,
+                                    color = Brand.Hairline
+                                )
+
+                                val ctx = LocalContext.current
+                                val issueUrl = remember(iss.id, iss.identifier) {
+                                    api.issueWebUrl(iss.identifier.ifEmpty { iss.id })
+                                }
+                                var copiedUrl by remember(issueUrl) { mutableStateOf(false) }
+                                LaunchedEffect(copiedUrl) { if (copiedUrl) { delay(1500); copiedUrl = false } }
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                            cm.setPrimaryClip(android.content.ClipData.newPlainText("issue_link", issueUrl))
+                                            copiedUrl = true
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (copiedUrl) {
+                                        AppIcons.Check(Brand.Navy, 15.dp)
+                                    } else {
+                                        AppIcons.LinkChain(Brand.InkSoft, 16.dp)
                                     }
-                                    .padding(vertical = 8.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    val linkTint = if (copiedUrl) Brand.Navy else Brand.Ink
-                                    if (copiedUrl) AppIcons.Check(linkTint, 14.dp) else AppIcons.LinkChain(linkTint, 15.dp)
-                                    Spacer(Modifier.width(6.dp))
+                                    Spacer(Modifier.width(10.dp))
                                     Text(
                                         if (copiedUrl) "已复制" else "复制链接",
-                                        fontSize = 12.5.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = linkTint
+                                        fontSize = 14.sp,
+                                        fontWeight = if (copiedUrl) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = if (copiedUrl) Brand.Navy else Brand.Ink
                                     )
                                 }
-                            }
-                        }
                             }
                         }
 

@@ -2517,7 +2517,7 @@ fun ChatHome(
                             dismissedChatAtInput = null
                         }
                     },
-                    placeholder = if (waiting) "继续发消息将自动排队…" else "发消息…",
+                    placeholder = "发消息…",
                     focusRequester = inputFocus,
                     onFocusAndShowKeyboard = { focusAndShowKeyboard() },
                     visualTransformation = chatMentionVisual,
