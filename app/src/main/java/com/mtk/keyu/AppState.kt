@@ -250,6 +250,7 @@ object AppState {
     }
 
     private val agentMap = linkedMapOf<String, Agent>()
+    private val archivedAgentMap = java.util.concurrent.ConcurrentHashMap<String, Pair<String, String>>()
     val agentsVersion = mutableIntStateOf(0)
     fun updateAgents(list: List<Agent>) {
         synchronized(agentMap) {
@@ -259,6 +260,21 @@ object AppState {
         onMain { agentsVersion.intValue++ }
         notifyBubble()
     }
+    fun updateArchivedAgents(map: Map<String, Pair<String, String>>) {
+        if (map.isEmpty()) return
+        var changed = false
+        for ((id, info) in map) {
+            if (id.isEmpty() || info.first.isEmpty()) continue
+            if (archivedAgentMap[id] != info) {
+                archivedAgentMap[id] = info
+                changed = true
+            }
+        }
+        if (changed) {
+            onMain { agentsVersion.intValue++ }
+        }
+    }
+    fun hasArchivedAgents(): Boolean = archivedAgentMap.isNotEmpty()
     fun upsertAgent(agent: Agent) {
         synchronized(agentMap) {
             agentMap[agent.id] = agent
@@ -267,7 +283,10 @@ object AppState {
         notifyBubble()
     }
     fun agent(id: String): Agent? = synchronized(agentMap) { agentMap[id] }
-    fun agentName(id: String): String? = synchronized(agentMap) { agentMap[id]?.name }
+    fun agentName(id: String): String? =
+        synchronized(agentMap) { agentMap[id]?.name } ?: archivedAgentMap[id]?.first
+    fun agentAvatar(id: String): String? =
+        synchronized(agentMap) { agentMap[id]?.avatarUrl } ?: archivedAgentMap[id]?.second
     fun allAgents(): List<Agent> = synchronized(agentMap) { agentMap.values.toList() }
     fun invocableAgents(): List<Agent> = synchronized(agentMap) { agentMap.values.filter { it.canInvoke } }
     fun canInvokeAgent(id: String): Boolean = synchronized(agentMap) { agentMap[id]?.canInvoke == true }

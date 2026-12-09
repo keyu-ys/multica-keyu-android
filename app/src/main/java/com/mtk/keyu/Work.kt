@@ -174,7 +174,7 @@ object WorkText {
     }
 
     fun actorAvatar(type: String, id: String, fallback: String = ""): String? = when (type) {
-        "agent" -> AppState.agent(id)?.avatarUrl
+        "agent" -> AppState.agentAvatar(id)
         "squad" -> AppState.squad(id)?.avatarUrl
         "member" -> AppState.members[id]?.avatarUrl ?: fallback
         else -> null
@@ -212,6 +212,7 @@ object WorkText {
         "quick_create_done" -> "快速创建完成"
         "quick_create_failed" -> "快速创建失败"
         "share_created" -> detail(i.details, "to").let { if (it.isNotEmpty()) "分享给 $it" else "分享到了工作区" }
+        "workspace_active" -> statusLabel(i.issueStatus).ifEmpty { "进行中" }
         else -> "有新动态"
     }
 
@@ -263,6 +264,9 @@ data class InboxGroup(
     val activeSubCount: Int = 0,
     val memberIssueIds: Set<String> = emptySet(),
     val unreadIssueIds: Set<String> = emptySet(),
+    val lastActivityAt: String = latest.createdAt,
+    val latestActiveIssueId: String = latest.issueId,
+    val rootStatus: String = latest.issueStatus,
 ) {
     val unread get() = items.count { !it.read }
 }
@@ -270,6 +274,44 @@ data class InboxGroup(
 /** 「我发起」的分享在收件箱里没有通知（自己的动作不会通知自己），用合成条目补进列表。 */
 const val SHARE_ITEM_PREFIX = "share:"
 fun InboxItem.isSynthShare() = id.startsWith(SHARE_ITEM_PREFIX)
+
+/** 全工作区活跃未完结任务占位前缀（仅在「全部」视图展现，不参与「与我相关」与未读角标，保持 全部 ⊇ 与我相关 同源不变量）。 */
+const val WORKSPACE_ITEM_PREFIX = "ws_active:"
+fun InboxItem.isSynthWorkspace() = id.startsWith(WORKSPACE_ITEM_PREFIX)
+
+private val WORKSPACE_ACTIVE_STATUSES = setOf("in_progress", "in_review", "todo", "blocked")
+
+fun mergeWorkspaceActive(
+    inbox: List<InboxItem>,
+    activeRefs: List<InProgressRef>,
+    hiddenWsIds: Set<String>,
+): List<InboxItem> {
+    val real = inbox.filterNot { it.isSynthWorkspace() }
+    val present = real.map { it.issueId }.toSet()
+    val synth = activeRefs.filter {
+        it.id.isNotEmpty() &&
+            it.status in WORKSPACE_ACTIVE_STATUSES &&
+            it.id !in present &&
+            it.id !in hiddenWsIds
+    }.map { ref ->
+        InboxItem(
+            id = WORKSPACE_ITEM_PREFIX + ref.id,
+            type = "workspace_active",
+            issueId = ref.id,
+            issueIdentifier = ref.identifier,
+            title = ref.title,
+            body = "",
+            read = true,
+            archived = false,
+            createdAt = ref.updatedAt,
+            issueStatus = ref.status,
+            actorType = ref.assigneeType.ifEmpty { ref.creatorType },
+            actorId = ref.assigneeId.ifEmpty { ref.creatorId },
+            details = "",
+        )
+    }
+    return real + synth
+}
 
 fun mergeMyShares(inbox: List<InboxItem>, shares: List<ChatShare>, myId: String, hidden: Set<String>): List<InboxItem> {
     val real = inbox.filterNot { it.isSynthShare() }
@@ -351,6 +393,16 @@ fun groupInbox(items: List<InboxItem>, relevantOnly: Boolean): List<InboxGroup> 
                 val branchCnt = (memberIds.size - 1).coerceAtLeast(descendants.size)
                 val pendingRevCnt = descendants.count { it.status == "in_review" }
                 val activeSubCnt = descendants.count { it.status == "in_progress" || it.status == "todo" }
+                var maxActAt = latest.createdAt
+                var maxActIssueId = latest.issueId
+                fun considerActivity(ts: String?, iid: String) {
+                    if (!ts.isNullOrEmpty() && ts > maxActAt) {
+                        maxActAt = ts
+                        maxActIssueId = iid
+                    }
+                }
+                considerActivity(rootRef?.updatedAt, rootId)
+                descendants.forEach { d -> considerActivity(d.updatedAt, d.id) }
                 InboxGroup(
                     key = rootId,
                     rootIssueId = rootId,
@@ -364,10 +416,13 @@ fun groupInbox(items: List<InboxItem>, relevantOnly: Boolean): List<InboxGroup> 
                     activeSubCount = activeSubCnt,
                     memberIssueIds = memberIds,
                     unreadIssueIds = unreadIssIds,
+                    lastActivityAt = maxActAt.ifEmpty { latest.createdAt },
+                    latestActiveIssueId = maxActIssueId.ifEmpty { rootId },
+                    rootStatus = rootStatus,
                 )
             }
         }
-        .sortedByDescending { it.latest.createdAt }
+        .sortedByDescending { it.lastActivityAt }
 
 fun workUnreadOf(items: List<InboxItem>, muted: Set<String> = AppState.mutedIssues.value): Int =
     groupInbox(items, relevantOnly = true).count { it.unread > 0 && it.key !in muted }
@@ -397,7 +452,7 @@ internal fun buildActiveWorkDeckGroups(
                     isCur -> 2
                     else -> 3
                 }
-            }.thenByDescending { it.latest.createdAt }
+            }.thenByDescending { it.lastActivityAt }
         )
         .take(18)
 
@@ -427,18 +482,25 @@ fun WorkInbox(
     var childActiveTasks by remember(scopeKey) { mutableStateOf(WorkCache.childActiveTasks) }
     var watchedIssueIds by remember(scopeKey) { mutableStateOf(emptySet<String>()) }
     var probeGen by remember(scopeKey) { mutableIntStateOf(0) }
+    var previewGen by remember(scopeKey) { mutableIntStateOf(0) }
     var menuGroup by remember { mutableStateOf<InboxGroup?>(null) }
     var shareGroup by remember { mutableStateOf<InboxGroup?>(null) }
     val myUserId = remember { prefs.getString("user_id", "").orEmpty() }
     var myShareIds by remember { mutableStateOf(WorkCache.myShares.map { it.issueId }.toSet()) }
     fun hiddenShares(): Set<String> = prefs.getStringSet("hidden_my_shares", emptySet()).orEmpty()
-    // 归档：真实通知走服务端；「我发起」的合成条目只在本机隐藏
-    fun archiveIds(ids: Set<String>) {
-        val synthIssueIds = ids.filter { it.startsWith(SHARE_ITEM_PREFIX) }.map { it.removePrefix(SHARE_ITEM_PREFIX) }
-        if (synthIssueIds.isNotEmpty()) {
-            prefs.edit().putStringSet("hidden_my_shares", hiddenShares() + synthIssueIds).apply()
+    fun hiddenWsIssues(): Set<String> = prefs.getStringSet("hidden_ws_issues", emptySet()).orEmpty()
+    // 归档：真实通知走服务端；合成条目只在本机隐藏（已归档过的任务不再由全区活跃流回填）
+    fun archiveIds(ids: Set<String>, issueIdsInGroup: Set<String> = emptySet()) {
+        val synthShareIds = ids.filter { it.startsWith(SHARE_ITEM_PREFIX) }.map { it.removePrefix(SHARE_ITEM_PREFIX) }
+        if (synthShareIds.isNotEmpty()) {
+            prefs.edit().putStringSet("hidden_my_shares", hiddenShares() + synthShareIds).apply()
         }
-        val real = ids.filterNot { it.startsWith(SHARE_ITEM_PREFIX) }
+        val synthWsIds = ids.filter { it.startsWith(WORKSPACE_ITEM_PREFIX) }.map { it.removePrefix(WORKSPACE_ITEM_PREFIX) } +
+            issueIdsInGroup.filter { it.isNotEmpty() }
+        if (synthWsIds.isNotEmpty()) {
+            prefs.edit().putStringSet("hidden_ws_issues", hiddenWsIssues() + synthWsIds).apply()
+        }
+        val real = ids.filterNot { it.startsWith(SHARE_ITEM_PREFIX) || it.startsWith(WORKSPACE_ITEM_PREFIX) }
         if (real.isNotEmpty()) scope.launch { io { real.forEach { api.archiveInbox(it) } } }
     }
     val mutedIssues = AppState.mutedIssues.value
@@ -464,6 +526,9 @@ fun WorkInbox(
                         if (a.isNotEmpty()) LocalStore.saveAgents(scopeKey, a)
                     }
                 }
+                if (!AppState.hasArchivedAgents()) {
+                    runCatching { api.archivedAgents() }
+                }
                 if (AppState.allSquads().isEmpty()) {
                     runCatching { api.squads() }
                 }
@@ -474,14 +539,25 @@ fun WorkInbox(
             val inboxDef = async(Dispatchers.IO) { runCatching { api.inbox() } }
             val sharesDef = async(Dispatchers.IO) { runCatching { api.myChatShares() }.getOrNull() }
             val inProgDef = async(Dispatchers.IO) { runCatching { api.inProgressIssues() }.getOrDefault(emptyList()) }
-            val recentTopoDef = async(Dispatchers.IO) { runCatching { api.recentIssueRefs(160) }.getOrDefault(emptyList()) }
+            val inRevDef = async(Dispatchers.IO) { runCatching { api.issuesByStatus("in_review") }.getOrDefault(emptyList()) }
+            val todoDef = async(Dispatchers.IO) { runCatching { api.issuesByStatus("todo") }.getOrDefault(emptyList()) }
+            val blockedDef = async(Dispatchers.IO) { runCatching { api.issuesByStatus("blocked") }.getOrDefault(emptyList()) }
+            val recentTopoDef = async(Dispatchers.IO) { runCatching { api.recentIssueRefs(100) }.getOrDefault(emptyList()) }
             prep.await()
             val shares = sharesDef.await()?.also { WorkCache.myShares = it } ?: WorkCache.myShares
             myShareIds = shares.map { it.issueId }.toSet()
-            inboxDef.await().map { Triple(mergeMyShares(it, shares, myUserId, hiddenShares()), inProgDef.await(), recentTopoDef.await()) }
+            val activeWorkspaceRefs = (inProgDef.await() + inRevDef.await() + todoDef.await() + blockedDef.await())
+                .associateBy { it.id }.values.toList()
+            val recentTopoList = recentTopoDef.await()
+            inboxDef.await().map { rawInbox ->
+                val withShares = mergeMyShares(rawInbox, shares, myUserId, hiddenShares())
+                val mergedAll = mergeWorkspaceActive(withShares, activeWorkspaceRefs, hiddenWsIssues())
+                Triple(mergedAll, activeWorkspaceRefs, recentTopoList)
+            }
         }
-        res.onSuccess { (rawList, inProgRefsList, recentTopoList) ->
-            WorkCache.mergeTopology(prefs, scopeKey, recentTopoList + inProgRefsList)
+        res.onSuccess { (rawList, activeWsRefs, recentTopoList) ->
+            val inProgRefsList = activeWsRefs.filter { it.status == "in_progress" }
+            WorkCache.mergeTopology(prefs, scopeKey, recentTopoList + activeWsRefs)
             // 补齐收件箱条目向上的缺失父/祖父节点拓扑，确保任意孙子单都能 100% 溯源到唯一开端总目标
             val inboxDistinctIds = rawList.mapNotNull { it.issueId.takeIf { id -> id.isNotEmpty() } }.distinct()
             val fetchedMissing = mutableListOf<InProgressRef>()
@@ -501,6 +577,9 @@ fun WorkInbox(
                             status = b.status,
                             assigneeType = b.assigneeType,
                             assigneeId = b.assigneeId,
+                            updatedAt = b.updatedAt,
+                            creatorType = b.creatorType,
+                            creatorId = b.creatorId,
                         )
                     }
                     if (refs.isEmpty()) break
@@ -599,22 +678,49 @@ fun WorkInbox(
                 .ifEmpty { allGroups.take(3) }
                 .mapNotNull { it.rootIssueId.takeIf { id -> id.isNotEmpty() } }
             scope.launch { WorkCache.prefetchIssues(api, scopeKey, topIds) }
+
+            // 后台为通知箱滞后于真实最新活跃时间的条目拉取最新 1 条评论摘要与时间戳
+            val pGen = ++previewGen
+            val needPreviewGroups = allGroups.take(18).filter { g ->
+                g.rootIssueId.isNotEmpty() &&
+                    (g.lastActivityAt > g.latest.createdAt || g.latest.type == "workspace_active" || g.latest.body.isBlank()) &&
+                    WorkCache.latestCommentPreview[g.rootIssueId]?.first != g.lastActivityAt
+            }
+            if (needPreviewGroups.isNotEmpty()) {
+                scope.launch {
+                    coroutineScope {
+                        needPreviewGroups.map { g ->
+                            async(Dispatchers.IO) {
+                                if (pGen != previewGen) return@async
+                                val targetId = g.latestActiveIssueId.ifEmpty { g.rootIssueId }
+                                val c = api.latestIssueComment(targetId)
+                                    ?: if (targetId != g.rootIssueId) api.latestIssueComment(g.rootIssueId) else null
+                                if (c != null && pGen == previewGen) {
+                                    WorkCache.putLatestCommentPreview(g.rootIssueId, g.lastActivityAt, c)
+                                }
+                            }
+                        }.awaitAll()
+                    }
+                }
+            }
         }.onFailure { e ->
             if (e is AuthExpired) onAuthExpired() else error = e.message ?: "加载失败"
         }
         loading = false
     }
 
+    val latestRelevantOnly by rememberUpdatedState(relevantOnly)
     // 收到 WebSocket 实时事件时按需唤醒刷新（忽略高频流式事件与无关任务事件，且不取消在途请求）
     LaunchedEffect(scopeKey) {
         RealtimeClient.events.collect { ev ->
             if (ev.type == "task:message" || ev.type == "task:progress" || ev.type == "task:usage") return@collect
             val shouldRefresh = when {
                 ev.type.startsWith("inbox:") -> true
+                ev.type == "issue:created" -> !latestRelevantOnly
                 ev.type.startsWith("comment:") || ev.type.startsWith("issue:") ||
                     ev.type.startsWith("task:") || ev.type.startsWith("reaction:") ||
                     ev.type.startsWith("issue_reaction:") -> {
-                    ev.issueId.isEmpty() || ev.issueId in watchedIssueIds
+                    !latestRelevantOnly || ev.issueId.isEmpty() || ev.issueId in watchedIssueIds
                 }
                 else -> false
             }
@@ -757,7 +863,7 @@ fun WorkInbox(
                             items = items.filterNot { it.id in ids }
                             WorkCache.setInbox(scopeKey, items)
                             AppState.workUnread.intValue = workUnreadOf(items)
-                            archiveIds(ids)
+                            archiveIds(ids, famIds)
                         }) {
                             val subActive = g.memberIssueIds.firstNotNullOfOrNull { mid ->
                                 if (mid != rootId) activeTasks[mid] else null
@@ -893,7 +999,7 @@ fun WorkInbox(
                 items = items.filterNot { it.id in ids }
                 WorkCache.setInbox(scopeKey, items)
                 AppState.workUnread.intValue = workUnreadOf(items)
-                archiveIds(ids)
+                archiveIds(ids, famIds)
                 menuGroup = null
             },
             onDismiss = { menuGroup = null }
@@ -970,6 +1076,8 @@ object WorkCache {
     @Volatile var liveStepByTaskId: Map<String, String> = emptyMap()
     val topologyRefs = java.util.concurrent.ConcurrentHashMap<String, InProgressRef>()
     val topologyVersion = mutableIntStateOf(0)
+    val latestCommentPreview = java.util.concurrent.ConcurrentHashMap<String, Pair<String, TimelineEntry>>()
+    val previewVersion = mutableIntStateOf(0)
     @Volatile private var hydratedTopoScope: String = ""
     private val issues = java.util.concurrent.ConcurrentHashMap<String, IssueBrief>()
     private val timelines = java.util.concurrent.ConcurrentHashMap<String, List<TimelineEntry>>()
@@ -1071,6 +1179,28 @@ object WorkCache {
         }
     }
 
+    fun putLatestCommentPreview(rootIssueId: String, stamp: String, entry: TimelineEntry) {
+        if (rootIssueId.isEmpty()) return
+        val prev = latestCommentPreview[rootIssueId]
+        val nextStamp = maxOf(stamp, entry.createdAt)
+        if (prev != null && prev.second.id == entry.id && prev.first >= nextStamp) return
+        latestCommentPreview[rootIssueId] = nextStamp to entry
+        previewVersion.intValue++
+    }
+
+    fun recordTimelinePreview(issueId: String, timeline: List<TimelineEntry>) {
+        if (issueId.isEmpty() || timeline.isEmpty()) return
+        val latestCmt = timeline.asReversed().firstOrNull {
+            !it.deleted && it.kind == "comment" && it.actorType != "system" &&
+                (it.content.isNotBlank() || it.atts.isNotEmpty())
+        } ?: return
+        val rootId = resolveRootIssueId(issueId).ifEmpty { issueId }
+        val prev = latestCommentPreview[rootId]?.second
+        if (prev == null || latestCmt.createdAt >= prev.createdAt) {
+            putLatestCommentPreview(rootId, latestCmt.createdAt, latestCmt)
+        }
+    }
+
     fun hydrateTopology(prefs: android.content.SharedPreferences, scope: String) {
         if (scope.isEmpty() || hydratedTopoScope == scope) return
         hydratedTopoScope = scope
@@ -1089,6 +1219,11 @@ object WorkCache {
                     identifier = o.optString("k"),
                     title = o.optString("t"),
                     status = o.optString("s", "in_progress"),
+                    assigneeType = o.optString("at"),
+                    assigneeId = o.optString("ai"),
+                    updatedAt = o.optString("u"),
+                    creatorType = o.optString("ct"),
+                    creatorId = o.optString("ci"),
                 )
                 added = true
             }
@@ -1102,8 +1237,11 @@ object WorkCache {
         for (r in refs) {
             if (r.id.isEmpty()) continue
             val prev = topologyRefs[r.id]
-            if (prev != r) {
-                topologyRefs[r.id] = r
+            val mergedRef = if (prev != null && r.updatedAt.isEmpty() && prev.updatedAt.isNotEmpty()) {
+                r.copy(updatedAt = prev.updatedAt)
+            } else r
+            if (prev != mergedRef) {
+                topologyRefs[r.id] = mergedRef
                 changed = true
             }
         }
@@ -1112,7 +1250,7 @@ object WorkCache {
             if (prefs != null && scope.isNotEmpty()) {
                 runCatching {
                     val arr = JSONArray()
-                    topologyRefs.values.take(360).forEach { r ->
+                    topologyRefs.values.take(500).forEach { r ->
                         arr.put(
                             JSONObject()
                                 .put("id", r.id)
@@ -1120,6 +1258,11 @@ object WorkCache {
                                 .put("k", r.identifier)
                                 .put("t", r.title)
                                 .put("s", r.status)
+                                .put("u", r.updatedAt)
+                                .put("at", r.assigneeType)
+                                .put("ai", r.assigneeId)
+                                .put("ct", r.creatorType)
+                                .put("ci", r.creatorId)
                         )
                     }
                     prefs.edit().putString("mission_topo_$scope", arr.toString()).apply()
@@ -1182,6 +1325,9 @@ object WorkCache {
                 status = iss.status,
                 assigneeType = iss.assigneeType,
                 assigneeId = iss.assigneeId,
+                updatedAt = iss.updatedAt,
+                creatorType = iss.creatorType,
+                creatorId = iss.creatorId,
             )
             if (prev != nextRef) {
                 topologyRefs[iss.id] = nextRef
@@ -1292,6 +1438,8 @@ object WorkCache {
         issues.clear()
         timelines.clear()
         lastSyncedMs.clear()
+        latestCommentPreview.clear()
+        previewVersion.intValue++
         commentThinking.clear()
         finishedTaskCache.clear()
     }
@@ -1463,8 +1611,19 @@ internal fun InboxCard(
     val haptic = LocalHapticFeedback.current
     val i = g.latest
     val unread = g.unread > 0
-    val actor = WorkText.actorName(i.actorType, i.actorId)
+    val previewVer = WorkCache.previewVersion.intValue
+    val liveComment = remember(g.rootIssueId, previewVer) {
+        if (g.rootIssueId.isNotEmpty()) WorkCache.latestCommentPreview[g.rootIssueId]?.second else null
+    }
     val preview = Notify.cleanSummary(i.body, false, 0).takeIf { i.body.isNotBlank() }
+    val useFreshComment = liveComment != null &&
+        (i.type == "workspace_active" || liveComment.createdAt > i.createdAt || (preview == null && i.body.isBlank()))
+    val effectiveActorType = if (useFreshComment) liveComment!!.actorType else i.actorType
+    val effectiveActorId = if (useFreshComment) liveComment!!.actorId else i.actorId
+    val effectiveActorFallback = if (useFreshComment) liveComment!!.actorName else ""
+    val actor = WorkText.actorName(effectiveActorType, effectiveActorId, effectiveActorFallback)
+    val effectiveAvatar = WorkText.actorAvatar(effectiveActorType, effectiveActorId, if (useFreshComment) liveComment!!.actorAvatar else "")
+    val displayTime = if (g.lastActivityAt > i.createdAt) g.lastActivityAt else i.createdAt
     val failed = i.type == "task_failed" || i.type == "quick_create_failed" || i.type == "agent_blocked"
     val effectiveTask = activeTask ?: childActiveTask
     val agentWorking = effectiveTask != null
@@ -1526,9 +1685,9 @@ internal fun InboxCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val avatarName = if (agentWorking && workingAgentObj != null) workingAgentObj.name else actor
-                val avatarUrl = if (agentWorking && workingAgentObj != null) workingAgentObj.avatarUrl else WorkText.actorAvatar(i.actorType, i.actorId)
-                val avaActorType = if (agentWorking && workingAgentObj != null) "agent" else i.actorType
-                val avaActorId = if (agentWorking && workingAgentObj != null) workingAgentObj.id else i.actorId
+                val avatarUrl = if (agentWorking && workingAgentObj != null) workingAgentObj.avatarUrl else effectiveAvatar
+                val avaActorType = if (agentWorking && workingAgentObj != null) "agent" else effectiveActorType
+                val avaActorId = if (agentWorking && workingAgentObj != null) workingAgentObj.id else effectiveActorId
                 val avaSize = if (cardStyle) 42.dp else 44.dp
                 Box(Modifier.size(avaSize)) {
                     if (g.isMultiBranch) {
@@ -1605,7 +1764,7 @@ internal fun InboxCard(
                     }
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        timeLabel(i.createdAt),
+                        timeLabel(displayTime),
                         fontSize = 11.5.sp,
                         lineHeight = 16.sp,
                         fontWeight = if (unread) FontWeight.Medium else FontWeight.Normal,
@@ -1667,8 +1826,18 @@ internal fun InboxCard(
                         val subTail = if (i.issueId.isNotEmpty() && i.issueId != g.rootIssueId && preview == null && i.title.isNotBlank()) {
                             i.title
                         } else preview
+                        val freshPreviewText = if (useFreshComment) {
+                            Notify.cleanSummary(liveComment!!.content, false, 0)
+                                .ifEmpty { if (liveComment.atts.isNotEmpty()) "[图片/文件]" else "" }
+                        } else null
                         val summaryLine = when {
+                            useFreshComment && !freshPreviewText.isNullOrBlank() -> "$actor：$freshPreviewText"
+                            useFreshComment -> "$actor ${WorkText.statusLabel(g.rootStatus).ifEmpty { "有新动态" }}"
                             preview != null && i.type in setOf("new_comment", "mentioned") -> "$actor：$preview"
+                            i.type == "workspace_active" -> {
+                                val stText = WorkText.statusLabel(g.rootStatus).ifEmpty { "进行中" }
+                                if (actor.isNotEmpty() && actor != "Multica") "$stText · $actor" else stText
+                            }
                             else -> "$actor ${WorkText.inboxVerb(i)}" + (subTail?.let { "：$it" } ?: "")
                         }
                         Text(
@@ -1719,7 +1888,7 @@ private val NOTE_PREFIX_RE = Regex("^\\s*/note(?:$|\\s)", RegexOption.IGNORE_CAS
  * 等待刷新信号或前台定时休眠（绝不取消外层协程，也不在后台唤醒）：
  * 返回 true 表示由信号唤醒，false 表示正常超时或从后台回到前台。
  */
-private suspend fun awaitSignalOrForegroundPause(signal: SharedFlow<Unit>, timeoutMs: Long): Boolean {
+internal suspend fun awaitSignalOrForegroundPause(signal: SharedFlow<Unit>, timeoutMs: Long): Boolean {
     if (!AppState.appInForegroundState.value) {
         snapshotFlow { AppState.appInForegroundState.value }.first { it }
         return false
@@ -1899,9 +2068,15 @@ fun IssueScreen(
     val liveMsgTrigger = remember(issueId) {
         MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     }
+    val childrenTrigger = remember(issueId) {
+        MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    }
+    val forceIssueRefresh = remember(issueId) { java.util.concurrent.atomic.AtomicBoolean(false) }
     fun triggerReload() {
+        forceIssueRefresh.set(true)
         timelineTrigger.tryEmit(Unit)
         activeTrigger.tryEmit(Unit)
+        childrenTrigger.tryEmit(Unit)
     }
 
     fun mutateIssueStatusWithSync(
@@ -2016,25 +2191,49 @@ fun IssueScreen(
         }.onFailure { AppState.showToast("无法打开相机", MicroToastIcon.INFO) }
     }
 
-    // 订阅 WebSocket 实时事件：按事件类型分流唤醒，高频流式消息只推思考进度，绝不打断时间线与运行态拉取
+    val watchedTreeIds = remember(issueId, children, originChain, rootChildren) {
+        buildSet {
+            add(issueId)
+            children.forEach { add(it.id) }
+            originChain.forEach { add(it.id) }
+            rootChildren.forEach { add(it.id) }
+        }
+    }
+    val latestWatchedTreeIds by rememberUpdatedState(watchedTreeIds)
+
+    // 订阅 WebSocket 实时事件：按事件类型分流唤醒（覆盖整棵任务树含子单，绝不漏掉子单动态）
     LaunchedEffect(issueId) {
         RealtimeClient.events.collect { ev ->
-            if (ev.issueId.isNotEmpty() && ev.issueId != issueId) return@collect
+            if (ev.issueId.isNotEmpty() && ev.issueId !in latestWatchedTreeIds) return@collect
+            val isSelf = ev.issueId.isEmpty() || ev.issueId == issueId
             when {
                 ev.type == "task:message" || ev.type == "task:progress" || ev.type == "task:usage" -> {
-                    liveMsgTrigger.tryEmit(Unit)
+                    if (isSelf) liveMsgTrigger.tryEmit(Unit)
                 }
                 ev.type.startsWith("task:") -> {
-                    activeTrigger.tryEmit(Unit)
-                    if (ev.type == "task:completed" || ev.type == "task:failed" || ev.type == "task:cancelled") {
-                        timelineTrigger.tryEmit(Unit)
+                    if (isSelf) {
+                        activeTrigger.tryEmit(Unit)
+                        if (ev.type == "task:completed" || ev.type == "task:failed" || ev.type == "task:cancelled") {
+                            forceIssueRefresh.set(true)
+                            timelineTrigger.tryEmit(Unit)
+                        }
+                    } else {
+                        childrenTrigger.tryEmit(Unit)
                     }
                 }
                 ev.type.startsWith("comment:") || ev.type.startsWith("activity:") ||
                     ev.type.startsWith("reaction:") || ev.type.startsWith("issue_reaction:") ||
                     ev.type.startsWith("issue:") -> {
-                    timelineTrigger.tryEmit(Unit)
-                    activeTrigger.tryEmit(Unit)
+                    if (ev.type.startsWith("issue:")) {
+                        forceIssueRefresh.set(true)
+                        childrenTrigger.tryEmit(Unit)
+                    }
+                    if (isSelf) {
+                        timelineTrigger.tryEmit(Unit)
+                        activeTrigger.tryEmit(Unit)
+                    } else {
+                        childrenTrigger.tryEmit(Unit)
+                    }
                 }
             }
         }
@@ -2072,22 +2271,33 @@ fun IssueScreen(
     }
 
     // 加载子任务并探测是否有活跃子任务正在执行（供流底轻露出、右侧边栏与圆桌指挥室展示）
+    suspend fun refreshChildrenAndActive() {
+        io { api.childIssues(issueId) }.onSuccess { list ->
+            children = list
+            val inProgChildren = list.filter { it.status == "in_progress" }.take(6)
+            if (inProgChildren.isNotEmpty()) {
+                val runningKids = coroutineScope {
+                    inProgChildren.map { c ->
+                        async(Dispatchers.IO) { c to api.activeIssueTask(c.id) }
+                    }.awaitAll().mapNotNull { (c, t) -> t?.let { c to it } }
+                }
+                activeChildTasks = runningKids
+            } else {
+                activeChildTasks = emptyList()
+            }
+        }
+    }
+
     LaunchedEffect(issueId, showDrawer, showRoundtable, activeTasks.size) {
         if (showDrawer || showRoundtable || children.isEmpty()) {
-            io { api.childIssues(issueId) }.onSuccess { list ->
-                children = list
-                val inProgChildren = list.filter { it.status == "in_progress" }.take(6)
-                if (inProgChildren.isNotEmpty()) {
-                    val runningKids = coroutineScope {
-                        inProgChildren.map { c ->
-                            async(Dispatchers.IO) { c to api.activeIssueTask(c.id) }
-                        }.awaitAll().mapNotNull { (c, t) -> t?.let { c to it } }
-                    }
-                    activeChildTasks = runningKids
-                } else {
-                    activeChildTasks = emptyList()
-                }
-            }
+            refreshChildrenAndActive()
+        }
+    }
+
+    LaunchedEffect(issueId) {
+        childrenTrigger.collect {
+            delay(250L)
+            refreshChildrenAndActive()
         }
     }
 
@@ -2161,6 +2371,9 @@ fun IssueScreen(
                                 if (a.isNotEmpty()) LocalStore.saveAgents(scopeKey, a)
                             }
                         }
+                        if (!AppState.hasArchivedAgents()) {
+                            runCatching { api.archivedAgents() }
+                        }
                         if (AppState.allSquads().isEmpty()) {
                             runCatching { api.squads() }
                         }
@@ -2168,8 +2381,9 @@ fun IssueScreen(
                             if (m.isNotEmpty()) LocalStore.saveMembers(scopeKey, m)
                         }
                     }
+                    val needIssueRefresh = round % 2 == 0 || issue == null || forceIssueRefresh.getAndSet(false)
                     val issDef = async(Dispatchers.IO) {
-                        if (round % 4 == 0 || issue == null) api.issue(issueId) else issue
+                        if (needIssueRefresh) api.issue(issueId) else issue
                     }
                     val tlDef = async(Dispatchers.IO) { api.timeline(issueId) }
                     val actDef = async(Dispatchers.IO) { api.activeIssueTasks(issueId) }
@@ -2205,6 +2419,7 @@ fun IssueScreen(
                         .forEach { WorkCache.bindFinishedThinkingToComment(issueId, it) }
                     entries = tl
                     WorkCache.setTimeline(scopeKey, issueId, tl)
+                    WorkCache.recordTimelinePreview(issueId, tl)
                 }
                 if (pendingLocalComment != null && tl.any {
                         it.kind == "comment" && it.actorType == "member" && it.actorId == myId &&
@@ -2251,6 +2466,7 @@ fun IssueScreen(
                 else -> 8_000L
             }
             if (awaitSignalOrForegroundPause(timelineTrigger, nextDelay)) {
+                forceIssueRefresh.set(true)
                 delay(180L)
             }
         }
@@ -4066,6 +4282,7 @@ fun IssueScreen(
         WorkRoundtableOverlay(
             visible = showRoundtable,
             api = api,
+            scopeKey = scopeKey,
             issue = iss,
             issueId = issueId,
             titleHint = titleHint,

@@ -16,7 +16,7 @@ import java.io.File
  */
 object LocalStore {
     private const val DB_NAME = "multica_cache.db"
-    private const val DB_VERSION = 4
+    private const val DB_VERSION = 5
 
     @Volatile private var helper: CacheDbHelper? = null
 
@@ -454,6 +454,12 @@ object LocalStore {
                 put("assignee_id", iss.assigneeId)
                 put("reactions_json", encodeReactions(iss.reactions))
                 put("synced_ms", System.currentTimeMillis())
+                put("parent_issue_id", iss.parentIssueId)
+                put("creator_type", iss.creatorType)
+                put("creator_id", iss.creatorId)
+                if (iss.stage != null) put("stage", iss.stage) else putNull("stage")
+                put("is_chat_share", if (iss.isChatShare) 1 else 0)
+                put("updated_at", iss.updatedAt)
             }
             d.insertWithOnConflict("issues", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
         }
@@ -464,7 +470,8 @@ object LocalStore {
         val d = db() ?: return null
         return runCatching {
             d.rawQuery(
-                """SELECT id, identifier, title, description, status, status_name, assignee_type, assignee_id, reactions_json
+                """SELECT id, identifier, title, description, status, status_name, assignee_type, assignee_id, reactions_json,
+                          parent_issue_id, creator_type, creator_id, stage, is_chat_share, updated_at
                    FROM issues WHERE scope = ? AND id = ? LIMIT 1""",
                 arrayOf(scope, issueId)
             ).use { c ->
@@ -478,7 +485,13 @@ object LocalStore {
                         statusName = c.getString(5),
                         assigneeType = c.getString(6),
                         assigneeId = c.getString(7),
-                        reactions = decodeReactions(c.getString(8))
+                        reactions = decodeReactions(c.getString(8)),
+                        isChatShare = c.getInt(13) != 0,
+                        parentIssueId = c.getString(9).orEmpty(),
+                        creatorType = c.getString(10).orEmpty(),
+                        creatorId = c.getString(11).orEmpty(),
+                        stage = if (c.isNull(12)) null else c.getInt(12),
+                        updatedAt = c.getString(14).orEmpty(),
                     )
                 } else null
             }
@@ -798,6 +811,12 @@ object LocalStore {
                     assignee_id TEXT NOT NULL,
                     reactions_json TEXT NOT NULL,
                     synced_ms INTEGER NOT NULL,
+                    parent_issue_id TEXT NOT NULL DEFAULT '',
+                    creator_type TEXT NOT NULL DEFAULT '',
+                    creator_id TEXT NOT NULL DEFAULT '',
+                    stage INTEGER,
+                    is_chat_share INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL DEFAULT '',
                     PRIMARY KEY (scope, id)
                 )"""
             )
@@ -857,6 +876,16 @@ object LocalStore {
             }
             if (oldVersion < 4) {
                 runCatching { db.execSQL("ALTER TABLE chat_messages ADD COLUMN message_kind TEXT NOT NULL DEFAULT 'message'") }
+            }
+            if (oldVersion < 5) {
+                listOf(
+                    "ALTER TABLE issues ADD COLUMN parent_issue_id TEXT NOT NULL DEFAULT ''",
+                    "ALTER TABLE issues ADD COLUMN creator_type TEXT NOT NULL DEFAULT ''",
+                    "ALTER TABLE issues ADD COLUMN creator_id TEXT NOT NULL DEFAULT ''",
+                    "ALTER TABLE issues ADD COLUMN stage INTEGER",
+                    "ALTER TABLE issues ADD COLUMN is_chat_share INTEGER NOT NULL DEFAULT 0",
+                    "ALTER TABLE issues ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''",
+                ).forEach { sql -> runCatching { db.execSQL(sql) } }
             }
         }
     }

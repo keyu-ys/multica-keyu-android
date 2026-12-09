@@ -62,6 +62,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -96,7 +97,10 @@ import androidx.compose.ui.zIndex
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
@@ -381,6 +385,8 @@ data class MissionFlowNode(
     val anchorEntryId: String?,
     val isCurrentIssue: Boolean,
     val subNodes: List<MissionFlowNode> = emptyList(),
+    val latestActivityAt: String = "",
+    val latestCommentPreview: String = "",
 )
 
 data class MissionSwimlane(
@@ -526,6 +532,8 @@ private fun cleanProse(raw: String, maxChars: Int = 220): String {
         .replace(FLOW_MD_IMG_RE, "")
         .replace(FLOW_FENCE_RE, " [代码] ")
         .replace(FLOW_LINK_RE, "$1")
+        .replace("\\\\", "")
+        .replace(Regex("\\\\([*_~`#\\[\\]()>+-])"), "$1")
         .replace(FLOW_HEADING_RE, "")
         .replace(FLOW_QUOTE_RE, "")
         .replace(FLOW_LIST_RE, " · ")
@@ -580,18 +588,59 @@ private fun pickSubstantiveMidSummary(
     return "中途 $who：$body"
 }
 
+private fun patchIssueInTree(
+    unit: RawTreeUnit,
+    targetId: String,
+    brief: IssueBrief?,
+    timeline: List<TimelineEntry>,
+    active: List<PendingTask>,
+): RawTreeUnit {
+    val updatedKids = unit.children.map { patchIssueInTree(it, targetId, brief, timeline, active) }
+    return if (unit.brief.id == targetId) {
+        unit.copy(
+            brief = brief ?: unit.brief,
+            timeline = if (timeline.isNotEmpty() || unit.timeline.isEmpty()) timeline else unit.timeline,
+            activeTasks = active,
+            children = updatedKids,
+        )
+    } else if (updatedKids != unit.children) {
+        unit.copy(children = updatedKids)
+    } else {
+        unit
+    }
+}
+
+private fun collectTreeIssueIds(unit: RawTreeUnit): Set<String> {
+    val out = HashSet<String>()
+    fun walk(u: RawTreeUnit) {
+        if (u.brief.id.isNotEmpty()) out += u.brief.id
+        u.children.forEach(::walk)
+    }
+    walk(unit)
+    return out
+}
+
 private suspend fun fetchFullMissionTree(
     api: Api,
+    scopeKey: String,
     currentIssueId: String,
     localIssue: IssueBrief?,
     localTimeline: List<TimelineEntry>,
     localActive: List<PendingTask>,
+    forceRefresh: Boolean = true,
 ): RawTreeUnit? = withContext(Dispatchers.IO) {
     runCatching {
         if (AppState.allRuntimes().isEmpty()) {
             runCatching { api.runtimes() }
         }
-        val startBrief = localIssue ?: api.issue(currentIssueId)
+        if (!AppState.hasArchivedAgents()) {
+            runCatching { api.archivedAgents() }
+        }
+        val startBrief = if (forceRefresh || localIssue == null) {
+            runCatching { api.issue(currentIssueId) }.getOrNull() ?: localIssue ?: api.issue(currentIssueId)
+        } else {
+            localIssue
+        }
         var rootBrief = startBrief
         var depth = 0
         while (rootBrief.parentIssueId.isNotEmpty() && depth++ < 3) {
@@ -600,42 +649,58 @@ private suspend fun fetchFullMissionTree(
         }
 
         val rootTlDef = async {
-            if (rootBrief.id == currentIssueId && localTimeline.isNotEmpty()) localTimeline
-            else runCatching { api.timeline(rootBrief.id) }.getOrDefault(emptyList())
+            if (!forceRefresh && rootBrief.id == currentIssueId && localTimeline.isNotEmpty()) localTimeline
+            else runCatching { api.timeline(rootBrief.id) }.getOrElse {
+                if (rootBrief.id == currentIssueId) localTimeline else emptyList()
+            }
         }
         val rootActDef = async {
-            if (rootBrief.id == currentIssueId) localActive
-            else runCatching { api.activeIssueTasks(rootBrief.id) }.getOrDefault(emptyList())
+            if (!forceRefresh && rootBrief.id == currentIssueId) localActive
+            else runCatching { api.activeIssueTasks(rootBrief.id) }.getOrElse {
+                if (rootBrief.id == currentIssueId) localActive else emptyList()
+            }
         }
         val l1Kids = runCatching { api.childIssues(rootBrief.id) }.getOrDefault(emptyList())
 
         val l1Units = coroutineScope {
-            l1Kids.take(8).map { c1 ->
+            l1Kids.take(30).map { c1 ->
                 async {
-                    val c1Brief = if (c1.id == currentIssueId && localIssue != null) localIssue else runCatching { api.issue(c1.id) }.getOrNull()
+                    val c1Brief = if (!forceRefresh && c1.id == currentIssueId && localIssue != null) localIssue
+                    else runCatching { api.issue(c1.id) }.getOrNull()
+                        ?: (if (c1.id == currentIssueId) localIssue else null)
                         ?: IssueBrief(
                             id = c1.id, identifier = c1.identifier, title = c1.title, description = "",
                             status = c1.status, statusName = "", assigneeType = c1.assigneeType, assigneeId = c1.assigneeId,
                             parentIssueId = rootBrief.id, stage = c1.stage
                         )
-                    val c1Tl = if (c1.id == currentIssueId && localTimeline.isNotEmpty()) localTimeline
-                    else runCatching { api.timeline(c1.id) }.getOrDefault(emptyList())
-                    val c1Act = if (c1.id == currentIssueId) localActive
-                    else runCatching { api.activeIssueTasks(c1.id) }.getOrDefault(emptyList())
+                    val c1Tl = if (!forceRefresh && c1.id == currentIssueId && localTimeline.isNotEmpty()) localTimeline
+                    else runCatching { api.timeline(c1.id) }.getOrElse {
+                        if (c1.id == currentIssueId) localTimeline else emptyList()
+                    }
+                    val c1Act = if (!forceRefresh && c1.id == currentIssueId) localActive
+                    else runCatching { api.activeIssueTasks(c1.id) }.getOrElse {
+                        if (c1.id == currentIssueId) localActive else emptyList()
+                    }
 
                     val l2Kids = runCatching { api.childIssues(c1.id) }.getOrDefault(emptyList())
-                    val l2Units = l2Kids.take(6).map { c2 ->
+                    val l2Units = l2Kids.take(20).map { c2 ->
                         async {
-                            val c2Brief = if (c2.id == currentIssueId && localIssue != null) localIssue else runCatching { api.issue(c2.id) }.getOrNull()
+                            val c2Brief = if (!forceRefresh && c2.id == currentIssueId && localIssue != null) localIssue
+                            else runCatching { api.issue(c2.id) }.getOrNull()
+                                ?: (if (c2.id == currentIssueId) localIssue else null)
                                 ?: IssueBrief(
                                     id = c2.id, identifier = c2.identifier, title = c2.title, description = "",
                                     status = c2.status, statusName = "", assigneeType = c2.assigneeType, assigneeId = c2.assigneeId,
                                     parentIssueId = c1.id, stage = c2.stage
                                 )
-                            val c2Tl = if (c2.id == currentIssueId && localTimeline.isNotEmpty()) localTimeline
-                            else runCatching { api.timeline(c2.id) }.getOrDefault(emptyList())
-                            val c2Act = if (c2.id == currentIssueId) localActive
-                            else runCatching { api.activeIssueTasks(c2.id) }.getOrDefault(emptyList())
+                            val c2Tl = if (!forceRefresh && c2.id == currentIssueId && localTimeline.isNotEmpty()) localTimeline
+                            else runCatching { api.timeline(c2.id) }.getOrElse {
+                                if (c2.id == currentIssueId) localTimeline else emptyList()
+                            }
+                            val c2Act = if (!forceRefresh && c2.id == currentIssueId) localActive
+                            else runCatching { api.activeIssueTasks(c2.id) }.getOrElse {
+                                if (c2.id == currentIssueId) localActive else emptyList()
+                            }
                             RawTreeUnit(c2Brief, c2Tl, c2Act)
                         }
                     }.awaitAll()
@@ -651,15 +716,21 @@ private suspend fun fetchFullMissionTree(
             activeTasks = rootActDef.await(),
             children = l1Units
         ).also { tree ->
-            // 为全家族每个节点建立索引，确保进入任意二级/三级真子单后按「← 脉络」0ms 秒回完整任务树
+            // 为全家族每个节点建立索引，并回写最新主信息与时间线至二级缓存，确保返回原单或列表即时同步
             missionTreeCache[rootBrief.id] = tree
             missionTreeCache[currentIssueId] = tree
-            tree.children.forEach { u1 ->
-                missionTreeCache[u1.brief.id] = tree
-                u1.children.forEach { u2 ->
-                    missionTreeCache[u2.brief.id] = tree
+            fun syncUnitToCache(u: RawTreeUnit) {
+                if (scopeKey.isNotEmpty() && u.brief.id.isNotEmpty()) {
+                    WorkCache.setIssue(scopeKey, u.brief)
+                    if (u.timeline.isNotEmpty()) {
+                        WorkCache.setTimeline(scopeKey, u.brief.id, u.timeline)
+                        WorkCache.recordTimelinePreview(u.brief.id, u.timeline)
+                    }
                 }
+                missionTreeCache[u.brief.id] = tree
+                u.children.forEach(::syncUnitToCache)
             }
+            syncUnitToCache(tree)
         }
     }.getOrNull()
 }
@@ -706,11 +777,21 @@ private fun unitToFlowNode(
 
     val primaryType: String
     val primaryId: String
-    if (b.assigneeId.isNotEmpty()) {
+    val lastAgentOrSquadCmt = validComments.lastOrNull { it.actorType == "agent" || it.actorType == "squad" }
+    val isHumanSelfAssignedWithAgent = !isOrigin &&
+        b.assigneeType == "member" &&
+        b.assigneeId.isNotEmpty() &&
+        (b.creatorId.isEmpty() || b.creatorId == b.assigneeId) &&
+        lastAgentOrSquadCmt != null
+    if (isHumanSelfAssignedWithAgent && lastAgentOrSquadCmt != null) {
+        // 真人自建自挂单但在评论里 @ 智能体实际执行：执行节点角色归属该实际执行智能体，避免出现「自己派发 -> 自己汇报」并吞掉智能体结论
+        primaryType = lastAgentOrSquadCmt.actorType
+        primaryId = lastAgentOrSquadCmt.actorId
+    } else if (b.assigneeId.isNotEmpty()) {
         primaryType = b.assigneeType
         primaryId = b.assigneeId
     } else {
-        val lastAgentCmt = validComments.lastOrNull { it.actorType == "agent" } ?: validComments.lastOrNull()
+        val lastAgentCmt = lastAgentOrSquadCmt ?: validComments.lastOrNull()
         primaryType = lastAgentCmt?.actorType ?: b.creatorType.ifEmpty { "member" }
         primaryId = lastAgentCmt?.actorId ?: b.creatorId
     }
@@ -812,7 +893,7 @@ private fun unitToFlowNode(
     if (attCount > 0) {
         chips += "附 $attCount 图/文件"
     }
-    val lastReportComment = validComments.lastOrNull { it.actorId == primaryId } ?: validComments.lastOrNull()
+    val lastReportComment = validComments.lastOrNull()
     if (lastReportComment?.content?.contains("待决策") == true) {
         chips += "含待决策"
     }
@@ -840,14 +921,29 @@ private fun unitToFlowNode(
         else -> "当前环节状态：${WorkText.statusLabel(b.status, b.statusName)}"
     }
 
-    // 3. 汇报结论
+    // 3. 汇报结论：永远对齐真实最新一条有效回复；若最后发言非本节点主负责人，显式冠名避免张冠李戴
+    val lastReporterShort = lastReportComment?.let {
+        deriveShortActor(WorkText.actorName(it.actorType, it.actorId, it.actorName))
+    }.orEmpty()
+    val lastReportCleaned = lastReportComment?.let { cleanProse(it.content, 250) }.orEmpty()
+    val reportLine = when {
+        lastReportComment == null -> ""
+        lastReportCleaned.isEmpty() && lastReportComment.atts.isNotEmpty() -> "[图片/文件]"
+        lastReportComment.actorId != primaryId && lastReporterShort.isNotEmpty() -> "$lastReporterShort：$lastReportCleaned"
+        else -> lastReportCleaned
+    }
     val reportConclusion = when {
         lastReportComment != null && (reportState == NodeReportState.REPORTED_DONE || reportState == NodeReportState.REPORTED_REVIEW) ->
-            cleanProse(lastReportComment.content, 250)
+            reportLine
         isRunning -> "正在推进当前环节，完成后自动向上提交汇报结论。"
-        lastReportComment != null -> cleanProse(lastReportComment.content, 220)
+        lastReportComment != null -> reportLine
         else -> "排队等待前置阶段交棒后启动。"
     }
+    val latestCommentTime = validComments.lastOrNull()?.createdAt.orEmpty()
+    val latestActivityAt = maxOf(b.updatedAt, latestCommentTime)
+    val latestCommentPreview = if (lastReportComment != null && lastReportCleaned.isNotEmpty()) {
+        if (lastReporterShort.isNotEmpty()) "$lastReporterShort：$lastReportCleaned" else lastReportCleaned
+    } else ""
 
     val prefix = if (!isOrigin && b.stage != null) "S${b.stage} " else ""
     val maxTitleChars = if (!isOrigin && b.stage != null) 7 else 8
@@ -890,6 +986,8 @@ private fun unitToFlowNode(
         anchorEntryId = lastReportComment?.id,
         isCurrentIssue = b.id == currentIssueId,
         subNodes = subFlowNodes,
+        latestActivityAt = latestActivityAt,
+        latestCommentPreview = latestCommentPreview,
     )
 }
 
@@ -1157,10 +1255,34 @@ private fun buildMissionGraph(
 //       + 两档弹性分割条 + 联动因果焦点镜（直通真子单并带「← 脉络」返回记忆）
 // ============================================================
 
+private fun pickSmartDefaultKey(
+    graph: MissionGraphSnapshot,
+    currentIssueId: String,
+    directRootMode: Boolean,
+): String {
+    if (!directRootMode) {
+        graph.allNodesByKey.values.firstOrNull { it.isCurrentIssue && it.key != graph.originNode.key }?.let { return it.key }
+    }
+    val origin = graph.originNode
+    val maxChildAt = graph.allNodesByKey.values
+        .filter { it.key != origin.key }
+        .maxOfOrNull { it.latestActivityAt }
+        .orEmpty()
+    if (origin.rawStatus !in setOf("done", "cancelled") &&
+        origin.dialogueCount > 0 &&
+        origin.latestActivityAt.isNotEmpty() &&
+        origin.latestActivityAt > maxChildAt
+    ) {
+        return origin.key
+    }
+    return graph.actionableKeys.firstOrNull() ?: origin.key
+}
+
 @Composable
 internal fun WorkRoundtableOverlay(
     visible: Boolean,
     api: Api,
+    scopeKey: String = "",
     issue: IssueBrief?,
     issueId: String,
     titleHint: String,
@@ -1251,36 +1373,83 @@ internal fun WorkRoundtableOverlay(
                 loadedTree = fallbackLocalTree
             }
         }
-
-        LaunchedEffect(issueId, visible) {
+        LaunchedEffect(visible, issue, entries, activeTasks) {
             if (!visible) return@LaunchedEffect
-            syncingTree = missionTreeCache[issueId] == null
-            val full = fetchFullMissionTree(api, issueId, issue, entries, activeTasks)
-            if (full != null) {
-                loadedTree = full
+            val patched = patchIssueInTree(loadedTree, issueId, issue, entries, activeTasks)
+            if (patched != loadedTree) {
+                loadedTree = patched
+                missionTreeCache[issueId] = patched
+                missionTreeCache[patched.brief.id] = patched
             }
-            syncingTree = false
         }
 
         val graph = remember(loadedTree, issueId, liveMsgsByTask, agentsVer, runtimesVer, squadsVer) {
             buildMissionGraph(loadedTree, issueId, liveMsgsByTask)
         }
 
-        // 唯一焦点选中状态（优先承接从真子单「← 脉络」带回的焦点，其次当前打开的子分支，其次首个待拍板卡点）
+        // 唯一焦点选中状态（优先承接从真子单「← 脉络」带回的焦点，其次智能比较主单/子单真实活跃时间）
+        var userPickedNode by remember(issueId) { mutableStateOf(!initialFocusKey.isNullOrEmpty()) }
         var selectedKey by remember(issueId) {
             val defaultNode = initialFocusKey?.takeIf { it.isNotEmpty() }
-                ?: graph.allNodesByKey.values.firstOrNull { it.isCurrentIssue && it.key != graph.originNode.key }?.key
-                ?: graph.actionableKeys.firstOrNull()
-                ?: graph.originNode.key
+                ?: pickSmartDefaultKey(graph, issueId, directRootMode)
             mutableStateOf(defaultNode)
         }
+
+        val treeRefreshSignal = remember(issueId) {
+            MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        }
+        val watchedTreeIds = remember(loadedTree, issueId) { collectTreeIssueIds(loadedTree) + issueId }
+        val latestWatchedTreeIds by rememberUpdatedState(watchedTreeIds)
+
+        LaunchedEffect(issueId, visible) {
+            if (!visible) return@LaunchedEffect
+            RealtimeClient.events.collect { ev ->
+                if (ev.type == "task:message" || ev.type == "task:progress" || ev.type == "task:usage") return@collect
+                if (ev.issueId.isEmpty() || ev.issueId in latestWatchedTreeIds) {
+                    treeRefreshSignal.tryEmit(Unit)
+                }
+            }
+        }
+
+        LaunchedEffect(issueId, visible, AppState.resumeTick.intValue) {
+            if (!visible) return@LaunchedEffect
+            var firstRound = true
+            while (true) {
+                syncingTree = firstRound && missionTreeCache[issueId] == null
+                val full = fetchFullMissionTree(api, scopeKey, issueId, issue, entries, activeTasks, forceRefresh = true)
+                syncingTree = false
+                if (full != null) {
+                    loadedTree = full
+                    if (firstRound && !userPickedNode && initialFocusKey.isNullOrEmpty()) {
+                        selectedKey = pickSmartDefaultKey(
+                            buildMissionGraph(full, issueId, liveMsgsByTask),
+                            issueId,
+                            directRootMode
+                        )
+                    }
+                }
+                firstRound = false
+                val gNow = buildMissionGraph(loadedTree, issueId, liveMsgsByTask)
+                val anyWorking = gNow.originNode.reportState == NodeReportState.WORKING ||
+                    gNow.allNodesByKey.values.any { it.reportState == NodeReportState.WORKING }
+                val delayMs = when {
+                    anyWorking -> if (RealtimeClient.connected.value) 12_000L else 6_000L
+                    RealtimeClient.connected.value -> 25_000L
+                    else -> 10_000L
+                }
+                if (awaitSignalOrForegroundPause(treeRefreshSignal, delayMs)) {
+                    delay(300L)
+                }
+            }
+        }
+
         LaunchedEffect(initialFocusKey, graph.allNodesByKey.keys) {
             if (!initialFocusKey.isNullOrEmpty() && initialFocusKey in graph.allNodesByKey) {
                 selectedKey = initialFocusKey
+                userPickedNode = true
                 onConsumedInitialFocus()
             } else if (selectedKey !in graph.allNodesByKey) {
-                val curMatch = graph.allNodesByKey.values.firstOrNull { it.isCurrentIssue && it.key != graph.originNode.key }
-                selectedKey = curMatch?.key ?: graph.actionableKeys.firstOrNull() ?: graph.originNode.key
+                selectedKey = pickSmartDefaultKey(graph, issueId, directRootMode)
             }
         }
         val selectedNode = graph.allNodesByKey[selectedKey] ?: graph.originNode
@@ -1474,6 +1643,7 @@ internal fun WorkRoundtableOverlay(
                                         unreadIssueIds = unreadIssueIds,
                                         spinAngle = spinAngle,
                                         onTapNode = { key ->
+                                            userPickedNode = true
                                             if (selectedKey != key) {
                                                 view.tickHaptic()
                                                 selectedKey = key
@@ -1493,6 +1663,7 @@ internal fun WorkRoundtableOverlay(
                                         pulsePhase = pulsePhase,
                                         spinAngle = spinAngle,
                                         onTapNode = { key ->
+                                            userPickedNode = true
                                             if (selectedKey != key) {
                                                 view.tickHaptic()
                                                 selectedKey = key
@@ -1502,6 +1673,7 @@ internal fun WorkRoundtableOverlay(
                                             }
                                         },
                                         onCycleActionable = {
+                                            userPickedNode = true
                                             val actKeys = graph.actionableKeys
                                             when {
                                                 actKeys.size >= 2 -> {
@@ -2132,6 +2304,23 @@ private fun OriginGoalCrownCard(
                 Spacer(Modifier.width(5.dp))
                 Box(Modifier.size(6.dp).clip(CircleShape).background(Brand.Navy))
             }
+            if (origin.dialogueCount > 0) {
+                Spacer(Modifier.width(5.dp))
+                Box(
+                    Modifier
+                        .clip(CircleShape)
+                        .background(Color(0xFFEEF2FF))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        "${origin.dialogueCount} 条讨论",
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Brand.Navy,
+                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false), fontFeatureSettings = "tnum")
+                    )
+                }
+            }
             Spacer(Modifier.width(5.dp))
             if (isSelected) {
                 Text(
@@ -2156,6 +2345,18 @@ private fun OriginGoalCrownCard(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
+        if (origin.latestCommentPreview.isNotBlank()) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "最新：${origin.latestCommentPreview}",
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp,
+                fontWeight = FontWeight.Medium,
+                color = Brand.Navy,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 

@@ -158,12 +158,20 @@ suspend fun refreshFloatWorkData(
     }
     val myUserId = prefs.getString("user_id", "").orEmpty()
     val hiddenShares = prefs.getStringSet("hidden_my_shares", emptySet()).orEmpty()
+    val hiddenWs = prefs.getStringSet("hidden_ws_issues", emptySet()).orEmpty()
     coroutineScope {
         val inboxDef = async { runCatching { api.inbox() }.getOrNull() }
         val sharesDef = async { runCatching { api.myChatShares() }.getOrNull() }
-        val topoDef = async { runCatching { api.recentIssueRefs(160) }.getOrNull() }
+        val inProgDef = async { runCatching { api.inProgressIssues() }.getOrDefault(emptyList()) }
+        val inRevDef = async { runCatching { api.issuesByStatus("in_review") }.getOrDefault(emptyList()) }
+        val todoDef = async { runCatching { api.issuesByStatus("todo") }.getOrDefault(emptyList()) }
+        val blockedDef = async { runCatching { api.issuesByStatus("blocked") }.getOrDefault(emptyList()) }
+        val topoDef = async { runCatching { api.recentIssueRefs(100) }.getOrNull() }
         val agentsDef = async {
             if (AppState.allAgents().isEmpty()) runCatching { api.agents() }.getOrNull() else null
+        }
+        val archivedAgentsDef = async {
+            if (!AppState.hasArchivedAgents()) runCatching { api.archivedAgents() }.getOrNull() else null
         }
         val squadsDef = async {
             if (AppState.allSquads().isEmpty()) runCatching { api.squads() }.getOrNull() else null
@@ -177,12 +185,15 @@ suspend fun refreshFloatWorkData(
             } else null
         }
 
-        topoDef.await()?.let { refs ->
-            if (refs.isNotEmpty()) WorkCache.mergeTopology(prefs, scopeKey, refs)
-        }
+        val activeWsRefs = (inProgDef.await() + inRevDef.await() + todoDef.await() + blockedDef.await())
+            .associateBy { it.id }.values.toList()
+        val recentRefs = topoDef.await().orEmpty()
+        val allTopoRefs = (recentRefs + activeWsRefs)
+        if (allTopoRefs.isNotEmpty()) WorkCache.mergeTopology(prefs, scopeKey, allTopoRefs)
         val shares = sharesDef.await()?.also { WorkCache.myShares = it } ?: WorkCache.myShares
         inboxDef.await()?.let { rawInbox ->
-            val merged = mergeMyShares(rawInbox, shares, myUserId, hiddenShares)
+            val withShares = mergeMyShares(rawInbox, shares, myUserId, hiddenShares)
+            val merged = mergeWorkspaceActive(withShares, activeWsRefs, hiddenWs)
             // 与工作列表保持同一套父节点溯源补齐，确保深层子/孙单归拢到同一个开端总目标
             val inboxDistinctIds = merged.mapNotNull { it.issueId.takeIf { id -> id.isNotEmpty() } }.distinct()
             val fetchedMissing = mutableListOf<InProgressRef>()
@@ -201,6 +212,9 @@ suspend fun refreshFloatWorkData(
                         status = b.status,
                         assigneeType = b.assigneeType,
                         assigneeId = b.assigneeId,
+                        updatedAt = b.updatedAt,
+                        creatorType = b.creatorType,
+                        creatorId = b.creatorId,
                     )
                 }
                 if (refs.isEmpty()) break
@@ -231,6 +245,7 @@ suspend fun refreshFloatWorkData(
             AppState.workUnread.intValue = workUnreadOf(adjusted)
         }
         agentsDef.await()?.let { a -> if (a.isNotEmpty()) LocalStore.saveAgents(scopeKey, a) }
+        archivedAgentsDef.await()
         squadsDef.await()
         membersDef.await()?.let { m -> if (m.isNotEmpty()) LocalStore.saveMembers(scopeKey, m) }
         issueDef.await()?.let { iss -> WorkCache.setIssue(scopeKey, iss) }

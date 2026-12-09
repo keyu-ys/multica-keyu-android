@@ -385,11 +385,41 @@ class Api(private val prefs: SharedPreferences) {
         val myId = ensureMyUserId()
         val raw = call("/api/agents")
         val arr = if (raw.trimStart().startsWith("[")) JSONArray(raw) else JSONObject(raw).optJSONArray("agents") ?: JSONArray()
-        return (0 until arr.length()).map { arr.getJSONObject(it) }
-            .filter { it.isNull("archived_at") || it.optString("archived_at").isEmpty() }
-            .map { parseAgent(it, myId) }
-            .also { AppState.updateAgents(it) }
+        val archived = HashMap<String, Pair<String, String>>()
+        val active = mutableListOf<Agent>()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            val isArch = !o.isNull("archived_at") && o.optString("archived_at").isNotEmpty()
+            if (isArch) {
+                val id = o.str("id").trim()
+                val name = o.str("name").trim()
+                if (id.isNotEmpty() && name.isNotEmpty()) {
+                    archived[id] = name to o.str("avatar_url")
+                }
+            } else {
+                active += parseAgent(o, myId)
+            }
+        }
+        if (archived.isNotEmpty()) AppState.updateArchivedAgents(archived)
+        return active.also { AppState.updateAgents(it) }
     }
+
+    /** 拉取含已归档在内的智能体名称/头像映射，防止历史/总单发起者因归档退化为「智能体」。 */
+    fun archivedAgents(): Map<String, Pair<String, String>> = runCatching {
+        val raw = call("/api/agents?include_archived=true")
+        val arr = if (raw.trimStart().startsWith("[")) JSONArray(raw) else JSONObject(raw).optJSONArray("agents") ?: JSONArray()
+        val map = HashMap<String, Pair<String, String>>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val id = o.str("id").trim()
+            val name = o.str("name").trim()
+            if (id.isNotEmpty() && name.isNotEmpty()) {
+                map[id] = name to o.str("avatar_url")
+            }
+        }
+        if (map.isNotEmpty()) AppState.updateArchivedAgents(map)
+        map
+    }.getOrDefault(emptyMap())
 
     fun runtimes(): List<AgentRuntime> {
         val myId = ensureMyUserId()
@@ -1143,15 +1173,45 @@ class Api(private val prefs: SharedPreferences) {
         }.filter { !it.archived }.sortedByDescending { it.createdAt }
     }
 
-    /** 拉取工作区内「进行中」状态的任务 ID 及父子关系，供工作列表标识状态并探测活跃子任务。 */
-    fun inProgressIssues(): List<InProgressRef> = parseIssueRefs("/api/issues?status=in_progress&limit=100")
+    /** 拉取工作区内「进行中」状态的任务 ID 及父子关系（按 100 条分片自动翻页）。 */
+    fun inProgressIssues(): List<InProgressRef> = parseIssueRefsPaged("status=in_progress")
 
-    /** 拉取工作区近期任务拓扑摘要（含父任务 ID 与状态），用于将工作列表子孙动态归拢至唯一开端总目标。 */
-    fun recentIssueRefs(limit: Int = 160): List<InProgressRef> = parseIssueRefs("/api/issues?limit=$limit")
+    /** 按单一状态分页拉取工作区未完结任务摘要（最高 300 条）。 */
+    fun issuesByStatus(status: String, maxPages: Int = 3): List<InProgressRef> =
+        parseIssueRefsPaged("status=$status", maxPages)
 
-    private fun parseIssueRefs(path: String): List<InProgressRef> = runCatching {
-        val raw = call(path)
-        val arr = if (raw.trimStart().startsWith("[")) JSONArray(raw) else JSONObject(raw).optJSONArray("issues") ?: JSONArray()
+    /** 拉取工作区按创建时间倒序的近期任务拓扑摘要（含父任务 ID 与状态），用于补齐近期完结/取消单。 */
+    fun recentIssueRefs(limit: Int = 100): List<InProgressRef> =
+        parseIssueRefs("/api/issues?sort=created_at&direction=desc&limit=${limit.coerceIn(1, 100)}")
+
+    private fun parseIssueRefsPaged(queryPrefix: String, maxPages: Int = 3): List<InProgressRef> = runCatching {
+        val out = LinkedHashMap<String, InProgressRef>()
+        var offset = 0
+        var pageIdx = 0
+        while (pageIdx++ < maxPages) {
+            val sep = if (queryPrefix.isEmpty()) "" else "&"
+            val raw = call("/api/issues?$queryPrefix${sep}limit=100&offset=$offset")
+            val trimmed = raw.trimStart()
+            val arr: JSONArray
+            var hasMore: Boolean? = null
+            if (trimmed.startsWith("[")) {
+                arr = JSONArray(raw)
+            } else {
+                val obj = JSONObject(raw)
+                arr = obj.optJSONArray("issues") ?: JSONArray()
+                if (obj.has("has_more") && !obj.isNull("has_more")) {
+                    hasMore = obj.optBoolean("has_more", false)
+                }
+            }
+            val parsed = parseIssueRefArray(arr)
+            parsed.forEach { out[it.id] = it }
+            if (hasMore == false || parsed.size < 100) break
+            offset += parsed.size
+        }
+        out.values.toList()
+    }.getOrDefault(emptyList())
+
+    private fun parseIssueRefArray(arr: JSONArray): List<InProgressRef> =
         (0 until arr.length()).mapNotNull { idx ->
             val o = arr.optJSONObject(idx) ?: return@mapNotNull null
             val id = o.optString("id").trim()
@@ -1164,8 +1224,15 @@ class Api(private val prefs: SharedPreferences) {
                 assigneeType = o.str("assignee_type").trim(),
                 assigneeId = o.str("assignee_id").trim(),
                 updatedAt = o.str("last_activity_at").ifEmpty { o.str("updated_at") }.ifEmpty { o.str("created_at") },
+                creatorType = o.str("creator_type").trim(),
+                creatorId = o.str("creator_id").trim(),
             )
         }
+
+    private fun parseIssueRefs(path: String): List<InProgressRef> = runCatching {
+        val raw = call(path)
+        val arr = if (raw.trimStart().startsWith("[")) JSONArray(raw) else JSONObject(raw).optJSONArray("issues") ?: JSONArray()
+        parseIssueRefArray(arr)
     }.getOrDefault(emptyList())
 
     fun markInboxRead(id: String) { call("/api/inbox/$id/read", "POST") }
@@ -1260,6 +1327,7 @@ class Api(private val prefs: SharedPreferences) {
         creatorType = o.str("creator_type").trim(),
         creatorId = o.str("creator_id").trim(),
         stage = if (o.isNull("stage")) null else o.optInt("stage"),
+        updatedAt = o.str("last_activity_at").ifEmpty { o.str("updated_at") }.ifEmpty { o.str("created_at") },
     )
 
     fun issue(id: String): IssueBrief = parseIssueBrief(JSONObject(call("/api/issues/$id")))
@@ -1287,10 +1355,77 @@ class Api(private val prefs: SharedPreferences) {
         }
     }
 
+    private fun parseCommentEntry(o: JSONObject): TimelineEntry {
+        val a = o.optJSONArray("attachments") ?: JSONArray()
+        val actorType = o.str("author_type").ifEmpty { o.str("actor_type") }
+        val actorId = o.str("author_id").ifEmpty { o.str("actor_id") }
+        val actorName = o.str("author_name").ifEmpty { o.str("actor_name") }
+        val actorAvatar = o.str("author_avatar_url").ifEmpty { o.str("actor_avatar_url") }
+        return TimelineEntry(
+            id = o.getString("id"),
+            kind = "comment",
+            actorType = actorType,
+            actorId = actorId,
+            actorName = actorName,
+            actorAvatar = actorAvatar,
+            createdAt = o.str("created_at"),
+            action = o.str("type"),
+            details = "",
+            content = o.str("content"),
+            parentId = o.str("parent_id"),
+            deleted = o.str("deleted_at").isNotEmpty(),
+            atts = (0 until a.length()).mapNotNull { idx ->
+                val ao = a.optJSONObject(idx) ?: return@mapNotNull null
+                val aid = ao.optString("id")
+                if (aid.isEmpty()) null else Att(aid, ao.optString("filename"), ao.optString("content_type"), ao.optLong("size_bytes", 0L))
+            },
+            reactions = parseReactions(o.optJSONArray("reactions"))
+        )
+    }
+
+    /** 拉取任务评论列表（支持 recent 线程数与 full 展开已解决线程，作为超长 timeline 截断及列表最新动态补全源）。 */
+    fun issueComments(issueId: String, recentThreads: Int? = null): List<TimelineEntry> {
+        val query = if (recentThreads != null) "?recent=$recentThreads&full=true" else "?full=true"
+        val raw = runCatching { call("/api/issues/$issueId/comments$query") }
+            .getOrElse { call("/api/issues/$issueId/comments") }
+        val arr = if (raw.trimStart().startsWith("[")) {
+            JSONArray(raw)
+        } else {
+            val obj = JSONObject(raw)
+            obj.optJSONArray("comments") ?: obj.optJSONArray("items") ?: JSONArray()
+        }
+        return (0 until arr.length()).mapNotNull { idx ->
+            arr.optJSONObject(idx)?.let(::parseCommentEntry)
+        }.sortedBy { it.createdAt }
+    }
+
+    /** 轻量获取单条任务的最新一条有效评论（用于工作列表预览纠偏）。 */
+    fun latestIssueComment(issueId: String): TimelineEntry? {
+        if (issueId.isEmpty()) return null
+        val list = runCatching { issueComments(issueId, recentThreads = 1) }
+            .getOrDefault(emptyList())
+        return list.filter {
+            !it.deleted &&
+                it.actorType != "system" &&
+                it.action != "system" &&
+                (it.content.isNotBlank() || it.atts.isNotEmpty())
+        }.maxByOrNull { it.createdAt }
+    }
+
     fun timeline(issueId: String): List<TimelineEntry> {
         val raw = call("/api/issues/$issueId/timeline")
-        val arr = if (raw.trimStart().startsWith("[")) JSONArray(raw) else JSONObject(raw).optJSONArray("entries") ?: JSONArray()
-        return (0 until arr.length()).map { arr.getJSONObject(it) }.map { o ->
+        val trimmed = raw.trimStart()
+        val arr: JSONArray
+        var truncated = false
+        if (trimmed.startsWith("[")) {
+            arr = JSONArray(raw)
+        } else {
+            val obj = JSONObject(raw)
+            arr = obj.optJSONArray("entries") ?: obj.optJSONArray("timeline") ?: JSONArray()
+            val truncKinds = obj.optJSONArray("truncated_kinds")
+            truncated = obj.optBoolean("truncated", false) || (truncKinds != null && truncKinds.length() > 0)
+        }
+        val entries = (0 until arr.length()).map { arr.getJSONObject(it) }.map { o ->
             val a = o.optJSONArray("attachments") ?: JSONArray()
             TimelineEntry(
                 id = o.getString("id"),
@@ -1310,7 +1445,17 @@ class Api(private val prefs: SharedPreferences) {
                 },
                 reactions = parseReactions(o.optJSONArray("reactions"))
             )
-        }.sortedBy { it.createdAt }
+        }
+        val merged = if (truncated) {
+            val extra = runCatching { issueComments(issueId) }.getOrDefault(emptyList())
+            if (extra.isEmpty()) entries else {
+                val seen = entries.map { it.id }.toHashSet()
+                entries + extra.filter { it.id !in seen }
+            }
+        } else {
+            entries
+        }
+        return merged.sortedBy { it.createdAt }
     }
 
     fun addCommentReaction(commentId: String, emoji: String) {
@@ -1603,6 +1748,7 @@ data class IssueBrief(
     val creatorType: String = "",
     val creatorId: String = "",
     val stage: Int? = null,
+    val updatedAt: String = "",
 )
 data class TimelineEntry(
     val id: String, val kind: String, val actorType: String, val actorId: String,
@@ -1625,6 +1771,8 @@ data class InProgressRef(
     val assigneeType: String = "",
     val assigneeId: String = "",
     val updatedAt: String = "",
+    val creatorType: String = "",
+    val creatorId: String = "",
 )
 data class Member(val userId: String, val name: String, val avatarUrl: String)
 data class Squad(
