@@ -65,6 +65,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.File
 import java.net.URLDecoder
+import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -122,8 +123,105 @@ private fun extractIntentFallbackUrl(rawIntentUrl: String): String? {
     return decoded.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
 }
 
+const val PREF_FEISHU_OPEN_IN_APP = "feishu_open_in_app"
+private val FEISHU_APP_PACKAGES = listOf("com.ss.android.lark", "com.larksuite.suite")
+private val FEISHU_HOST_SUFFIXES = listOf("feishu.cn", "larkoffice.com", "larksuite.com", "feishu.net")
+private val FEISHU_APP_SCHEMES = setOf("lark", "feishu", "feishu-open", "x-feishu", "snssdk1161")
+
+fun isFeishuHost(host: String): Boolean {
+    val clean = host.trim().lowercase()
+    if (clean.isEmpty()) return false
+    return FEISHU_HOST_SUFFIXES.any { s -> clean == s || clean.endsWith(".$s") }
+}
+
+fun isFeishuWebUrl(rawUrl: String): Boolean {
+    val host = rawUrl.trim().toHttpUrlOrNull()?.host ?: return false
+    return isFeishuHost(host)
+}
+
+fun isFeishuLoginUrl(rawUrl: String): Boolean {
+    val u = rawUrl.trim().toHttpUrlOrNull() ?: return false
+    if (!isFeishuHost(u.host)) return false
+    val host = u.host.lowercase()
+    return host.startsWith("accounts.") || host.startsWith("passport.") || host.startsWith("login.") ||
+        u.encodedPath.contains("/accounts/page/login", ignoreCase = true)
+}
+
+private fun isFeishuAppScheme(scheme: String): Boolean = scheme.trim().lowercase() in FEISHU_APP_SCHEMES
+
+private fun isFeishuIntentUrl(rawIntentUrl: String): Boolean {
+    val low = rawIntentUrl.lowercase()
+    return low.contains("com.ss.android.lark") ||
+        low.contains("com.larksuite.suite") ||
+        low.contains("scheme=lark") ||
+        low.contains("scheme=feishu")
+}
+
+fun findInstalledFeishuPackage(ctx: Context): String? {
+    val pm = ctx.packageManager
+    return FEISHU_APP_PACKAGES.firstOrNull { pkg ->
+        runCatching { pm.getLaunchIntentForPackage(pkg) != null }.getOrDefault(false)
+    }
+}
+
+/** 若当前停留在飞书登录跳转页，优先提取 redirect 目标文档链接再交给飞书客户端打开。 */
+fun resolveFeishuTargetUrl(currentUrl: String, initialUrl: String): String {
+    val cur = currentUrl.trim()
+    val init = initialUrl.trim()
+    if (isFeishuLoginUrl(cur)) {
+        val u = cur.toHttpUrlOrNull()
+        val redirect = listOf("redirect_uri", "redirect_url")
+            .firstNotNullOfOrNull { key -> u?.queryParameter(key)?.trim()?.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) } }
+        if (!redirect.isNullOrBlank()) return redirect
+        return init.ifBlank { cur }
+    }
+    return if (cur.startsWith("http://", true) || cur.startsWith("https://", true)) cur else init
+}
+
+/** 精准唤起本机飞书客户端打开指定文档或页面链接（依次尝试 scheme 与 applink，成功即返回 true）。 */
+fun openInFeishuApp(ctx: Context, targetUrl: String, pkgHint: String? = null): Boolean {
+    val pkg = pkgHint ?: findInstalledFeishuPackage(ctx) ?: return false
+    val raw = targetUrl.trim()
+    if (raw.isEmpty()) return false
+    val parsed = raw.toHttpUrlOrNull()
+    val isDirectAppUri = isFeishuAppScheme(raw.substringBefore(':')) ||
+        parsed?.host?.equals("applink.feishu.cn", ignoreCase = true) == true ||
+        parsed?.host?.equals("applink.larksuite.com", ignoreCase = true) == true
+    val candidates = if (isDirectAppUri) {
+        listOf(Uri.parse(raw))
+    } else {
+        val enc = URLEncoder.encode(raw, "UTF-8")
+        val appLinkHost = if (pkg == "com.larksuite.suite") "applink.larksuite.com" else "applink.feishu.cn"
+        listOf(
+            Uri.parse("lark://client/web_url/open?mode=window&url=$enc"),
+            Uri.parse("https://$appLinkHost/client/web_url/open?mode=window&url=$enc")
+        )
+    }
+    for (uri in candidates) {
+        val ok = runCatching {
+            ctx.startActivity(Intent(Intent.ACTION_VIEW, uri).setPackage(pkg).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            true
+        }.getOrDefault(false)
+        if (ok) return true
+    }
+    return false
+}
+
+/** 清理 Android WebView UA 中的 `; wv` 标记，按标准移动浏览器呈现以减少第三方站点降级与强拉端弹窗。 */
+private fun sanitizeWebViewUserAgent(defaultUa: String): String =
+    defaultUa
+        .replace(Regex(";\\s*wv(?=\\))", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("\\bVersion/[\\d.]+\\s+"), "")
+        .replace(Regex("\\s{2,}"), " ")
+        .trim()
+
+private fun flushWebViewCookies() {
+    runCatching { CookieManager.getInstance().flush() }
+}
+
 /** 独行无后缀链接是否具有下载/媒体特征，值得静默做一次 HEAD 探测以尝试升级原生卡片。 */
 fun shouldAutoProbeStandaloneLink(label: String, url: String): Boolean {
+    if (isFeishuWebUrl(url)) return false
     if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return false
     return DOWNLOAD_HINT_LABEL_RE.containsMatchIn(label) || DOWNLOAD_HINT_URL_RE.containsMatchIn(url)
 }
@@ -1035,9 +1133,14 @@ fun InAppLinkHost() {
             return@LaunchedEffect
         }
 
-        // 1. 非 http(s) 协议：mailto:/tel: 交系统处理，其余不强行跳出外部浏览器
+        // 1. 非 http(s) 协议：mailto:/tel: 交系统处理，飞书深链直唤本机飞书，其余不强行跳出外部浏览器
         if (!raw.startsWith("http://", true) && !raw.startsWith("https://", true) && !raw.startsWith("/")) {
-            if (raw.startsWith("mailto:", true) || raw.startsWith("tel:", true)) {
+            val rawScheme = raw.substringBefore(':')
+            if (isFeishuAppScheme(rawScheme)) {
+                if (!openInFeishuApp(ctx, raw)) {
+                    AppState.showToast("未安装飞书客户端", MicroToastIcon.INFO)
+                }
+            } else if (raw.startsWith("mailto:", true) || raw.startsWith("tel:", true)) {
                 val ok = runCatching {
                     ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(raw)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     true
@@ -1067,6 +1170,16 @@ fun InAppLinkHost() {
         // 2b. 蒲公英应用分发链接 → 直接唤起原生解析与直装卡（免广告免层层跳转；forceWeb 时才进应用内浏览器）
         if (!req.forceWeb && isPgyerAppUrl(fullUrl)) {
             target = ResolvedLinkTarget.PgyerApk(fullUrl, req.titleHint)
+            return@LaunchedEffect
+        }
+
+        // 2c. 飞书/Lark 链接：若开启默认直跳且本机已装飞书则直接交接，否则 0ms 秒开应用内持久化浏览器
+        if (isFeishuWebUrl(fullUrl)) {
+            if (!req.forceWeb && prefs.getBoolean(PREF_FEISHU_OPEN_IN_APP, false) && openInFeishuApp(ctx, fullUrl)) {
+                InAppLinkRouter.dismiss()
+                return@LaunchedEffect
+            }
+            target = ResolvedLinkTarget.Web(fullUrl, req.titleHint)
             return@LaunchedEffect
         }
 
@@ -1378,6 +1491,7 @@ fun InAppBrowserDialog(
     val ctx = LocalContext.current
     val view = LocalView.current
     val scope = rememberCoroutineScope()
+    val prefs = remember(ctx) { ctx.getSharedPreferences("settings", Context.MODE_PRIVATE) }
 
     var currentUrl by remember(initialUrl) { mutableStateOf(initialUrl) }
     var pageTitle by remember(initialUrl) { mutableStateOf(initialTitle.ifBlank { hostLabelOfUrl(initialUrl) }) }
@@ -1387,6 +1501,10 @@ fun InAppBrowserDialog(
     var showMoreMenu by remember(initialUrl) { mutableStateOf(false) }
     var webViewRef by remember(initialUrl) { mutableStateOf<WebView?>(null) }
     var pageError by remember(initialUrl) { mutableStateOf<String?>(null) }
+
+    val feishuPkg = remember(ctx) { findInstalledFeishuPackage(ctx) }
+    val isFeishuContext = remember(initialUrl, currentUrl) { isFeishuWebUrl(initialUrl) || isFeishuWebUrl(currentUrl) }
+    var feishuDefaultApp by remember { mutableStateOf(prefs.getBoolean(PREF_FEISHU_OPEN_IN_APP, false)) }
 
     // HTML5 视频全屏自定义视图
     var customVideoView by remember(initialUrl) { mutableStateOf<View?>(null) }
@@ -1505,6 +1623,7 @@ fun InAppBrowserDialog(
             dlCall?.cancel()
             dlCall = null
             dlJob?.cancel()
+            flushWebViewCookies()
             runCatching { customVideoCallback?.onCustomViewHidden() }
             runCatching { webViewRef?.destroy() }
             webViewRef = null
@@ -1532,8 +1651,9 @@ fun InAppBrowserDialog(
                     .fillMaxSize()
                     .background(Color.White)
                     .systemBarsPadding()
+                    .imePadding()
             ) {
-                // 极简原生浏览器顶栏：✕ · 标题/域名 · ⋯
+                // 极简原生浏览器顶栏：✕ · 标题/域名 · [飞书] · ⋯
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -1570,6 +1690,38 @@ fun InAppBrowserDialog(
                             )
                         }
                     }
+                    if (isFeishuContext && feishuPkg != null) {
+                        Row(
+                            Modifier
+                                .padding(end = 2.dp)
+                                .height(30.dp)
+                                .clip(RoundedCornerShape(15.dp))
+                                .background(Brand.Surface)
+                                .border(0.5.dp, Brand.Border, RoundedCornerShape(15.dp))
+                                .clickable {
+                                    view.tickHaptic()
+                                    flushWebViewCookies()
+                                    val dest = resolveFeishuTargetUrl(currentUrl, initialUrl)
+                                    if (openInFeishuApp(ctx, dest, feishuPkg)) {
+                                        onDismiss()
+                                    } else {
+                                        AppState.showToast("无法打开飞书客户端", MicroToastIcon.INFO)
+                                    }
+                                }
+                                .padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            AppIcons.ShareOut(Brand.Navy, 13.dp)
+                            Text(
+                                "飞书",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Brand.Navy,
+                                maxLines = 1
+                            )
+                        }
+                    }
                     Box {
                         IconButton(onClick = { showMoreMenu = true }, modifier = Modifier.size(40.dp)) {
                             Icon(Icons.Default.MoreVert, "更多", tint = Brand.InkSoft, modifier = Modifier.size(20.dp))
@@ -1579,6 +1731,33 @@ fun InAppBrowserDialog(
                             onDismissRequest = { showMoreMenu = false },
                             containerColor = Color.White
                         ) {
+                            if (isFeishuContext && feishuPkg != null) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Row(
+                                            Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text("飞书链接默认用飞书打开", fontSize = 14.sp, color = Brand.Ink)
+                                            if (feishuDefaultApp) {
+                                                Spacer(Modifier.width(12.dp))
+                                                AppIcons.Check(Brand.Navy, 15.dp)
+                                            }
+                                        }
+                                    },
+                                    onClick = {
+                                        val next = !feishuDefaultApp
+                                        feishuDefaultApp = next
+                                        prefs.edit().putBoolean(PREF_FEISHU_OPEN_IN_APP, next).apply()
+                                        showMoreMenu = false
+                                        AppState.showToast(
+                                            if (next) "后续将默认用飞书打开" else "后续将默认在应用内打开"
+                                        )
+                                    }
+                                )
+                                HorizontalDivider(color = Brand.Border, thickness = 0.5.dp)
+                            }
                             DropdownMenuItem(
                                 text = { Text("刷新页面", fontSize = 14.sp, color = Brand.Ink) },
                                 onClick = {
@@ -1647,6 +1826,7 @@ fun InAppBrowserDialog(
                                 settings.apply {
                                     javaScriptEnabled = true
                                     domStorageEnabled = true
+                                    userAgentString = sanitizeWebViewUserAgent(userAgentString)
                                     javaScriptCanOpenWindowsAutomatically = true
                                     setSupportMultipleWindows(true)
                                     useWideViewPort = true
@@ -1675,9 +1855,32 @@ fun InAppBrowserDialog(
                                             }
                                             return false
                                         }
-                                        // intent:// 自动提取 fallback 网页留在应用内打开，绝不跳外部浏览器/App
+                                        // 飞书专用 scheme：自动拉端静默吞掉防骚扰，用户主动点击则精准交接本机飞书
+                                        if (isFeishuAppScheme(scheme)) {
+                                            if (request.hasGesture()) {
+                                                flushWebViewCookies()
+                                                val ok = openInFeishuApp(c, u.toString(), feishuPkg) ||
+                                                    openInFeishuApp(c, resolveFeishuTargetUrl(currentUrl, initialUrl), feishuPkg)
+                                                if (ok) {
+                                                    onDismiss()
+                                                } else {
+                                                    AppState.showToast("未安装飞书客户端", MicroToastIcon.INFO)
+                                                }
+                                            }
+                                            return true
+                                        }
+                                        // intent:// 自动提取 fallback 网页留在应用内打开，非手势自动拉端静默拦截
                                         if (scheme == "intent") {
-                                            val fallback = extractIntentFallbackUrl(u.toString())
+                                            val intentStr = u.toString()
+                                            if (request.hasGesture() && isFeishuIntentUrl(intentStr) && feishuPkg != null) {
+                                                flushWebViewCookies()
+                                                val dest = resolveFeishuTargetUrl(currentUrl, initialUrl)
+                                                if (openInFeishuApp(c, dest, feishuPkg)) {
+                                                    onDismiss()
+                                                    return true
+                                                }
+                                            }
+                                            val fallback = extractIntentFallbackUrl(intentStr)
                                             if (!fallback.isNullOrBlank()) {
                                                 v.loadUrl(fallback)
                                             } else if (request.hasGesture()) {
@@ -1708,6 +1911,9 @@ fun InAppBrowserDialog(
                                         if (!v.title.isNullOrBlank()) pageTitle = v.title!!
                                         canGoBack = v.canGoBack()
                                         canGoForward = v.canGoForward()
+                                        if (isFeishuContext || isFeishuWebUrl(url.orEmpty())) {
+                                            flushWebViewCookies()
+                                        }
                                     }
 
                                     override fun doUpdateVisitedHistory(v: WebView, url: String?, isReload: Boolean) {
@@ -1749,12 +1955,15 @@ fun InAppBrowserDialog(
                                             webViewClient = object : WebViewClient() {
                                                 override fun shouldOverrideUrlLoading(tv: WebView, req: WebResourceRequest): Boolean {
                                                     val next = req.url?.toString().orEmpty()
+                                                    val nextScheme = next.substringBefore(':')
                                                     if (next.startsWith("http://", true) || next.startsWith("https://", true)) {
                                                         if (looksLikeApk(next)) {
                                                             startBrowserDownload(next, hostWeb.settings.userAgentString, null, "application/vnd.android.package-archive")
                                                         } else {
                                                             hostWeb.loadUrl(next)
                                                         }
+                                                    } else if (isFeishuAppScheme(nextScheme)) {
+                                                        // 弹窗拉端静默拦截，不打断当前文档浏览
                                                     } else if (next.startsWith("intent:", true)) {
                                                         extractIntentFallbackUrl(next)?.let { hostWeb.loadUrl(it) }
                                                     }

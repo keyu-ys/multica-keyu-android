@@ -76,6 +76,8 @@ fun SettingsScreen(
     var showServerConfig by remember { mutableStateOf(false) }
     var autoInstall by remember { mutableStateOf(prefs.getBoolean("auto_install", false)) }
     var bubbleAlert by remember { mutableStateOf(prefs.getBoolean("bubble_alert", true)) }
+    val feishuInstalled = remember(ctx) { findInstalledFeishuPackage(ctx) != null }
+    var feishuOpenInApp by remember { mutableStateOf(prefs.getBoolean(PREF_FEISHU_OPEN_IN_APP, false)) }
     val smartDigest by AppState.smartDigestEnabled
 
     var permTick by remember { mutableIntStateOf(0) }
@@ -461,6 +463,17 @@ fun SettingsScreen(
                         } else {
                             autoInstall = on
                             prefs.edit().putBoolean("auto_install", on).apply()
+                        }
+                    }
+                    if (feishuInstalled || feishuOpenInApp) {
+                        GroupDivider()
+                        FeatureRow(
+                            icon = { AppIcons.LinkChain(Brand.InkSoft, ROW_ICON) },
+                            title = "飞书链接默认直跳飞书",
+                            checked = feishuOpenInApp
+                        ) { on ->
+                            feishuOpenInApp = on
+                            prefs.edit().putBoolean(PREF_FEISHU_OPEN_IN_APP, on).apply()
                         }
                     }
                 }
