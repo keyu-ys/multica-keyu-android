@@ -2162,7 +2162,7 @@ fun ChatHome(
                 }
             }
 
-            // Layer 1：顶部液态玻璃栏（智能体切换双胶囊 + 更新轻提示）
+            // Layer 1：顶部「独立悬浮玻璃岛」（智能体胶囊与设置圆钮各自通透悬浮，彻底去除通栏灰玻璃带）
             Column(
                 Modifier
                     .align(Alignment.TopCenter)
@@ -2172,15 +2172,14 @@ fun ChatHome(
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .liquidGlassSurface(
-                            backdrop = chatBackdrop,
-                            shape = RectangleShape,
-                            cornerRadiusDp = 0.dp,
-                            style = LiquidGlassStyle.TOP_BAR,
-                            scrollTick = chatGlassTick,
-                            contentVersion = chatGlassVer
+                        .background(
+                            Brush.verticalGradient(
+                                0.00f to Brand.CanvasChat.copy(alpha = 0.92f),
+                                0.50f to Brand.CanvasChat.copy(alpha = 0.42f),
+                                1.00f to Color.Transparent
+                            )
                         )
-                        .padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 7.dp),
+                        .padding(start = 14.dp, end = 14.dp, top = 5.dp, bottom = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -2188,10 +2187,16 @@ fun ChatHome(
                         Modifier
                             .weight(1f, fill = false)
                             .height(32.dp)
-                            .shadow(2.dp, CircleShape, ambientColor = Brand.CardAmbient, spotColor = Brand.CardSpot)
+                            .shadow(3.5.dp, CircleShape, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
+                            .liquidGlassSurface(
+                                backdrop = chatBackdrop,
+                                shape = CircleShape,
+                                cornerRadiusDp = 16.dp,
+                                style = LiquidGlassStyle.ISLAND,
+                                scrollTick = chatGlassTick,
+                                contentVersion = chatGlassVer
+                            )
                             .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.88f))
-                            .border(0.6.dp, Color(0x181B2550), CircleShape)
                             .clickable { dismissKeyboard(); showAgentSheet = true }
                             .padding(start = 5.dp, end = 9.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -2207,14 +2212,14 @@ fun ChatHome(
                             agentName,
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.Medium,
-                            color = Brand.InkSoft,
+                            color = Brand.Ink,
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )
                         Spacer(Modifier.width(2.dp))
-                        Icon(Icons.Default.KeyboardArrowDown, null, tint = Brand.Subtle, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.KeyboardArrowDown, null, tint = Brand.InkSoft, modifier = Modifier.size(16.dp))
                     }
                     if (currentAgent != null) {
                         Spacer(Modifier.width(8.dp))
@@ -2222,6 +2227,9 @@ fun ChatHome(
                         AgentSettingsIconButton(
                             agent = currentAgent,
                             runtime = curRt,
+                            glassBackdrop = chatBackdrop,
+                            glassScrollTick = chatGlassTick,
+                            glassContentVersion = chatGlassVer,
                             onClick = {
                                 dismissKeyboard()
                                 settingsAgentId = currentAgent.id
@@ -2232,6 +2240,30 @@ fun ChatHome(
                 // 更新提示：一行 tips，按周期触发、会自动收起（与侧边栏下载图标并存）
                 UpdateTip(api, prefs)
             }
+
+            // 底缝防穿帮羽化：导航栏区纯画布封底 + 胶囊底缘 40dp 精确收口（56% 起完全实色，杜绝切半文字从下缝露底）
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(Brand.CanvasChat)
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+            )
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+                    .height(40.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            0.00f to Color.Transparent,
+                            0.42f to Brand.CanvasChat.copy(alpha = 0.65f),
+                            0.56f to Brand.CanvasChat,
+                            1.00f to Brand.CanvasChat
+                        )
+                    )
+            )
 
             // Layer 2：底部悬浮液态玻璃区（透明露底，导航栏与软键盘 inset 合并，杜绝双边距与跳动）
             Column(
@@ -2252,10 +2284,10 @@ fun ChatHome(
                             .animateContentSize(spring(dampingRatio = 0.82f, stiffness = 480f))
                             .height(36.dp)
                             .shadow(
-                                elevation = if (hasNewBelow) 6.dp else 8.dp,
+                                elevation = if (hasNewBelow) 6.dp else 4.dp,
                                 shape = RoundedCornerShape(18.dp),
-                                ambientColor = Color(0x1E1B2550),
-                                spotColor = Color(0x281B2550)
+                                ambientColor = Color(0x141B2550),
+                                spotColor = Color(0x1E1B2550)
                             )
                             .then(
                                 if (hasNewBelow) {

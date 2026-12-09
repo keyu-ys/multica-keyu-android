@@ -161,6 +161,9 @@ fun AgentSettingsIconButton(
     runtime: AgentRuntime?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    glassBackdrop: LiquidGlassBackdropState? = null,
+    glassScrollTick: (() -> Int)? = null,
+    glassContentVersion: Int = 0,
 ) {
     val warnDot = when {
         !agent.runtimeBound || agent.runtimeId.isEmpty() -> Brand.Danger
@@ -171,20 +174,41 @@ fun AgentSettingsIconButton(
     Box(
         modifier = modifier
             .size(32.dp)
-            .shadow(
-                elevation = 2.dp,
-                shape = shape,
-                ambientColor = Brand.CardAmbient,
-                spotColor = Brand.CardSpot
+            .then(
+                if (glassBackdrop != null) {
+                    Modifier
+                        .shadow(3.5.dp, shape, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
+                        .liquidGlassSurface(
+                            backdrop = glassBackdrop,
+                            shape = shape,
+                            cornerRadiusDp = 16.dp,
+                            style = LiquidGlassStyle.ORB,
+                            scrollTick = glassScrollTick,
+                            contentVersion = glassContentVersion
+                        )
+                        .clip(shape)
+                } else {
+                    Modifier
+                        .shadow(
+                            elevation = 2.dp,
+                            shape = shape,
+                            ambientColor = Brand.CardAmbient,
+                            spotColor = Brand.CardSpot
+                        )
+                        .clip(shape)
+                        .background(Color.White)
+                        .border(0.5.dp, Color(0x10181E3E), shape)
+                }
             )
-            .clip(shape)
-            .background(Color.White)
-            .border(0.5.dp, Color(0x10181E3E), shape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         AppIcons.Sliders(
-            tint = if (agent.isOwner) Brand.Muted else Brand.Subtle,
+            tint = when {
+                glassBackdrop != null -> if (agent.isOwner) Brand.InkSoft else Brand.Muted
+                agent.isOwner -> Brand.Muted
+                else -> Brand.Subtle
+            },
             size = 15.dp
         )
         if (warnDot != null) {

@@ -2919,74 +2919,82 @@ fun IssueScreen(
                                 if (remaining.size != unreadNewIds.size) unreadNewIds = remaining
                             }
                         }
+                    }
+                }
+            }
 
-                        // 长消息时顶部轻浮标回看「⇡ 任务目标」：仅当有任务说明且流首源头卡未在当前视口内时显现
-                        val originCardKey = iss?.id?.let { "task_origin_card_$it" }
-                        val showJumpOrigin by remember(iss?.id, iss?.description, allWithLocal.size, visibleLimit, mentionPanelOpen, loading) {
-                            derivedStateOf {
-                                val hasDesc = iss != null && iss.description.isNotBlank()
-                                val visItems = listState.layoutInfo.visibleItemsInfo
-                                if (loading || !hasDesc || mentionPanelOpen || originCardKey == null || visItems.isEmpty()) {
-                                    false
-                                } else {
-                                    val visKeys = visItems.mapNotNull { it.key as? String }
-                                    val originVisible = originCardKey in visKeys
-                                    !originVisible && (allWithLocal.size > visibleLimit || listState.canScrollForward)
-                                }
-                            }
+            // 顶部「查看任务目标」悬浮玻璃胶囊（位于 Layer 0 采样源之上，实时穿透模糊对齐任务顶栏下方）
+            if (!(loading && allWithLocal.isEmpty()) && !(allWithLocal.isEmpty() && error.isNotEmpty())) {
+                val originCardKey = iss?.id?.let { "task_origin_card_$it" }
+                val showJumpOrigin by remember(iss?.id, iss?.description, allWithLocal.size, visibleLimit, mentionPanelOpen, loading) {
+                    derivedStateOf {
+                        val hasDesc = iss != null && iss.description.isNotBlank()
+                        val visItems = listState.layoutInfo.visibleItemsInfo
+                        if (loading || !hasDesc || mentionPanelOpen || originCardKey == null || visItems.isEmpty()) {
+                            false
+                        } else {
+                            val visKeys = visItems.mapNotNull { it.key as? String }
+                            val originVisible = originCardKey in visKeys
+                            !originVisible && (allWithLocal.size > visibleLimit || listState.canScrollForward)
                         }
-                        androidx.compose.animation.AnimatedVisibility(
-                            visible = showJumpOrigin,
-                            enter = fadeIn(tween(160)) + slideInVertically(spring(dampingRatio = 0.82f, stiffness = 460f)) { -it / 2 },
-                            exit = fadeOut(tween(130)) + slideOutVertically(tween(130)) { -it / 2 },
-                            modifier = Modifier.align(Alignment.TopCenter).padding(top = workTopBarDp + 8.dp)
-                        ) {
-                            Row(
-                                Modifier
-                                    .shadow(3.dp, CircleShape, ambientColor = Color(0x160C0D10), spotColor = Color(0x1E0C0D10))
-                                    .clip(CircleShape)
-                                    .background(Color.White)
-                                    .border(0.65.dp, Color(0xFFDCE2F0), CircleShape)
-                                    .clickable {
-                                        botView.tickHaptic()
-                                        dismissKeyboard()
-                                        scope.launch {
-                                            if (visibleLimit < allWithLocal.size) {
-                                                visibleLimit = allWithLocal.size
-                                                withFrameNanos { }
-                                            }
-                                            val totalCnt = listState.layoutInfo.totalItemsCount
-                                            if (totalCnt > 0) {
-                                                val originIdx = totalCnt - 1
-                                                listState.animateScrollToItem(originIdx, 0)
-                                                withFrameNanos { }
-                                                if (listState.canScrollForward) {
-                                                    listState.scrollBy(24_000f)
-                                                }
-                                            }
+                    }
+                }
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showJumpOrigin,
+                    enter = fadeIn(tween(160)) + slideInVertically(spring(dampingRatio = 0.82f, stiffness = 460f)) { -it / 2 },
+                    exit = fadeOut(tween(130)) + slideOutVertically(tween(130)) { -it / 2 },
+                    modifier = Modifier.align(Alignment.TopCenter).padding(top = workTopBarDp + 4.dp)
+                ) {
+                    Row(
+                        Modifier
+                            .shadow(3.5.dp, CircleShape, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
+                            .liquidGlassSurface(
+                                backdrop = workBackdrop,
+                                shape = CircleShape,
+                                cornerRadiusDp = 18.dp,
+                                style = LiquidGlassStyle.ISLAND,
+                                scrollTick = workGlassTick,
+                                contentVersion = workGlassVer
+                            )
+                            .clip(CircleShape)
+                            .clickable {
+                                botView.tickHaptic()
+                                dismissKeyboard()
+                                scope.launch {
+                                    if (visibleLimit < allWithLocal.size) {
+                                        visibleLimit = allWithLocal.size
+                                        withFrameNanos { }
+                                    }
+                                    val totalCnt = listState.layoutInfo.totalItemsCount
+                                    if (totalCnt > 0) {
+                                        val originIdx = totalCnt - 1
+                                        listState.animateScrollToItem(originIdx, 0)
+                                        withFrameNanos { }
+                                        if (listState.canScrollForward) {
+                                            listState.scrollBy(24_000f)
                                         }
                                     }
-                                    .padding(start = 9.dp, end = 11.dp, top = 5.5.dp, bottom = 5.5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                Icon(
-                                    Icons.Default.KeyboardArrowDown,
-                                    contentDescription = "查看任务目标",
-                                    tint = Color(0xFF3B5BFF),
-                                    modifier = Modifier
-                                        .size(15.dp)
-                                        .graphicsLayer { rotationZ = 180f }
-                                )
-                                Text(
-                                    "查看任务目标",
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Brand.Navy,
-                                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
-                                )
+                                }
                             }
-                        }
+                            .padding(start = 9.dp, end = 11.dp, top = 5.5.dp, bottom = 5.5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.KeyboardArrowDown,
+                            contentDescription = "查看任务目标",
+                            tint = Color(0xFF3B5BFF),
+                            modifier = Modifier
+                                .size(15.dp)
+                                .graphicsLayer { rotationZ = 180f }
+                        )
+                        Text(
+                            "查看任务目标",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Brand.Navy,
+                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                        )
                     }
                 }
             }
@@ -3020,7 +3028,7 @@ fun IssueScreen(
                 }
             }
 
-            // Layer 1：顶部极简 4 元素液态玻璃顶栏（返回 + 标题 + 参与头像叠层 + ⋯）
+            // Layer 1：顶部极简 4 元素「独立悬浮玻璃岛」（纯净顶缘羽化保标题与状态栏洁净，左右键各成水晶岛）
             Column(
                 Modifier
                     .align(Alignment.TopCenter)
@@ -3030,26 +3038,33 @@ fun IssueScreen(
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .liquidGlassSurface(
-                            backdrop = workBackdrop,
-                            shape = RectangleShape,
-                            cornerRadiusDp = 0.dp,
-                            style = LiquidGlassStyle.TOP_BAR,
-                            scrollTick = workGlassTick,
-                            contentVersion = workGlassVer
+                        .background(
+                            Brush.verticalGradient(
+                                0.00f to Brand.CanvasWork,
+                                0.76f to Brand.CanvasWork.copy(alpha = 0.96f),
+                                0.90f to Brand.CanvasWork.copy(alpha = 0.68f),
+                                1.00f to Color.Transparent
+                            )
                         )
                         .statusBarsPadding()
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { dismissKeyboard() }
-                        .padding(start = 4.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
+                        .padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (returnFlowSpecState != null) {
                         Row(
                             Modifier
-                                .padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 4.dp)
+                                .height(36.dp)
+                                .shadow(3.5.dp, CircleShape, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
+                                .liquidGlassSurface(
+                                    backdrop = workBackdrop,
+                                    shape = CircleShape,
+                                    cornerRadiusDp = 18.dp,
+                                    style = LiquidGlassStyle.ISLAND,
+                                    scrollTick = workGlassTick,
+                                    contentVersion = workGlassVer
+                                )
                                 .clip(CircleShape)
-                                .background(Color(0xFFEEF2FF))
-                                .border(0.8.dp, Color(0xFF3B5BFF).copy(alpha = 0.28f), CircleShape)
                                 .clickable {
                                     rootView.tickHaptic()
                                     dismissKeyboard()
@@ -3059,7 +3074,7 @@ fun IssueScreen(
                                     returnFlowSpecState = null
                                     showRoundtable = true
                                 }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                .padding(horizontal = 11.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
@@ -3078,10 +3093,26 @@ fun IssueScreen(
                             )
                         }
                     } else {
-                        IconButton(onClick = { dismissKeyboard(); onBack() }) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Brand.Ink)
+                        Box(
+                            Modifier
+                                .size(36.dp)
+                                .shadow(3.5.dp, CircleShape, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
+                                .liquidGlassSurface(
+                                    backdrop = workBackdrop,
+                                    shape = CircleShape,
+                                    cornerRadiusDp = 18.dp,
+                                    style = LiquidGlassStyle.ORB,
+                                    scrollTick = workGlassTick,
+                                    contentVersion = workGlassVer
+                                )
+                                .clip(CircleShape)
+                                .clickable { dismissKeyboard(); onBack() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Brand.Ink, modifier = Modifier.size(19.dp))
                         }
                     }
+                    Spacer(Modifier.width(8.dp))
                     Row(
                         Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically
@@ -3142,81 +3173,136 @@ fun IssueScreen(
                         } else 0f
                         Row(
                             Modifier
-                                .graphicsLayer {
-                                    scaleX = stackScale
-                                    scaleY = stackScale
-                                }
+                                .height(36.dp)
+                                .shadow(3.5.dp, CircleShape, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
+                                .liquidGlassSurface(
+                                    backdrop = workBackdrop,
+                                    shape = CircleShape,
+                                    cornerRadiusDp = 18.dp,
+                                    style = LiquidGlassStyle.ISLAND,
+                                    scrollTick = workGlassTick,
+                                    contentVersion = workGlassVer
+                                )
                                 .clip(CircleShape)
-                                .clickable(
-                                    interactionSource = stackInteraction,
-                                    indication = null
-                                ) {
-                                    rootView.tickHaptic()
-                                    dismissKeyboard()
-                                    if (workDeckOpen) closeWorkDeck()
-                                    showDrawer = false
-                                    showRoundtable = true
-                                }
-                                .padding(horizontal = 4.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy((-6).dp)
+                                .padding(start = 6.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            stack.forEachIndexed { idx, p ->
-                                Box {
-                                    Box(
-                                        Modifier.border(
-                                            width = 1.6.dp,
-                                            color = if (roundtableLive && idx == 0) Color(0xFF3B5BFF).copy(alpha = livePulse) else Color.White,
-                                            shape = CircleShape
-                                        )
-                                    ) {
-                                        if (idx == stack.lastIndex) {
-                                            Avatar(p.name, p.avatarUrl, size = 23.dp)
-                                        } else {
-                                            ActorAvatar(p.type, p.id, p.name, p.avatarUrl, size = 23.dp)
-                                        }
+                            Row(
+                                Modifier
+                                    .graphicsLayer {
+                                        scaleX = stackScale
+                                        scaleY = stackScale
                                     }
-                                    if (idx == stack.lastIndex) {
+                                    .clip(CircleShape)
+                                    .clickable(
+                                        interactionSource = stackInteraction,
+                                        indication = null
+                                    ) {
+                                        rootView.tickHaptic()
+                                        dismissKeyboard()
+                                        if (workDeckOpen) closeWorkDeck()
+                                        showDrawer = false
+                                        showRoundtable = true
+                                    }
+                                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy((-6).dp)
+                            ) {
+                                stack.forEachIndexed { idx, p ->
+                                    Box {
                                         Box(
-                                            Modifier
-                                                .align(Alignment.BottomEnd)
-                                                .size(12.dp)
-                                                .clip(CircleShape)
-                                                .background(Color.White)
-                                                .padding(1.dp)
-                                                .clip(CircleShape)
-                                                .background(Color(0xFFEEF2FF)),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Image(
-                                                painter = painterResource(R.drawable.ic_rt_flow),
-                                                contentDescription = null,
-                                                modifier = Modifier.size(8.5.dp)
+                                            Modifier.border(
+                                                width = 1.6.dp,
+                                                color = if (roundtableLive && idx == 0) Color(0xFF3B5BFF).copy(alpha = livePulse) else Color.White,
+                                                shape = CircleShape
                                             )
+                                        ) {
+                                            if (idx == stack.lastIndex) {
+                                                Avatar(p.name, p.avatarUrl, size = 23.dp)
+                                            } else {
+                                                ActorAvatar(p.type, p.id, p.name, p.avatarUrl, size = 23.dp)
+                                            }
+                                        }
+                                        if (idx == stack.lastIndex) {
+                                            Box(
+                                                Modifier
+                                                    .align(Alignment.BottomEnd)
+                                                    .size(12.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color.White)
+                                                    .padding(1.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color(0xFFEEF2FF)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Image(
+                                                    painter = painterResource(R.drawable.ic_rt_flow),
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(8.5.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }
+                            }
+                            Box(
+                                Modifier
+                                    .padding(horizontal = 2.dp)
+                                    .width(0.6.dp)
+                                    .height(16.dp)
+                                    .background(Color(0x181B2550))
+                            )
+                            Box(
+                                Modifier
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        dismissKeyboard()
+                                        drawerOverFlow = false
+                                        showRoundtable = false
+                                        showDrawer = true
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    "⋯",
+                                    fontSize = 17.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Brand.Ink,
+                                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                                )
                             }
                         }
-                    }
-                    Box(
-                        Modifier
-                            .clip(CircleShape)
-                            .clickable {
-                                dismissKeyboard()
-                                drawerOverFlow = false
-                                showRoundtable = false
-                                showDrawer = true
-                            }
-                            .padding(horizontal = 7.dp, vertical = 5.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            "⋯",
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Brand.InkSoft,
-                        )
+                    } else {
+                        Box(
+                            Modifier
+                                .size(36.dp)
+                                .shadow(3.5.dp, CircleShape, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
+                                .liquidGlassSurface(
+                                    backdrop = workBackdrop,
+                                    shape = CircleShape,
+                                    cornerRadiusDp = 18.dp,
+                                    style = LiquidGlassStyle.ORB,
+                                    scrollTick = workGlassTick,
+                                    contentVersion = workGlassVer
+                                )
+                                .clip(CircleShape)
+                                .clickable {
+                                    dismissKeyboard()
+                                    drawerOverFlow = false
+                                    showRoundtable = false
+                                    showDrawer = true
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                "⋯",
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Brand.Ink,
+                                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                            )
+                        }
                     }
                 }
                 if (error.isNotEmpty() && allWithLocal.isNotEmpty()) {
@@ -3231,6 +3317,22 @@ fun IssueScreen(
                     }
                 }
             }
+
+            // 底缝防穿帮羽化：40dp 精确收口（56% 起贴胶囊底缘完全实色，杜绝切半文字从下缝露底）
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(40.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            0.00f to Color.Transparent,
+                            0.42f to Brand.CanvasWork.copy(alpha = 0.65f),
+                            0.56f to Brand.CanvasWork,
+                            1.00f to Brand.CanvasWork
+                        )
+                    )
+            )
 
             // Layer 2：底部悬浮液态玻璃区（透明露底 + 居中液态玻璃回到底部圆钮 + 26dp 液态玻璃输入大胶囊）
             Column(
@@ -3254,10 +3356,10 @@ fun IssueScreen(
                             .animateContentSize(spring(dampingRatio = 0.82f, stiffness = 480f))
                             .height(36.dp)
                             .shadow(
-                                elevation = if (hasUnreadNew) 6.dp else 8.dp,
+                                elevation = if (hasUnreadNew) 6.dp else 4.dp,
                                 shape = RoundedCornerShape(18.dp),
-                                ambientColor = Color(0x1E1B2550),
-                                spotColor = Color(0x281B2550)
+                                ambientColor = Color(0x141B2550),
+                                spotColor = Color(0x1E1B2550)
                             )
                             .then(
                                 if (hasUnreadNew) {

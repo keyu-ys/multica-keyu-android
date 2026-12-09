@@ -43,7 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.RenderEffect as ComposeRenderEffect
 
 /**
- * 液态玻璃材质预设：针对 App 内部悬浮输入大胶囊、居中回到底部圆钮与通栏顶栏分别校准折射、模糊与光学棱边参数。
+ * 液态玻璃材质预设：针对 App 内部悬浮输入大胶囊、居中回到底部圆钮与独立悬浮玻璃岛分别校准折射、模糊与光学棱边参数。
  */
 enum class LiquidGlassStyle(
     val blurRadiusDp: Dp,
@@ -51,9 +51,9 @@ enum class LiquidGlassStyle(
     val rimWidthDp: Dp,
     val satBoost: Float,
 ) {
-    CAPSULE(blurRadiusDp = 22.dp, refractStrengthDp = 11.dp, rimWidthDp = 13.dp, satBoost = 1.45f),
-    ORB(blurRadiusDp = 18.dp, refractStrengthDp = 9.dp, rimWidthDp = 11.dp, satBoost = 1.50f),
-    TOP_BAR(blurRadiusDp = 24.dp, refractStrengthDp = 7.dp, rimWidthDp = 10.dp, satBoost = 1.38f),
+    CAPSULE(blurRadiusDp = 15.dp, refractStrengthDp = 10.dp, rimWidthDp = 12.dp, satBoost = 1.60f),
+    ORB(blurRadiusDp = 13.dp, refractStrengthDp = 8.5.dp, rimWidthDp = 10.dp, satBoost = 1.62f),
+    ISLAND(blurRadiusDp = 14.dp, refractStrengthDp = 8.dp, rimWidthDp = 10.dp, satBoost = 1.55f),
 }
 
 @Stable
@@ -168,100 +168,88 @@ fun Modifier.liquidGlassSurface(
                     drawLayer(glassLayer)
                 }
 
-                // 1. 透白微渐变玻璃基质
+                // 1. 清透水晶玻璃基质
                 val baseBrush = when {
                     hasBackdrop && style == LiquidGlassStyle.CAPSULE -> Brush.linearGradient(
-                        colors = listOf(Color.White.copy(alpha = 0.62f), Color(0xFFF3F6FE).copy(alpha = 0.48f)),
-                        start = Offset.Zero,
-                        end = Offset(w, h)
-                    )
-                    !hasBackdrop && style == LiquidGlassStyle.CAPSULE -> Brush.linearGradient(
-                        colors = listOf(Color.White.copy(alpha = 0.94f), Color(0xFFF5F7FD).copy(alpha = 0.90f)),
+                        colors = listOf(Color.White.copy(alpha = 0.50f), Color(0xFFF3F6FF).copy(alpha = 0.36f)),
                         start = Offset.Zero,
                         end = Offset(w, h)
                     )
                     hasBackdrop && style == LiquidGlassStyle.ORB -> Brush.linearGradient(
-                        colors = listOf(Color.White.copy(alpha = 0.66f), Color(0xFFF1F5FF).copy(alpha = 0.46f)),
+                        colors = listOf(Color.White.copy(alpha = 0.52f), Color(0xFFF1F5FF).copy(alpha = 0.36f)),
                         start = Offset.Zero,
                         end = Offset(w, h)
                     )
-                    !hasBackdrop && style == LiquidGlassStyle.ORB -> Brush.linearGradient(
-                        colors = listOf(Color.White.copy(alpha = 0.95f), Color(0xFFF3F6FD).copy(alpha = 0.92f)),
+                    hasBackdrop -> Brush.linearGradient(
+                        colors = listOf(Color.White.copy(alpha = 0.62f), Color(0xFFF4F7FF).copy(alpha = 0.48f)),
                         start = Offset.Zero,
                         end = Offset(w, h)
                     )
-                    hasBackdrop -> Brush.verticalGradient(
-                        colors = listOf(Color.White.copy(alpha = 0.84f), Color(0xFFF7F9FE).copy(alpha = 0.70f))
-                    )
-                    else -> Brush.verticalGradient(
-                        colors = listOf(Color.White.copy(alpha = 0.96f), Color(0xFFF8FAFE).copy(alpha = 0.93f))
+                    else -> Brush.linearGradient(
+                        colors = listOf(Color.White.copy(alpha = 0.94f), Color(0xFFF4F7FD).copy(alpha = 0.90f)),
+                        start = Offset.Zero,
+                        end = Offset(w, h)
                     )
                 }
                 drawRect(brush = baseBrush)
 
-                // 2. 顶部极轻镜面反光（仅 CAPSULE / ORB）
-                if (style != LiquidGlassStyle.TOP_BAR) {
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            0f to Color.White.copy(alpha = if (hasBackdrop) 0.34f else 0.45f),
-                            0.42f to Color.White.copy(alpha = 0.04f),
-                            1f to Color.Transparent
+                // 2. 顶部极轻镜面反光
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        0f to Color.White.copy(alpha = if (hasBackdrop) 0.38f else 0.46f),
+                        0.38f to Color.White.copy(alpha = 0.03f),
+                        1f to Color.Transparent
+                    )
+                )
+
+                // 3. 双层光学高光棱边（外细冷框 + 内 45° 对角亮银倒角 + 顶边微白光棱）
+                val outerStroke = 0.75.dp.toPx()
+                val rPx = with(density) { cornerRadiusDp.toPx() }.coerceIn(0f, minOf(w, h) * 0.5f)
+                val outerPath = Path().apply {
+                    addRoundRect(
+                        RoundRect(
+                            rect = Rect(outerStroke * 0.5f, outerStroke * 0.5f, w - outerStroke * 0.5f, h - outerStroke * 0.5f),
+                            cornerRadius = CornerRadius((rPx - outerStroke * 0.5f).coerceAtLeast(0f))
                         )
                     )
                 }
+                drawPath(path = outerPath, color = Color(0x1E1B2550), style = Stroke(width = outerStroke))
 
-                // 3. 光学高光棱边
-                if (style == LiquidGlassStyle.TOP_BAR) {
-                    val hairline = 0.6.dp.toPx()
-                    drawLine(
-                        color = Color.White.copy(alpha = 0.72f),
-                        start = Offset(0f, h - hairline * 1.6f),
-                        end = Offset(w, h - hairline * 1.6f),
-                        strokeWidth = hairline
-                    )
-                    drawLine(
-                        color = Color(0x181B2550),
-                        start = Offset(0f, h - hairline * 0.5f),
-                        end = Offset(w, h - hairline * 0.5f),
-                        strokeWidth = hairline
-                    )
-                } else {
-                    val rimWidth = 1.2.dp.toPx()
-                    val rPx = with(density) { cornerRadiusDp.toPx() }.coerceIn(0f, minOf(w, h) * 0.5f)
-                    val rimPath = Path().apply {
-                        addRoundRect(
-                            RoundRect(
-                                rect = Rect(rimWidth * 0.5f, rimWidth * 0.5f, w - rimWidth * 0.5f, h - rimWidth * 0.5f),
-                                cornerRadius = CornerRadius((rPx - rimWidth * 0.5f).coerceAtLeast(0f))
-                            )
+                val rimWidth = 1.25.dp.toPx()
+                val rimInset = outerStroke + rimWidth * 0.5f
+                val rimPath = Path().apply {
+                    addRoundRect(
+                        RoundRect(
+                            rect = Rect(rimInset, rimInset, (w - rimInset).coerceAtLeast(rimInset), (h - rimInset).coerceAtLeast(rimInset)),
+                            cornerRadius = CornerRadius((rPx - rimInset).coerceAtLeast(0f))
                         )
-                    }
-                    // 45° 对角亮银/冷靛光学棱边：左上与右下高亮、中段柔隐
-                    val rimBrush = Brush.linearGradient(
-                        0.00f to Color.White.copy(alpha = 0.96f),
-                        0.26f to Color(0xFFA9B9E8).copy(alpha = 0.44f),
-                        0.50f to Color(0xFFDCE2F2).copy(alpha = 0.20f),
-                        0.76f to Color(0xFFA2B4E6).copy(alpha = 0.40f),
-                        1.00f to Color.White.copy(alpha = 0.86f),
-                        start = Offset.Zero,
-                        end = Offset(w, h)
-                    )
-                    drawPath(path = rimPath, brush = rimBrush, style = Stroke(width = rimWidth))
-
-                    // 内倒角微白光棱（贴顶边增强通透玻璃厚度）
-                    val insetPad = 1.6.dp.toPx()
-                    drawLine(
-                        brush = Brush.horizontalGradient(
-                            0f to Color.Transparent,
-                            0.2f to Color.White.copy(alpha = 0.85f),
-                            0.8f to Color.White.copy(alpha = 0.85f),
-                            1f to Color.Transparent
-                        ),
-                        start = Offset(rPx.coerceAtMost(w * 0.35f), insetPad),
-                        end = Offset((w - rPx).coerceAtLeast(w * 0.65f), insetPad),
-                        strokeWidth = 0.8.dp.toPx()
                     )
                 }
+                // 45° 对角亮银/冷靛光学棱边：左上与右下高亮、中段柔隐
+                val rimBrush = Brush.linearGradient(
+                    0.00f to Color.White.copy(alpha = 0.98f),
+                    0.24f to Color(0xFFB3C3F0).copy(alpha = 0.42f),
+                    0.50f to Color(0xFFE4E9F7).copy(alpha = 0.16f),
+                    0.76f to Color(0xFFAABCEB).copy(alpha = 0.38f),
+                    1.00f to Color.White.copy(alpha = 0.92f),
+                    start = Offset.Zero,
+                    end = Offset(w, h)
+                )
+                drawPath(path = rimPath, brush = rimBrush, style = Stroke(width = rimWidth))
+
+                // 内倒角微白光棱（贴顶边增强通透玻璃厚度）
+                val insetPad = 1.6.dp.toPx()
+                drawLine(
+                    brush = Brush.horizontalGradient(
+                        0f to Color.Transparent,
+                        0.2f to Color.White.copy(alpha = 0.90f),
+                        0.8f to Color.White.copy(alpha = 0.90f),
+                        1f to Color.Transparent
+                    ),
+                    start = Offset(rPx.coerceAtMost(w * 0.35f), insetPad),
+                    end = Offset((w - rPx).coerceAtLeast(w * 0.65f), insetPad),
+                    strokeWidth = 0.85.dp.toPx()
+                )
             }
         }
 }
@@ -279,7 +267,7 @@ private data class GlassEffectKey(
 private fun buildGlassRenderEffect(key: GlassEffectKey): ComposeRenderEffect? {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
     val blur = RenderEffect.createBlurEffect(key.blurPx, key.blurPx, Shader.TileMode.CLAMP)
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && key.style != LiquidGlassStyle.TOP_BAR) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         val agsl = createLiquidGlassAgslEffect(key, blur)
         if (agsl != null) return agsl
     }

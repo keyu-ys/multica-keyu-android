@@ -93,7 +93,7 @@ fun UnifiedComposerCapsule(
             .then(
                 if (glassBackdrop != null) {
                     Modifier
-                        .shadow(8.dp, RoundedCornerShape(26.dp), ambientColor = Color(0x1E1B2550), spotColor = Color(0x281B2550))
+                        .shadow(4.dp, RoundedCornerShape(26.dp), ambientColor = Color(0x141B2550), spotColor = Color(0x1C1B2550))
                         .liquidGlassSurface(
                             backdrop = glassBackdrop,
                             shape = RoundedCornerShape(26.dp),
@@ -200,7 +200,7 @@ fun UnifiedComposerCapsule(
                     if (value.text.isEmpty()) {
                         Text(
                             placeholder,
-                            color = if (glassBackdrop != null) Color(0xFF565E73) else Brand.Subtle,
+                            color = if (glassBackdrop != null) Color(0xFF525B72) else Brand.Subtle,
                             fontSize = 15.5.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -224,7 +224,15 @@ fun UnifiedComposerCapsule(
                         .padding(bottom = 8.dp, end = 2.dp)
                         .size(32.dp)
                         .clip(CircleShape)
-                        .background(if (atActive) Brand.Navy else Brand.AtPillBg)
+                        .then(
+                            when {
+                                atActive -> Modifier.background(Brand.Navy)
+                                glassBackdrop != null -> Modifier
+                                    .background(Color.White.copy(alpha = 0.56f))
+                                    .border(0.6.dp, Color(0x181B2550), CircleShape)
+                                else -> Modifier.background(Brand.AtPillBg)
+                            }
+                        )
                         .clickable(onClick = onAtClick),
                     contentAlignment = Alignment.Center
                 ) {
