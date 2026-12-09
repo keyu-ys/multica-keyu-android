@@ -23,6 +23,18 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -42,9 +54,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.text.font.FontWeight
@@ -1495,7 +1512,14 @@ fun InAppBrowserDialog(
 
     var currentUrl by remember(initialUrl) { mutableStateOf(initialUrl) }
     var pageTitle by remember(initialUrl) { mutableStateOf(initialTitle.ifBlank { hostLabelOfUrl(initialUrl) }) }
-    var loadProgress by remember(initialUrl) { mutableIntStateOf(15) }
+    var loadProgress by remember(initialUrl) { mutableIntStateOf(0) }
+    var isLoadingPage by remember(initialUrl) { mutableStateOf(true) }
+    var firstPaintRevealed by remember(initialUrl) { mutableStateOf(false) }
+    var loadEpoch by remember(initialUrl) { mutableIntStateOf(0) }
+    var slowLoadHint by remember(initialUrl) { mutableStateOf(false) }
+    var targetProgress by remember(initialUrl) { mutableFloatStateOf(0.14f) }
+    var progressVisible by remember(initialUrl) { mutableStateOf(true) }
+    var spaProbeJob by remember(initialUrl) { mutableStateOf<Job?>(null) }
     var canGoBack by remember(initialUrl) { mutableStateOf(false) }
     var canGoForward by remember(initialUrl) { mutableStateOf(false) }
     var showMoreMenu by remember(initialUrl) { mutableStateOf(false) }
@@ -1505,6 +1529,104 @@ fun InAppBrowserDialog(
     val feishuPkg = remember(ctx) { findInstalledFeishuPackage(ctx) }
     val isFeishuContext = remember(initialUrl, currentUrl) { isFeishuWebUrl(initialUrl) || isFeishuWebUrl(currentUrl) }
     var feishuDefaultApp by remember { mutableStateOf(prefs.getBoolean(PREF_FEISHU_OPEN_IN_APP, false)) }
+
+    fun revealFirstPaint() {
+        spaProbeJob?.cancel()
+        spaProbeJob = null
+        firstPaintRevealed = true
+        slowLoadHint = false
+    }
+
+    fun scheduleSpaReadinessProbe(v: WebView) {
+        if (firstPaintRevealed || pageError != null) return
+        spaProbeJob?.cancel()
+        spaProbeJob = scope.launch {
+            var ready = false
+            for (attempt in 0 until 11) {
+                var probeDone = false
+                v.evaluateJavascript(
+                    "(function(){try{var b=document.body;if(!b)return '0';if((b.innerText||'').trim().length>=8)return '1';var els=b.querySelectorAll('img,svg,canvas,input,textarea,video,iframe,button');for(var i=0;i<els.length&&i<24;i++){var r=els[i].getBoundingClientRect();if(r.width>=16&&r.height>=16)return '1';}return '0';}catch(e){return '1';}})()"
+                ) { res ->
+                    if (res?.contains("1") == true) ready = true
+                    probeDone = true
+                }
+                var waited = 0
+                while (!probeDone && waited < 120) {
+                    delay(20L)
+                    waited += 20
+                }
+                if (ready || firstPaintRevealed || pageError != null) break
+                if (attempt < 10) delay(140L)
+            }
+            if (!firstPaintRevealed && pageError == null) {
+                revealFirstPaint()
+            }
+        }
+    }
+
+    fun triggerReload(resetSkeletonIfHidden: Boolean) {
+        pageError = null
+        isLoadingPage = true
+        loadProgress = 12
+        targetProgress = 0.14f
+        progressVisible = true
+        slowLoadHint = false
+        if (resetSkeletonIfHidden) {
+            spaProbeJob?.cancel()
+            spaProbeJob = null
+            firstPaintRevealed = false
+        }
+        loadEpoch++
+        webViewRef?.reload()
+    }
+
+    // 阻尼连续进度条推进：防止卡在 15% 或僵硬跳满；首屏已出内容后若后台脚本拖尾，最多跟进 1s 自动滑满淡隐
+    LaunchedEffect(loadEpoch, isLoadingPage, firstPaintRevealed, pageError) {
+        if (pageError != null) {
+            progressVisible = false
+            return@LaunchedEffect
+        }
+        if (isLoadingPage || !firstPaintRevealed) {
+            progressVisible = true
+            var postPaintMs = 0L
+            while (isLoadingPage || !firstPaintRevealed) {
+                if (firstPaintRevealed && (loadProgress >= 85 || postPaintMs >= 1000L)) break
+                val real = (loadProgress / 100f).coerceIn(0f, 0.94f)
+                val next = maxOf(targetProgress + (0.92f - targetProgress) * 0.14f, real).coerceAtMost(0.92f)
+                targetProgress = next
+                delay(120L)
+                if (firstPaintRevealed) postPaintMs += 120L
+            }
+        }
+        targetProgress = 1f
+        delay(240L)
+        progressVisible = false
+    }
+
+    // 慢网兜底定时器：3.5s 浮现轻重试，12s 安全阀防三方脚本卡死遮罩
+    LaunchedEffect(loadEpoch, firstPaintRevealed, pageError) {
+        if (!firstPaintRevealed && pageError == null) {
+            delay(3500L)
+            if (!firstPaintRevealed && pageError == null) {
+                slowLoadHint = true
+            }
+            delay(8500L)
+            if (!firstPaintRevealed && pageError == null && loadProgress >= 50) {
+                revealFirstPaint()
+            }
+        }
+    }
+
+    val animatedProgress by animateFloatAsState(
+        targetValue = targetProgress,
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        label = "browserProgress"
+    )
+    val animatedProgressAlpha by animateFloatAsState(
+        targetValue = if (progressVisible) 1f else 0f,
+        animationSpec = tween(durationMillis = 220),
+        label = "browserProgressAlpha"
+    )
 
     // HTML5 视频全屏自定义视图
     var customVideoView by remember(initialUrl) { mutableStateOf<View?>(null) }
@@ -1623,6 +1745,8 @@ fun InAppBrowserDialog(
             dlCall?.cancel()
             dlCall = null
             dlJob?.cancel()
+            spaProbeJob?.cancel()
+            spaProbeJob = null
             flushWebViewCookies()
             runCatching { customVideoCallback?.onCustomViewHidden() }
             runCatching { webViewRef?.destroy() }
@@ -1645,6 +1769,11 @@ fun InAppBrowserDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
         LightDialogSystemBars()
+        val dialogView = LocalView.current
+        SideEffect {
+            val w = (dialogView.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
+            w?.setWindowAnimations(0)
+        }
         Box(Modifier.fillMaxSize()) {
             Column(
                 Modifier
@@ -1653,7 +1782,13 @@ fun InAppBrowserDialog(
                     .systemBarsPadding()
                     .imePadding()
             ) {
-                // 极简原生浏览器顶栏：✕ · 标题/域名 · [飞书] · ⋯
+                // 极简原生浏览器顶栏（zIndex 置顶防原生 WebView 初始化首帧越界遮盖）：✕ · 标题/域名 · ⋯
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .zIndex(2f)
+                        .background(Color.White)
+                ) {
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -1677,7 +1812,7 @@ fun InAppBrowserDialog(
                         )
                         val subHost = when {
                             host.isNotEmpty() && !host.equals(displayTitle, ignoreCase = true) -> host
-                            loadProgress in 1..99 -> "正在加载…"
+                            !firstPaintRevealed || isLoadingPage -> "连接中…"
                             else -> ""
                         }
                         if (subHost.isNotEmpty()) {
@@ -1687,38 +1822,6 @@ fun InAppBrowserDialog(
                                 color = Brand.Muted,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    if (isFeishuContext && feishuPkg != null) {
-                        Row(
-                            Modifier
-                                .padding(end = 2.dp)
-                                .height(30.dp)
-                                .clip(RoundedCornerShape(15.dp))
-                                .background(Brand.Surface)
-                                .border(0.5.dp, Brand.Border, RoundedCornerShape(15.dp))
-                                .clickable {
-                                    view.tickHaptic()
-                                    flushWebViewCookies()
-                                    val dest = resolveFeishuTargetUrl(currentUrl, initialUrl)
-                                    if (openInFeishuApp(ctx, dest, feishuPkg)) {
-                                        onDismiss()
-                                    } else {
-                                        AppState.showToast("无法打开飞书客户端", MicroToastIcon.INFO)
-                                    }
-                                }
-                                .padding(horizontal = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            AppIcons.ShareOut(Brand.Navy, 13.dp)
-                            Text(
-                                "飞书",
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = Brand.Navy,
-                                maxLines = 1
                             )
                         }
                     }
@@ -1732,6 +1835,20 @@ fun InAppBrowserDialog(
                             containerColor = Color.White
                         ) {
                             if (isFeishuContext && feishuPkg != null) {
+                                DropdownMenuItem(
+                                    text = { Text("在飞书打开", fontSize = 14.sp, color = Brand.Ink) },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        view.tickHaptic()
+                                        flushWebViewCookies()
+                                        val dest = resolveFeishuTargetUrl(currentUrl, initialUrl)
+                                        if (openInFeishuApp(ctx, dest, feishuPkg)) {
+                                            onDismiss()
+                                        } else {
+                                            AppState.showToast("无法打开飞书客户端", MicroToastIcon.INFO)
+                                        }
+                                    }
+                                )
                                 DropdownMenuItem(
                                     text = {
                                         Row(
@@ -1762,7 +1879,7 @@ fun InAppBrowserDialog(
                                 text = { Text("刷新页面", fontSize = 14.sp, color = Brand.Ink) },
                                 onClick = {
                                     showMoreMenu = false
-                                    webViewRef?.reload()
+                                    triggerReload(resetSkeletonIfHidden = !firstPaintRevealed || pageError != null)
                                 }
                             )
                             DropdownMenuItem(
@@ -1802,19 +1919,11 @@ fun InAppBrowserDialog(
                     }
                 }
 
-                // 2dp 冷靛加载进度条（严禁绿色）
-                if (loadProgress in 1..99) {
-                    LinearProgressIndicator(
-                        progress = { loadProgress / 100f },
-                        modifier = Modifier.fillMaxWidth().height(2.dp),
-                        color = Brand.Navy,
-                        trackColor = Brand.LavenderSoft
-                    )
-                } else {
-                    HorizontalDivider(color = Brand.Border, thickness = 0.5.dp)
+                // 固定 0.5dp 极细分割线（不和进度条互换，避免完成后高度微跳）
+                HorizontalDivider(color = Brand.Border, thickness = 0.5.dp)
                 }
 
-                Box(Modifier.weight(1f).fillMaxWidth()) {
+                Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
                     AndroidView(
                         factory = { c ->
                             WebView(c).apply {
@@ -1901,18 +2010,32 @@ fun InAppBrowserDialog(
 
                                     override fun onPageStarted(v: WebView, url: String?, favicon: android.graphics.Bitmap?) {
                                         pageError = null
+                                        isLoadingPage = true
+                                        loadProgress = 12
+                                        if (firstPaintRevealed) {
+                                            targetProgress = 0.14f
+                                            progressVisible = true
+                                        }
                                         if (!url.isNullOrBlank()) currentUrl = url
                                         canGoBack = v.canGoBack()
                                         canGoForward = v.canGoForward()
                                     }
 
+                                    override fun onPageCommitVisible(v: WebView, url: String?) {
+                                        scheduleSpaReadinessProbe(v)
+                                    }
+
                                     override fun onPageFinished(v: WebView, url: String?) {
+                                        isLoadingPage = false
                                         if (!url.isNullOrBlank()) currentUrl = url
                                         if (!v.title.isNullOrBlank()) pageTitle = v.title!!
                                         canGoBack = v.canGoBack()
                                         canGoForward = v.canGoForward()
                                         if (isFeishuContext || isFeishuWebUrl(url.orEmpty())) {
                                             flushWebViewCookies()
+                                        }
+                                        if (!firstPaintRevealed && pageError == null && spaProbeJob == null) {
+                                            scheduleSpaReadinessProbe(v)
                                         }
                                     }
 
@@ -1929,6 +2052,11 @@ fun InAppBrowserDialog(
                                         if (request.isForMainFrame) {
                                             val desc = error.description?.toString()?.trim().orEmpty()
                                             pageError = desc.ifEmpty { "请检查网络或内网连接后重试" }
+                                            isLoadingPage = false
+                                            slowLoadHint = false
+                                            spaProbeJob?.cancel()
+                                            spaProbeJob = null
+                                            firstPaintRevealed = true
                                         }
                                     }
                                 }
@@ -2003,6 +2131,39 @@ fun InAppBrowserDialog(
                         modifier = Modifier.fillMaxSize()
                     )
 
+                    // 方案 A：冷灰微光文档骨架首屏承接（真实内容绘制就绪前防止死白屏，200ms 柔和淡出）
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = !firstPaintRevealed && pageError == null,
+                        enter = EnterTransition.None,
+                        exit = fadeOut(tween(durationMillis = 200)),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        WebPageLoadingSkeleton(
+                            slowHint = slowLoadHint,
+                            onRetry = {
+                                view.tickHaptic()
+                                triggerReload(resetSkeletonIfHidden = true)
+                            }
+                        )
+                    }
+
+                    // 顶边 2dp 阻尼冷靛连续进度条（严禁绿色；不挤压正文布局）
+                    Box(
+                        Modifier
+                            .align(Alignment.TopStart)
+                            .fillMaxWidth()
+                            .height(2.dp)
+                            .graphicsLayer { alpha = animatedProgressAlpha }
+                            .background(Brand.LavenderSoft)
+                    ) {
+                        Box(
+                            Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth(animatedProgress.coerceIn(0f, 1f))
+                                .background(Brand.Navy)
+                        )
+                    }
+
                     // 纯白原生断网/加载失败兜底页（替代 WebView 默认报错页）
                     pageError?.let { errText ->
                         Column(
@@ -2021,8 +2182,7 @@ fun InAppBrowserDialog(
                                 shape = RoundedCornerShape(20.dp),
                                 contentPadding = PaddingValues(horizontal = 22.dp, vertical = 8.dp),
                                 onClick = {
-                                    pageError = null
-                                    webViewRef?.reload()
+                                    triggerReload(resetSkeletonIfHidden = true)
                                 }
                             ) {
                                 Text("重新加载", fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
@@ -2498,5 +2658,106 @@ object DownloadCacheCleaner {
             }
         }
         return count to freed
+    }
+}
+
+/**
+ * 方案 A：应用内网页首屏微光文档骨架，与 ChatSyncSkeleton 视觉同源，避免打开 SPA 网页时先晒白屏。
+ */
+@Composable
+private fun WebPageLoadingSkeleton(
+    slowHint: Boolean,
+    onRetry: () -> Unit,
+) {
+    val transition = rememberInfiniteTransition(label = "webLoadSkel")
+    val shimmerX by transition.animateFloat(
+        initialValue = -0.6f,
+        targetValue = 1.6f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "webShimmerX"
+    )
+    BoxWithConstraints(
+        Modifier
+            .fillMaxSize()
+            .background(Color.White)
+    ) {
+        val widthPx = with(LocalDensity.current) { maxWidth.toPx().coerceAtLeast(1f) }
+        val brush = Brush.horizontalGradient(
+            colors = listOf(Color(0xFFF0F2F7), Color(0xFFF8F9FC), Color(0xFFF0F2F7)),
+            startX = (shimmerX - 0.5f) * widthPx,
+            endX = (shimmerX + 0.5f) * widthPx
+        )
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(horizontal = 20.dp, vertical = 22.dp),
+            verticalArrangement = Arrangement.spacedBy(13.dp)
+        ) {
+            Box(Modifier.width(68.dp).height(18.dp).clip(RoundedCornerShape(6.dp)).background(brush))
+            Box(Modifier.fillMaxWidth(0.78f).height(22.dp).clip(RoundedCornerShape(7.dp)).background(brush))
+            Box(Modifier.fillMaxWidth(0.50f).height(22.dp).clip(RoundedCornerShape(7.dp)).background(brush))
+            Box(Modifier.fillMaxWidth(0.42f).height(11.dp).clip(RoundedCornerShape(5.dp)).background(brush))
+            Spacer(Modifier.height(2.dp))
+            HorizontalDivider(color = Brand.Border, thickness = 0.5.dp)
+            Spacer(Modifier.height(2.dp))
+            Box(Modifier.fillMaxWidth().height(13.dp).clip(RoundedCornerShape(5.dp)).background(brush))
+            Box(Modifier.fillMaxWidth(0.92f).height(13.dp).clip(RoundedCornerShape(5.dp)).background(brush))
+            Box(Modifier.fillMaxWidth(0.74f).height(13.dp).clip(RoundedCornerShape(5.dp)).background(brush))
+            Spacer(Modifier.height(2.dp))
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(92.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(Color(0xFFF6F7FB))
+                    .border(0.5.dp, Brand.Border, RoundedCornerShape(13.dp))
+                    .padding(14.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(Modifier.fillMaxWidth(0.36f).height(12.dp).clip(RoundedCornerShape(5.dp)).background(brush))
+                    Box(Modifier.fillMaxWidth(0.88f).height(11.dp).clip(RoundedCornerShape(5.dp)).background(brush))
+                    Box(Modifier.fillMaxWidth(0.70f).height(11.dp).clip(RoundedCornerShape(5.dp)).background(brush))
+                }
+            }
+            Box(Modifier.fillMaxWidth(0.95f).height(13.dp).clip(RoundedCornerShape(5.dp)).background(brush))
+            Box(Modifier.fillMaxWidth(0.66f).height(13.dp).clip(RoundedCornerShape(5.dp)).background(brush))
+        }
+
+        // 超过 3.5s 才浮现的轻量重试胶囊（正常网速下 0 占位）
+        androidx.compose.animation.AnimatedVisibility(
+            visible = slowHint,
+            enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { it / 3 },
+            exit = fadeOut(tween(150)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 26.dp)
+        ) {
+            Row(
+                Modifier
+                    .shadow(8.dp, RoundedCornerShape(999.dp))
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color.White)
+                    .border(0.5.dp, Brand.Border, RoundedCornerShape(999.dp))
+                    .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("加载较慢", fontSize = 12.sp, color = Brand.Muted)
+                Text(
+                    "重试",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Brand.Navy,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Brand.LavenderSoft)
+                        .clickable { onRetry() }
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+        }
     }
 }
