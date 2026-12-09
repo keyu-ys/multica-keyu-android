@@ -464,8 +464,8 @@ private fun buildChannelsForMachine(
             val longView = (longRaw ?: if (shortRaw != null) null else fallbackB)
                 ?.let { buildWindowView(it, "7 天", nowMs) }
 
-            val primary = shortView ?: longView
-            val secondary = if (shortView != null && longView != null) longView else null
+            val primary = longView ?: shortView
+            val secondary = if (longView != null && shortView != null) shortView else null
 
             val chName = if (grp.isNotEmpty()) grp else providerDisplayName(rt.provider)
             val chShort = if (grp.isNotEmpty()) grp.take(7) else providerShortName(rt.provider)
@@ -801,11 +801,12 @@ fun RuntimeQuotaScreen(
                                 }
                             )
                         }
-                        .padding(horizontal = 22.dp, vertical = 6.dp),
+                        .padding(horizontal = 22.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
+                    verticalArrangement = Arrangement.Top
                 ) {
-                    // L2 渠道标题 + L3 同步时间
+                    Spacer(Modifier.height(10.dp))
+                    // L2 渠道标题 + L3 同步时间（紧贴顶栏下方，消灭顶部大块留白）
                     Row(
                         Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.Bottom,
@@ -854,116 +855,75 @@ fun RuntimeQuotaScreen(
                         }
                     }
 
-                    Spacer(Modifier.height(16.dp))
+                    Column(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Spacer(Modifier.weight(0.55f))
 
-                    val pri = currentChannel.primary
-                    val sec = currentChannel.secondary
+                        val pri = currentChannel.primary
+                        val sec = currentChannel.secondary
 
-                    if (pri == null && !currentChannel.scanning) {
-                        // 暂无快照态：纯净玻璃舱 + 说明
-                        LiquidVesselCanvas(
-                            targetFraction = 0.08f,
-                            displayText = "—",
-                            isLow = false,
-                            isScanning = false,
-                            isSecondary = false,
-                            ceilingFraction = null,
-                            animTime = animTime,
-                            sensorTilt = sensorTilt,
-                            sloshTrigger = sloshTrigger,
-                            onTap = {
-                                sloshTrigger++
-                                view.tickHaptic()
-                            },
-                            modifier = Modifier.width(204.dp).height(198.dp)
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        Text("暂无额度快照", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = Brand.InkSoft)
-                        Spacer(Modifier.height(3.dp))
-                        Text(
-                            "该运行机在执行过一次任务后会自动上报最新额度",
-                            fontSize = 11.5.sp,
-                            color = Brand.Muted,
-                            textAlign = TextAlign.Center
-                        )
-                    } else {
-                        val hasDual = sec != null
-                        val mainTarget = when {
-                            currentChannel.scanning -> 0.48f
-                            pri == null -> 0.08f
-                            else -> (pri.remainingPct / 100f).coerceIn(0.035f, 1f)
-                        }
-                        val secTarget = when {
-                            sec == null -> 0f
-                            currentChannel.scanning -> 0.48f
-                            else -> (sec.remainingPct / 100f).coerceIn(0.05f, 1f)
-                        }
-                        val ceilingFraction = if (
-                            !currentChannel.scanning &&
-                            pri != null && sec != null &&
-                            !pri.hasReset && !sec.hasReset &&
-                            sec.remainingPct < pri.remainingPct
-                        ) (sec.remainingPct / 100f).coerceIn(0.05f, 0.96f) else null
-
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.Bottom,
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                LiquidVesselCanvas(
-                                    targetFraction = mainTarget,
-                                    displayText = if (currentChannel.scanning) "···" else "${pri?.remainingPct ?: 0}%",
-                                    isLow = !currentChannel.scanning && (pri?.remainingPct ?: 100) <= 15,
-                                    isScanning = currentChannel.scanning,
-                                    isSecondary = false,
-                                    ceilingFraction = ceilingFraction,
-                                    animTime = animTime,
-                                    sensorTilt = sensorTilt,
-                                    sloshTrigger = sloshTrigger,
-                                    onTap = {
-                                        sloshTrigger++
-                                        view.tickHaptic()
-                                    },
-                                    modifier = Modifier
-                                        .width(if (hasDual) 168.dp else 216.dp)
-                                        .height(204.dp)
-                                )
-                                Spacer(Modifier.height(9.dp))
-                                Text(
-                                    pri?.label ?: "主窗口",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Brand.InkSoft
-                                )
-                                Spacer(Modifier.height(2.dp))
-                                Text(
-                                    if (currentChannel.scanning) "读取最新快照…" else (pri?.resetCaption.orEmpty()),
-                                    fontSize = 11.sp,
-                                    fontWeight = if (pri?.hasReset == true) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = if (pri?.hasReset == true) Brand.Navy else Color(0xFF8C94A8)
-                                )
+                        if (pri == null && !currentChannel.scanning) {
+                            // 暂无快照态：纯净玻璃舱 + 说明
+                            LiquidVesselCanvas(
+                                targetFraction = 0.08f,
+                                displayText = "—",
+                                isLow = false,
+                                isScanning = false,
+                                isSecondary = false,
+                                ceilingFraction = null,
+                                animTime = animTime,
+                                sensorTilt = sensorTilt,
+                                sloshTrigger = sloshTrigger,
+                                onTap = {
+                                    sloshTrigger++
+                                    view.tickHaptic()
+                                },
+                                modifier = Modifier.width(204.dp).height(198.dp)
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            Text("暂无额度快照", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = Brand.InkSoft)
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                "该运行机在执行过一次任务后会自动上报最新额度",
+                                fontSize = 11.5.sp,
+                                color = Brand.Muted,
+                                textAlign = TextAlign.Center
+                            )
+                        } else {
+                            val hasDual = sec != null
+                            val mainTarget = when {
+                                currentChannel.scanning -> 0.48f
+                                pri == null -> 0.08f
+                                else -> (pri.remainingPct / 100f).coerceIn(0.035f, 1f)
                             }
+                            val secTarget = when {
+                                sec == null -> 0f
+                                currentChannel.scanning -> 0.48f
+                                else -> (sec.remainingPct / 100f).coerceIn(0.05f, 1f)
+                            }
+                            val ceilingFraction = if (
+                                !currentChannel.scanning &&
+                                pri != null && sec != null &&
+                                !pri.hasReset && !sec.hasReset &&
+                                pri.remainingPct < sec.remainingPct
+                            ) (pri.remainingPct / 100f).coerceIn(0.05f, 0.96f) else null
 
-                            if (sec != null) {
-                                // 7 天总池 -> 5 小时即时舱 的可视化虹吸连通导管
-                                SiphonConduitCanvas(
-                                    animTime = animTime,
-                                    isScanning = currentChannel.scanning,
-                                    isConstrained = sec.remainingPct <= 15 && !sec.hasReset,
-                                    modifier = Modifier
-                                        .width(28.dp)
-                                        .height(116.dp)
-                                        .padding(bottom = 52.dp)
-                                )
-
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.Bottom,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                     LiquidVesselCanvas(
-                                        targetFraction = secTarget,
-                                        displayText = if (currentChannel.scanning) "··" else "${sec.remainingPct}%",
-                                        isLow = !currentChannel.scanning && sec.remainingPct <= 15,
+                                        targetFraction = mainTarget,
+                                        displayText = if (currentChannel.scanning) "···" else "${pri?.remainingPct ?: 0}%",
+                                        isLow = !currentChannel.scanning && (pri?.remainingPct ?: 100) <= 15,
                                         isScanning = currentChannel.scanning,
-                                        isSecondary = true,
+                                        isSecondary = false,
                                         ceilingFraction = null,
                                         animTime = animTime,
                                         sensorTilt = sensorTilt,
@@ -972,61 +932,115 @@ fun RuntimeQuotaScreen(
                                             sloshTrigger++
                                             view.tickHaptic()
                                         },
-                                        modifier = Modifier.width(88.dp).height(160.dp)
+                                        modifier = Modifier
+                                            .width(if (hasDual) 168.dp else 216.dp)
+                                            .height(204.dp)
                                     )
                                     Spacer(Modifier.height(9.dp))
                                     Text(
-                                        sec.label,
+                                        pri?.label ?: "主窗口",
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = Brand.InkSoft
                                     )
                                     Spacer(Modifier.height(2.dp))
                                     Text(
-                                        if (currentChannel.scanning) "—" else sec.shortReset,
+                                        if (currentChannel.scanning) "读取最新快照…" else (pri?.resetCaption.orEmpty()),
                                         fontSize = 11.sp,
-                                        fontWeight = if (sec.hasReset) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = if (sec.hasReset) Brand.Navy else Color(0xFF8C94A8)
+                                        fontWeight = if (pri?.hasReset == true) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (pri?.hasReset == true) Brand.Navy else Color(0xFF8C94A8)
                                     )
                                 }
+
+                                if (sec != null) {
+                                    // 7 天主池（左） -> 5 小时即时窗（右） 的可视化虹吸连通导管
+                                    SiphonConduitCanvas(
+                                        animTime = animTime,
+                                        isScanning = currentChannel.scanning,
+                                        isConstrained = pri != null && !pri.hasReset && pri.remainingPct <= 15,
+                                        modifier = Modifier
+                                            .width(28.dp)
+                                            .height(116.dp)
+                                            .padding(bottom = 52.dp)
+                                    )
+
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        LiquidVesselCanvas(
+                                            targetFraction = secTarget,
+                                            displayText = if (currentChannel.scanning) "··" else "${sec.remainingPct}%",
+                                            isLow = !currentChannel.scanning && sec.remainingPct <= 15,
+                                            isScanning = currentChannel.scanning,
+                                            isSecondary = true,
+                                            ceilingFraction = ceilingFraction,
+                                            animTime = animTime,
+                                            sensorTilt = sensorTilt,
+                                            sloshTrigger = sloshTrigger,
+                                            onTap = {
+                                                sloshTrigger++
+                                                view.tickHaptic()
+                                            },
+                                            modifier = Modifier.width(88.dp).height(160.dp)
+                                        )
+                                        Spacer(Modifier.height(9.dp))
+                                        Text(
+                                            sec.label,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Brand.InkSoft
+                                        )
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(
+                                            if (currentChannel.scanning) "—" else sec.shortReset,
+                                            fontSize = 11.sp,
+                                            fontWeight = if (sec.hasReset) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (sec.hasReset) Brand.Navy else Color(0xFF8C94A8)
+                                        )
+                                    }
+                                }
+                            }
+
+                            // 7 天总池与 5 小时短期窗重置关系胶囊（仅双窗口时显现）
+                            if (pri != null && sec != null && !currentChannel.scanning) {
+                                val relDanger = (!pri.hasReset && pri.remainingPct <= 15) || (!sec.hasReset && sec.remainingPct <= 15)
+                                val relText = when {
+                                    !pri.hasReset && pri.remainingPct == 0 ->
+                                        "7 天总池已耗尽 · 需等 ${pri.shortReset} 重置"
+                                    !pri.hasReset && pri.remainingPct <= 15 ->
+                                        "7 天总池偏紧（余 ${pri.remainingPct}%）· ${pri.shortReset} 重置"
+                                    !sec.hasReset && sec.remainingPct == 0 ->
+                                        "5 小时窗已满载 · ${sec.countdown.ifEmpty { sec.shortReset }}后回血"
+                                    !sec.hasReset && sec.remainingPct <= 15 ->
+                                        "5 小时窗偏紧 · ${sec.countdown.ifEmpty { sec.shortReset }}后回血"
+                                    sec.hasReset ->
+                                        "5 小时窗已重置 · 由 7 天总池（余 ${pri.remainingPct}%）供能"
+                                    sec.countdown.isNotEmpty() ->
+                                        "7 天总池供能 · 5 小时窗 ${sec.countdown}后重置"
+                                    else ->
+                                        "7 天总池余 ${pri.remainingPct}% · 5 小时窗 ${sec.shortReset} 重置"
+                                }
+                                Spacer(Modifier.height(14.dp))
+                                Text(
+                                    relText,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (relDanger) Brand.Danger else Color(0xFF39487A),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(if (relDanger) Color(0xFFFEF2F2) else Color(0xFFEDF1FB))
+                                        .padding(horizontal = 12.dp, vertical = 5.dp)
+                                )
                             }
                         }
 
-                        // 5 小时与 7 天重置关系胶囊（仅双窗口时显现）
-                        if (pri != null && sec != null && !currentChannel.scanning) {
-                            val relDanger = (!sec.hasReset && sec.remainingPct <= 15)
-                            val relText = when {
-                                !sec.hasReset && sec.remainingPct == 0 ->
-                                    "7 天池已耗尽 · 需等 ${sec.shortReset} 重置"
-                                pri.hasReset ->
-                                    "5 小时已过重置点 · 由 7 天池（余 ${sec.remainingPct}%）供能"
-                                !sec.hasReset && sec.remainingPct < pri.remainingPct ->
-                                    "当前受 7 天池（余 ${sec.remainingPct}%）封顶 · ${sec.shortReset} 重置"
-                                pri.countdown.isNotEmpty() ->
-                                    "5 小时 ${pri.countdown}后回满 · 7 天池余 ${sec.remainingPct}%"
-                                else ->
-                                    "5 小时循环补给 · 7 天总池余 ${sec.remainingPct}%"
-                            }
-                            Spacer(Modifier.height(14.dp))
-                            Text(
-                                relText,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = if (relDanger) Brand.Danger else Color(0xFF39487A),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(if (relDanger) Color(0xFFFEF2F2) else Color(0xFFEDF1FB))
-                                    .padding(horizontal = 12.dp, vertical = 5.dp)
-                            )
+                        // 磁吸深靛实体充值卡（有余额才显现，无卡不占位）
+                        currentChannel.credit?.let { cr ->
+                            Spacer(Modifier.height(16.dp))
+                            MagneticReserveCard(cr = cr, animTime = animTime)
                         }
-                    }
 
-                    // 磁吸深靛实体充值卡（有余额才显现，无卡不占位）
-                    currentChannel.credit?.let { cr ->
-                        Spacer(Modifier.height(16.dp))
-                        MagneticReserveCard(cr = cr, animTime = animTime)
+                        Spacer(Modifier.weight(1f))
                     }
                 }
 
@@ -1267,13 +1281,14 @@ private fun LiquidVesselCanvas(
         }
         drawText(textLayoutResult = textLayout, color = aboveColor, topLeft = textTopLeft)
 
-        // 2. 7 天上限虚线（仅当 7 天余量 < 5 小时余量时在主舱内标出）
+        val inset = if (isSecondary) 10.dp.toPx() else 14.dp.toPx()
+        // 2. 7 天总池上限参考虚线（当 7 天余量 < 5 小时余量时在副舱标出）
         if (ceilingFraction != null) {
             val cy = pad + ry * (1f - ceilingFraction)
             drawLine(
                 color = Color(0x661B2550),
-                start = Offset(pad + 14.dp.toPx(), cy),
-                end = Offset(w - pad - 14.dp.toPx(), cy),
+                start = Offset(pad + inset, cy),
+                end = Offset(w - pad - inset, cy),
                 strokeWidth = 1.1.dp.toPx(),
                 pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
             )
@@ -1413,11 +1428,11 @@ private fun SiphonConduitCanvas(
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
-        val yLeft = h * 0.42f
-        val yRight = h * 0.58f
+        val yLeft = h * 0.58f
+        val yRight = h * 0.42f
         val p = Path().apply {
-            moveTo(w, yRight)
-            cubicTo(w * 0.62f, yRight, w * 0.38f, yLeft, 0f, yLeft)
+            moveTo(0f, yLeft)
+            cubicTo(w * 0.38f, yLeft, w * 0.62f, yRight, w, yRight)
         }
         // 玻璃导管底影
         drawPath(
@@ -1431,17 +1446,17 @@ private fun SiphonConduitCanvas(
             color = if (isConstrained) Color(0x70D63B30) else Color(0x66394E99),
             style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
         )
-        // 由右（7天）向左（5小时）流动的脉冲能量珠
+        // 由左（7 天主池）向右（5 小时短期窗）流动的脉冲能量珠
         val speed = if (isScanning) 1.6f else 0.55f
         val t = (animTime * speed) % 1f
         val omt = 1f - t
-        val bx = omt * omt * omt * w +
-            3f * omt * omt * t * (w * 0.62f) +
-            3f * omt * t * t * (w * 0.38f)
-        val by = omt * omt * omt * yRight +
-            3f * omt * omt * t * yRight +
-            3f * omt * t * t * yLeft +
-            t * t * t * yLeft
+        val bx = 3f * omt * omt * t * (w * 0.38f) +
+            3f * omt * t * t * (w * 0.62f) +
+            t * t * t * w
+        val by = omt * omt * omt * yLeft +
+            3f * omt * omt * t * yLeft +
+            3f * omt * t * t * yRight +
+            t * t * t * yRight
         drawCircle(
             color = if (isConstrained) Brand.Danger else Brand.Navy,
             radius = 2.8.dp.toPx(),

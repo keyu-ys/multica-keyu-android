@@ -1719,18 +1719,36 @@ private fun TopStatusBanner(title: String, subtitle: String, onDone: () -> Unit)
         ) {
             Row(
                 Modifier
-                    .shadow(14.dp, RoundedCornerShape(22.dp))
-                    .clip(RoundedCornerShape(22.dp))
+                    .shadow(14.dp, RoundedCornerShape(999.dp))
+                    .clip(RoundedCornerShape(999.dp))
                     .background(Color(0xF613151B))
-                    .border(0.7.dp, Color(0x24FFFFFF), RoundedCornerShape(22.dp))
-                    .padding(horizontal = 16.dp, vertical = 11.dp),
+                    .border(0.7.dp, Color(0x24FFFFFF), RoundedCornerShape(999.dp))
+                    .padding(horizontal = 15.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(Modifier.size(8.dp).background(Brand.Success, CircleShape))
                 Spacer(Modifier.width(10.dp))
-                Text(title, color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.width(8.dp))
-                Text(subtitle, color = Color(0xFF9AA2B4), fontSize = 12.5.sp)
+                Text(
+                    title,
+                    color = Color.White,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (subtitle.isNotBlank()) {
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        subtitle,
+                        color = Color(0xFF9AA2B4),
+                        fontSize = 12.5.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 128.dp)
+                    )
+                }
             }
         }
     }
