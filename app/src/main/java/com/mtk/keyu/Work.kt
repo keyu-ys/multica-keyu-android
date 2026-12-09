@@ -339,13 +339,31 @@ fun mergeMyShares(inbox: List<InboxItem>, shares: List<ChatShare>, myId: String,
     return real + synth
 }
 
+private fun isRefRelatedToUser(ref: InProgressRef, myUserId: String): Boolean {
+    if (myUserId.isEmpty()) return false
+    if (ref.assigneeType == "member" && ref.assigneeId == myUserId) return true
+    if (ref.creatorType == "member" && ref.creatorId == myUserId) return true
+    if (ref.requesterId == myUserId) return true
+    if (ref.assigneeType == "agent" && AppState.agentOwnerId(ref.assigneeId) == myUserId) return true
+    if (ref.creatorType == "agent" && AppState.agentOwnerId(ref.creatorId) == myUserId) return true
+    if (ref.assigneeType == "squad") {
+        val leaderId = AppState.squad(ref.assigneeId)?.leaderId.orEmpty()
+        if (leaderId.isNotEmpty() && AppState.agentOwnerId(leaderId) == myUserId) return true
+    }
+    return false
+}
+
 /**
  * 严格以唯一「开端总目标（Root Issue）」单行归拢收件箱动态：
  * 同一棵任务树下的主单、子单、孙单全部向上溯源汇聚至开端总目标名下，消除过程碎片刷屏；
  * 同时基于同一份 items 源过滤，数学上严格保持「全部 ⊇ 与我相关」同源不变量。
  */
-fun groupInbox(items: List<InboxItem>, relevantOnly: Boolean): List<InboxGroup> =
-    items.filter { !relevantOnly || WorkText.isRelevant(it) }
+fun groupInbox(
+    items: List<InboxItem>,
+    relevantOnly: Boolean,
+    myUserId: String = AppState.myUserId,
+): List<InboxGroup> {
+    val grouped = items
         .groupBy { item ->
             if (item.issueId.isEmpty()) item.id else WorkCache.resolveRootIssueId(item.issueId)
         }
@@ -424,8 +442,112 @@ fun groupInbox(items: List<InboxItem>, relevantOnly: Boolean): List<InboxGroup> 
         }
         .sortedByDescending { it.lastActivityAt }
 
+    if (!relevantOnly) return grouped
+    return grouped.filter { g ->
+        if (g.items.any { WorkText.isRelevant(it) }) return@filter true
+        if (g.rootIssueId.isEmpty() || myUserId.isEmpty()) return@filter false
+        val rootHit = WorkCache.topologyRefs[g.rootIssueId]?.let { isRefRelatedToUser(it, myUserId) } == true
+        if (rootHit) return@filter true
+        WorkCache.descendantsOfRoot(g.rootIssueId).any { isRefRelatedToUser(it, myUserId) }
+    }
+}
+
 fun workUnreadOf(items: List<InboxItem>, muted: Set<String> = AppState.mutedIssues.value): Int =
-    groupInbox(items, relevantOnly = true).count { it.unread > 0 && it.key !in muted }
+    groupInbox(items, relevantOnly = true).count { g ->
+        g.items.any { !it.read && WorkText.isRelevant(it) } && g.key !in muted
+    }
+
+internal data class WorkOwnerSection(
+    val ownerKey: String,
+    val displayName: String,
+    val avatarName: String,
+    val avatarUrl: String?,
+    val isMe: Boolean,
+    val isUnassigned: Boolean,
+    val groups: List<InboxGroup>,
+    val latestActivityAt: String,
+)
+
+internal fun groupAllByOwner(groups: List<InboxGroup>, myUserId: String): List<WorkOwnerSection> {
+    if (groups.isEmpty()) return emptyList()
+
+    fun resolveHuman(type: String, id: String): Pair<String, Boolean>? {
+        if (id.isEmpty()) return null
+        return when (type) {
+            "member" -> id to true
+            "agent" -> {
+                val oid = AppState.agentOwnerId(id)
+                if (oid.isNotEmpty()) oid to true else "agent:$id" to false
+            }
+            "squad" -> {
+                val lid = AppState.squad(id)?.leaderId.orEmpty()
+                val oid = if (lid.isNotEmpty()) AppState.agentOwnerId(lid) else ""
+                if (oid.isNotEmpty()) oid to true else "squad:$id" to false
+            }
+            else -> null
+        }
+    }
+
+    val buckets = LinkedHashMap<String, MutableList<InboxGroup>>()
+    for (g in groups) {
+        val ref = g.rootIssueId.takeIf { it.isNotEmpty() }?.let { WorkCache.topologyRefs[it] }
+        val resolved = resolveHuman(ref?.assigneeType.orEmpty(), ref?.assigneeId.orEmpty())
+            ?: ref?.requesterId?.takeIf { it.isNotEmpty() }?.let { it to true }
+            ?: resolveHuman(ref?.creatorType.orEmpty(), ref?.creatorId.orEmpty())
+            ?: resolveHuman(g.latest.actorType, g.latest.actorId)
+        val ownerKey = resolved?.first ?: "unassigned"
+        buckets.getOrPut(ownerKey) { mutableListOf() }.add(g)
+    }
+
+    return buckets.map { (key, list) ->
+        val sortedGroups = list.sortedByDescending { it.lastActivityAt }
+        val maxTime = sortedGroups.firstOrNull()?.lastActivityAt.orEmpty()
+        val isMe = myUserId.isNotEmpty() && key == myUserId
+        val isUnassigned = key == "unassigned"
+        val (displayName, avatarName, avatarUrl) = when {
+            isMe -> {
+                val m = AppState.members[myUserId]
+                val prof = AppState.meProfile.value
+                Triple("我的", m?.name ?: prof?.name ?: "我", m?.avatarUrl ?: prof?.avatarUrl)
+            }
+            isUnassigned -> Triple("未指派", "未", null)
+            key.startsWith("agent:") -> {
+                val aid = key.removePrefix("agent:")
+                val n = AppState.agentName(aid) ?: "智能体"
+                Triple(n, n, AppState.agentAvatar(aid))
+            }
+            key.startsWith("squad:") -> {
+                val sid = key.removePrefix("squad:")
+                val sq = AppState.squad(sid)
+                val n = sq?.name ?: "小队"
+                Triple(n, n, sq?.avatarUrl)
+            }
+            else -> {
+                val m = AppState.members[key]
+                val n = m?.name ?: "同事"
+                Triple(n, n, m?.avatarUrl)
+            }
+        }
+        WorkOwnerSection(
+            ownerKey = key,
+            displayName = displayName,
+            avatarName = avatarName,
+            avatarUrl = avatarUrl?.ifEmpty { null },
+            isMe = isMe,
+            isUnassigned = isUnassigned,
+            groups = sortedGroups,
+            latestActivityAt = maxTime,
+        )
+    }.sortedWith(
+        compareBy<WorkOwnerSection> {
+            when {
+                it.isMe -> 0
+                it.isUnassigned -> 2
+                else -> 1
+            }
+        }.thenByDescending { it.latestActivityAt }
+    )
+}
 
 // ============================================================
 // 收件箱列表
@@ -486,6 +608,20 @@ fun WorkInbox(
     var menuGroup by remember { mutableStateOf<InboxGroup?>(null) }
     var shareGroup by remember { mutableStateOf<InboxGroup?>(null) }
     val myUserId = remember { prefs.getString("user_id", "").orEmpty() }
+    val effectiveMyUserId = myUserId.ifEmpty { AppState.myUserId }
+    var expandedOwners by remember(scopeKey) {
+        mutableStateOf(if (effectiveMyUserId.isNotEmpty()) setOf(effectiveMyUserId) else emptySet())
+    }
+    var initializedMyExpand by remember(scopeKey) { mutableStateOf(effectiveMyUserId.isNotEmpty()) }
+    LaunchedEffect(effectiveMyUserId) {
+        if (effectiveMyUserId.isNotEmpty()) {
+            AppState.myUserId = effectiveMyUserId
+            if (!initializedMyExpand) {
+                initializedMyExpand = true
+                expandedOwners = expandedOwners + effectiveMyUserId
+            }
+        }
+    }
     var myShareIds by remember { mutableStateOf(WorkCache.myShares.map { it.issueId }.toSet()) }
     fun hiddenShares(): Set<String> = prefs.getStringSet("hidden_my_shares", emptySet()).orEmpty()
     fun hiddenWsIssues(): Set<String> = prefs.getStringSet("hidden_ws_issues", emptySet()).orEmpty()
@@ -517,7 +653,7 @@ fun WorkInbox(
             val prep = async(Dispatchers.IO) {
                 if (AppState.members.isEmpty()) {
                     val cachedMembers = LocalStore.loadMembers(scopeKey)
-                    if (cachedMembers.isNotEmpty()) AppState.members.putAll(cachedMembers)
+                    if (cachedMembers.isNotEmpty()) AppState.updateMembers(cachedMembers)
                 }
                 if (AppState.allAgents().isEmpty()) {
                     val cachedAgents = LocalStore.loadAgents(scopeKey)
@@ -580,6 +716,7 @@ fun WorkInbox(
                             updatedAt = b.updatedAt,
                             creatorType = b.creatorType,
                             creatorId = b.creatorId,
+                            requesterId = b.requesterId,
                         )
                     }
                     if (refs.isEmpty()) break
@@ -674,18 +811,21 @@ fun WorkInbox(
                 childActiveTasks = emptyMap()
             }
             // 后台静默预取顶部未读/最新总任务，点进去 0ms 秒开
-            val topIds = groupInbox(list, relevantOnly = true).take(4)
+            val relevantGroups = groupInbox(list, relevantOnly = true, effectiveMyUserId)
+            val topIds = relevantGroups.take(4)
                 .ifEmpty { allGroups.take(3) }
                 .mapNotNull { it.rootIssueId.takeIf { id -> id.isNotEmpty() } }
             scope.launch { WorkCache.prefetchIssues(api, scopeKey, topIds) }
 
-            // 后台为通知箱滞后于真实最新活跃时间的条目拉取最新 1 条评论摘要与时间戳
+            // 后台为通知箱滞后于真实最新活跃时间的条目拉取最新 1 条评论摘要与时间戳（优先覆盖「与我相关」及「全部」顶部）
             val pGen = ++previewGen
-            val needPreviewGroups = allGroups.take(18).filter { g ->
-                g.rootIssueId.isNotEmpty() &&
-                    (g.lastActivityAt > g.latest.createdAt || g.latest.type == "workspace_active" || g.latest.body.isBlank()) &&
-                    WorkCache.latestCommentPreview[g.rootIssueId]?.first != g.lastActivityAt
-            }
+            val needPreviewGroups = (relevantGroups.take(18) + allGroups.take(12))
+                .distinctBy { it.key }
+                .filter { g ->
+                    g.rootIssueId.isNotEmpty() &&
+                        (g.lastActivityAt > g.latest.createdAt || g.latest.type == "workspace_active" || g.latest.body.isBlank()) &&
+                        WorkCache.latestCommentPreview[g.rootIssueId]?.first != g.lastActivityAt
+                }
             if (needPreviewGroups.isNotEmpty()) {
                 scope.launch {
                     coroutineScope {
@@ -743,7 +883,37 @@ fun WorkInbox(
     }
 
     val topoVer = WorkCache.topologyVersion.intValue
-    val groups = remember(items, relevantOnly, topoVer) { groupInbox(items, relevantOnly) }
+    val agentsVer = AppState.agentsVersion.intValue
+    val membersVer = AppState.membersVersion.intValue
+    val groups = remember(items, relevantOnly, topoVer, agentsVer, effectiveMyUserId) {
+        groupInbox(items, relevantOnly, effectiveMyUserId)
+    }
+    val ownerSections = remember(groups, relevantOnly, membersVer, agentsVer, effectiveMyUserId) {
+        if (relevantOnly) emptyList() else groupAllByOwner(groups, effectiveMyUserId)
+    }
+
+    fun fetchPreviewsForSection(sec: WorkOwnerSection) {
+        val candidates = sec.groups.take(10).filter { g ->
+            g.rootIssueId.isNotEmpty() &&
+                (g.lastActivityAt > g.latest.createdAt || g.latest.type == "workspace_active" || g.latest.body.isBlank()) &&
+                WorkCache.latestCommentPreview[g.rootIssueId]?.first != g.lastActivityAt
+        }
+        if (candidates.isEmpty()) return
+        scope.launch {
+            coroutineScope {
+                candidates.map { g ->
+                    async(Dispatchers.IO) {
+                        val targetId = g.latestActiveIssueId.ifEmpty { g.rootIssueId }
+                        val c = api.latestIssueComment(targetId)
+                            ?: if (targetId != g.rootIssueId) api.latestIssueComment(g.rootIssueId) else null
+                        if (c != null) {
+                            WorkCache.putLatestCommentPreview(g.rootIssueId, g.lastActivityAt, c)
+                        }
+                    }
+                }.awaitAll()
+            }
+        }
+    }
 
     fun markGroupFamilyRead(g: InboxGroup) {
         val famIssueIds = g.memberIssueIds.ifEmpty { setOfNotNull(g.rootIssueId.takeIf { it.isNotEmpty() }) }
@@ -837,53 +1007,128 @@ fun WorkInbox(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(top = topOverlayPadding + filterBarDp + 2.dp, bottom = 24.dp)
                 ) {
-                    itemsIndexed(groups, key = { _, g -> g.key }) { idx, g ->
+                    fun openGroupCard(g: InboxGroup) {
                         val rootId = g.rootIssueId
-                        val muteKey = rootId.ifEmpty { g.key }
-                        val openCard = {
-                            if (g.isMultiBranch && rootId.isNotEmpty()) {
-                                MissionDirectFlowBridge.arm(
-                                    DirectFlowLaunchSpec(
-                                        rootIssueId = rootId,
-                                        focusIssueId = if (g.unread > 0) g.latest.issueId else null,
-                                        unreadIssueIds = g.unreadIssueIds,
-                                    )
+                        if (g.isMultiBranch && rootId.isNotEmpty()) {
+                            MissionDirectFlowBridge.arm(
+                                DirectFlowLaunchSpec(
+                                    rootIssueId = rootId,
+                                    focusIssueId = if (g.unread > 0) g.latest.issueId else null,
+                                    unreadIssueIds = g.unreadIssueIds,
+                                )
+                            )
+                        }
+                        markGroupFamilyRead(g)
+                        onOpen(g)
+                    }
+
+                    fun archiveGroupCard(g: InboxGroup) {
+                        val famIds = g.memberIssueIds
+                        val ids = if (famIds.isNotEmpty()) {
+                            items.filter { it.issueId in famIds }.map { it.id }.toSet() + g.items.map { it.id }
+                        } else {
+                            g.items.map { it.id }.toSet()
+                        }
+                        items = items.filterNot { it.id in ids }
+                        WorkCache.setInbox(scopeKey, items)
+                        AppState.workUnread.intValue = workUnreadOf(items)
+                        archiveIds(ids, famIds)
+                    }
+
+                    if (relevantOnly) {
+                        itemsIndexed(groups, key = { _, g -> g.key }) { idx, g ->
+                            val rootId = g.rootIssueId
+                            val muteKey = rootId.ifEmpty { g.key }
+                            SwipeArchiveRow(onArchive = { archiveGroupCard(g) }) {
+                                val subActive = g.memberIssueIds.firstNotNullOfOrNull { mid ->
+                                    if (mid != rootId) activeTasks[mid] else null
+                                } ?: rootId.takeIf { it.isNotEmpty() }?.let { childActiveTasks[it] }
+                                InboxCard(
+                                    g = g,
+                                    inProgress = rootId.isNotEmpty() && (
+                                        rootId in inProgressIds ||
+                                            g.memberIssueIds.any { it in inProgressIds } ||
+                                            g.activeSubCount > 0 ||
+                                            g.latest.issueStatus == "in_progress"
+                                        ),
+                                    activeTask = rootId.takeIf { it.isNotEmpty() }?.let { activeTasks[it] },
+                                    childActiveTask = subActive,
+                                    phaseOffset = (idx * 0.27f) % 1f,
+                                    muted = muteKey in mutedIssues,
+                                    mine = rootId.isNotEmpty() && (rootId in myShareIds || g.memberIssueIds.any { it in myShareIds }),
+                                    onLongPress = { menuGroup = g },
+                                    onClick = { openGroupCard(g) }
                                 )
                             }
-                            markGroupFamilyRead(g)
-                            onOpen(g)
                         }
-                        SwipeArchiveRow(onArchive = {
-                            val famIds = g.memberIssueIds
-                            val ids = if (famIds.isNotEmpty()) {
-                                items.filter { it.issueId in famIds }.map { it.id }.toSet() + g.items.map { it.id }
-                            } else {
-                                g.items.map { it.id }.toSet()
+                    } else {
+                        ownerSections.forEach { sec ->
+                            val isExpanded = sec.ownerKey in expandedOwners
+                            val secUnread = sec.groups.count { g ->
+                                g.items.any { !it.read && WorkText.isRelevant(it) } && g.key !in mutedIssues
                             }
-                            items = items.filterNot { it.id in ids }
-                            WorkCache.setInbox(scopeKey, items)
-                            AppState.workUnread.intValue = workUnreadOf(items)
-                            archiveIds(ids, famIds)
-                        }) {
-                            val subActive = g.memberIssueIds.firstNotNullOfOrNull { mid ->
-                                if (mid != rootId) activeTasks[mid] else null
-                            } ?: rootId.takeIf { it.isNotEmpty() }?.let { childActiveTasks[it] }
-                            InboxCard(
-                                g = g,
-                                inProgress = rootId.isNotEmpty() && (
-                                    rootId in inProgressIds ||
+                            val secWorking = sec.groups.any { g ->
+                                val rid = g.rootIssueId
+                                rid.isNotEmpty() && (
+                                    rid in activeTasks ||
+                                        rid in childActiveTasks ||
+                                        g.memberIssueIds.any { it in activeTasks }
+                                    )
+                            }
+                            val secInProgress = secWorking || sec.groups.any { g ->
+                                val rid = g.rootIssueId
+                                rid.isNotEmpty() && (
+                                    rid in inProgressIds ||
                                         g.memberIssueIds.any { it in inProgressIds } ||
                                         g.activeSubCount > 0 ||
                                         g.latest.issueStatus == "in_progress"
-                                    ),
-                                activeTask = rootId.takeIf { it.isNotEmpty() }?.let { activeTasks[it] },
-                                childActiveTask = subActive,
-                                phaseOffset = (idx * 0.27f) % 1f,
-                                muted = muteKey in mutedIssues,
-                                mine = rootId.isNotEmpty() && (rootId in myShareIds || g.memberIssueIds.any { it in myShareIds }),
-                                onLongPress = { menuGroup = g },
-                                onClick = openCard
-                            )
+                                    )
+                            }
+                            item(key = "owner_hdr_${sec.ownerKey}") {
+                                WorkOwnerSectionHeader(
+                                    section = sec,
+                                    expanded = isExpanded,
+                                    unreadCount = secUnread,
+                                    hasWorking = secWorking,
+                                    hasInProgress = secInProgress,
+                                    onClick = {
+                                        filterView.tickHaptic()
+                                        expandedOwners = if (isExpanded) {
+                                            expandedOwners - sec.ownerKey
+                                        } else {
+                                            fetchPreviewsForSection(sec)
+                                            expandedOwners + sec.ownerKey
+                                        }
+                                    }
+                                )
+                            }
+                            if (isExpanded) {
+                                itemsIndexed(sec.groups, key = { _, g -> "${sec.ownerKey}_${g.key}" }) { idx, g ->
+                                    val rootId = g.rootIssueId
+                                    val muteKey = rootId.ifEmpty { g.key }
+                                    SwipeArchiveRow(onArchive = { archiveGroupCard(g) }) {
+                                        val subActive = g.memberIssueIds.firstNotNullOfOrNull { mid ->
+                                            if (mid != rootId) activeTasks[mid] else null
+                                        } ?: rootId.takeIf { it.isNotEmpty() }?.let { childActiveTasks[it] }
+                                        InboxCard(
+                                            g = g,
+                                            inProgress = rootId.isNotEmpty() && (
+                                                rootId in inProgressIds ||
+                                                    g.memberIssueIds.any { it in inProgressIds } ||
+                                                    g.activeSubCount > 0 ||
+                                                    g.latest.issueStatus == "in_progress"
+                                                ),
+                                            activeTask = rootId.takeIf { it.isNotEmpty() }?.let { activeTasks[it] },
+                                            childActiveTask = subActive,
+                                            phaseOffset = (idx * 0.27f) % 1f,
+                                            muted = muteKey in mutedIssues,
+                                            mine = rootId.isNotEmpty() && (rootId in myShareIds || g.memberIssueIds.any { it in myShareIds }),
+                                            onLongPress = { menuGroup = g },
+                                            onClick = { openGroupCard(g) }
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -955,11 +1200,26 @@ fun WorkInbox(
                 }
             )
             Spacer(Modifier.weight(1f))
-            if (error.isNotEmpty()) {
-                Text(
+            val hasExpandedColleague = !relevantOnly && ownerSections.any { !it.isMe && it.ownerKey in expandedOwners }
+            when {
+                error.isNotEmpty() -> Text(
                     if (items.isNotEmpty()) "离线" else "网络异常",
                     fontSize = 11.sp,
                     color = if (items.isNotEmpty()) Brand.Muted else Brand.Danger
+                )
+                hasExpandedColleague -> Text(
+                    "收起",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Brand.Navy,
+                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable {
+                            filterView.tickHaptic()
+                            expandedOwners = if (effectiveMyUserId.isNotEmpty()) setOf(effectiveMyUserId) else emptySet()
+                        }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
                 )
             }
         }
@@ -1224,6 +1484,7 @@ object WorkCache {
                     updatedAt = o.optString("u"),
                     creatorType = o.optString("ct"),
                     creatorId = o.optString("ci"),
+                    requesterId = o.optString("rq"),
                 )
                 added = true
             }
@@ -1237,8 +1498,13 @@ object WorkCache {
         for (r in refs) {
             if (r.id.isEmpty()) continue
             val prev = topologyRefs[r.id]
-            val mergedRef = if (prev != null && r.updatedAt.isEmpty() && prev.updatedAt.isNotEmpty()) {
-                r.copy(updatedAt = prev.updatedAt)
+            val mergedRef = if (prev != null) {
+                r.copy(
+                    updatedAt = r.updatedAt.ifEmpty { prev.updatedAt },
+                    creatorType = r.creatorType.ifEmpty { prev.creatorType },
+                    creatorId = r.creatorId.ifEmpty { prev.creatorId },
+                    requesterId = r.requesterId.ifEmpty { prev.requesterId },
+                )
             } else r
             if (prev != mergedRef) {
                 topologyRefs[r.id] = mergedRef
@@ -1263,6 +1529,7 @@ object WorkCache {
                                 .put("ai", r.assigneeId)
                                 .put("ct", r.creatorType)
                                 .put("ci", r.creatorId)
+                                .put("rq", r.requesterId)
                         )
                     }
                     prefs.edit().putString("mission_topo_$scope", arr.toString()).apply()
@@ -1328,6 +1595,7 @@ object WorkCache {
                 updatedAt = iss.updatedAt,
                 creatorType = iss.creatorType,
                 creatorId = iss.creatorId,
+                requesterId = iss.requesterId,
             )
             if (prev != nextRef) {
                 topologyRefs[iss.id] = nextRef
@@ -1442,6 +1710,75 @@ object WorkCache {
         previewVersion.intValue++
         commentThinking.clear()
         finishedTaskCache.clear()
+    }
+}
+
+/** 「全部」视图负责人折叠行：同事默认收起为极简紧凑单行，点击按需展开，不常驻霸占视野。 */
+@Composable
+private fun WorkOwnerSectionHeader(
+    section: WorkOwnerSection,
+    expanded: Boolean,
+    unreadCount: Int,
+    hasWorking: Boolean,
+    hasInProgress: Boolean,
+    onClick: () -> Unit,
+) {
+    val noFontPad = PlatformTextStyle(includeFontPadding = false)
+    val chevRot by animateFloatAsState(
+        targetValue = if (expanded) 90f else 0f,
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 480f),
+        label = "ownerChevron"
+    )
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(if (expanded) Color(0xFFFAFBFD) else Color.White)
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Avatar(section.avatarName, section.avatarUrl, size = 26.dp)
+            Spacer(Modifier.width(10.dp))
+            Text(
+                section.displayName,
+                fontSize = 14.sp,
+                lineHeight = 19.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Brand.Ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = TextStyle(platformStyle = noFontPad),
+                modifier = Modifier.weight(1f)
+            )
+            if (!expanded) {
+                if (hasWorking) {
+                    MiniIndigoSpinner(10.dp)
+                    Spacer(Modifier.width(6.dp))
+                } else if (hasInProgress) {
+                    Box(Modifier.size(5.5.dp).clip(CircleShape).background(Brand.Lavender))
+                    Spacer(Modifier.width(6.dp))
+                }
+                if (unreadCount > 0) {
+                    CountBadge(unreadCount, bg = Brand.Navy)
+                    Spacer(Modifier.width(6.dp))
+                }
+            }
+            Text(
+                "${section.groups.size}",
+                fontSize = 12.sp,
+                color = Brand.Subtle,
+                style = TextStyle(platformStyle = noFontPad, fontFeatureSettings = "tnum")
+            )
+            Spacer(Modifier.width(4.dp))
+            Box(Modifier.graphicsLayer { rotationZ = chevRot }) {
+                AppIcons.ChevronRight(if (expanded) Brand.Navy else Brand.Subtle, 14.dp)
+            }
+        }
+        HorizontalDivider(color = Brand.Hairline, thickness = 0.5.dp)
     }
 }
 

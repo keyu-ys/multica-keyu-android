@@ -16,7 +16,7 @@ import java.io.File
  */
 object LocalStore {
     private const val DB_NAME = "multica_cache.db"
-    private const val DB_VERSION = 5
+    private const val DB_VERSION = 6
 
     @Volatile private var helper: CacheDbHelper? = null
 
@@ -460,6 +460,7 @@ object LocalStore {
                 if (iss.stage != null) put("stage", iss.stage) else putNull("stage")
                 put("is_chat_share", if (iss.isChatShare) 1 else 0)
                 put("updated_at", iss.updatedAt)
+                put("requester_id", iss.requesterId)
             }
             d.insertWithOnConflict("issues", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
         }
@@ -471,7 +472,7 @@ object LocalStore {
         return runCatching {
             d.rawQuery(
                 """SELECT id, identifier, title, description, status, status_name, assignee_type, assignee_id, reactions_json,
-                          parent_issue_id, creator_type, creator_id, stage, is_chat_share, updated_at
+                          parent_issue_id, creator_type, creator_id, stage, is_chat_share, updated_at, requester_id
                    FROM issues WHERE scope = ? AND id = ? LIMIT 1""",
                 arrayOf(scope, issueId)
             ).use { c ->
@@ -492,6 +493,7 @@ object LocalStore {
                         creatorId = c.getString(11).orEmpty(),
                         stage = if (c.isNull(12)) null else c.getInt(12),
                         updatedAt = c.getString(14).orEmpty(),
+                        requesterId = c.getString(15).orEmpty(),
                     )
                 } else null
             }
@@ -817,6 +819,7 @@ object LocalStore {
                     stage INTEGER,
                     is_chat_share INTEGER NOT NULL DEFAULT 0,
                     updated_at TEXT NOT NULL DEFAULT '',
+                    requester_id TEXT NOT NULL DEFAULT '',
                     PRIMARY KEY (scope, id)
                 )"""
             )
@@ -886,6 +889,9 @@ object LocalStore {
                     "ALTER TABLE issues ADD COLUMN is_chat_share INTEGER NOT NULL DEFAULT 0",
                     "ALTER TABLE issues ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''",
                 ).forEach { sql -> runCatching { db.execSQL(sql) } }
+            }
+            if (oldVersion < 6) {
+                runCatching { db.execSQL("ALTER TABLE issues ADD COLUMN requester_id TEXT NOT NULL DEFAULT ''") }
             }
         }
     }

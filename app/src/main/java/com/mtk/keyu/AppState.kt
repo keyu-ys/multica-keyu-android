@@ -75,6 +75,7 @@ object AppState {
     val openIssueReq = mutableStateOf<Pair<String, Long>?>(null)
     /** 前台正在查看的任务，用于免打扰。 */
     @Volatile var foregroundIssueId: String? = null
+    @Volatile var myUserId: String = ""
     val members = java.util.concurrent.ConcurrentHashMap<String, Member>()
     val membersVersion = mutableIntStateOf(0)
 
@@ -250,7 +251,7 @@ object AppState {
     }
 
     private val agentMap = linkedMapOf<String, Agent>()
-    private val archivedAgentMap = java.util.concurrent.ConcurrentHashMap<String, Pair<String, String>>()
+    private val archivedAgentMap = java.util.concurrent.ConcurrentHashMap<String, Triple<String, String, String>>()
     val agentsVersion = mutableIntStateOf(0)
     fun updateAgents(list: List<Agent>) {
         synchronized(agentMap) {
@@ -260,7 +261,7 @@ object AppState {
         onMain { agentsVersion.intValue++ }
         notifyBubble()
     }
-    fun updateArchivedAgents(map: Map<String, Pair<String, String>>) {
+    fun updateArchivedAgents(map: Map<String, Triple<String, String, String>>) {
         if (map.isEmpty()) return
         var changed = false
         for ((id, info) in map) {
@@ -287,6 +288,8 @@ object AppState {
         synchronized(agentMap) { agentMap[id]?.name } ?: archivedAgentMap[id]?.first
     fun agentAvatar(id: String): String? =
         synchronized(agentMap) { agentMap[id]?.avatarUrl } ?: archivedAgentMap[id]?.second
+    fun agentOwnerId(id: String): String =
+        synchronized(agentMap) { agentMap[id]?.ownerId }.orEmpty().ifEmpty { archivedAgentMap[id]?.third.orEmpty() }
     fun allAgents(): List<Agent> = synchronized(agentMap) { agentMap.values.toList() }
     fun invocableAgents(): List<Agent> = synchronized(agentMap) { agentMap.values.filter { it.canInvoke } }
     fun canInvokeAgent(id: String): Boolean = synchronized(agentMap) { agentMap[id]?.canInvoke == true }

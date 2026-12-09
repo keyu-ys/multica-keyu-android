@@ -272,8 +272,10 @@ class Api(private val prefs: SharedPreferences) {
         val name = o.optString("name").ifEmpty { o.optString("email").substringBefore("@") }
         val email = o.optString("email").ifEmpty { prefs.getString("email", "")!! }
         val avatar = if (o.isNull("avatar_url")) "" else o.optString("avatar_url")
+        val uid = o.optString("id")
+        if (uid.isNotEmpty()) AppState.myUserId = uid
         prefs.edit()
-            .putString("user_id", o.optString("id"))
+            .putString("user_id", uid)
             .putString("user_name", name)
             .putString("email", email)
             .putString("user_avatar", avatar)
@@ -378,6 +380,7 @@ class Api(private val prefs: SharedPreferences) {
             runCatching { meProfile() }
             myId = prefs.getString("user_id", "").orEmpty().trim()
         }
+        if (myId.isNotEmpty() && AppState.myUserId != myId) AppState.myUserId = myId
         return myId
     }
 
@@ -385,7 +388,7 @@ class Api(private val prefs: SharedPreferences) {
         val myId = ensureMyUserId()
         val raw = call("/api/agents")
         val arr = if (raw.trimStart().startsWith("[")) JSONArray(raw) else JSONObject(raw).optJSONArray("agents") ?: JSONArray()
-        val archived = HashMap<String, Pair<String, String>>()
+        val archived = HashMap<String, Triple<String, String, String>>()
         val active = mutableListOf<Agent>()
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
@@ -394,7 +397,7 @@ class Api(private val prefs: SharedPreferences) {
                 val id = o.str("id").trim()
                 val name = o.str("name").trim()
                 if (id.isNotEmpty() && name.isNotEmpty()) {
-                    archived[id] = name to o.str("avatar_url")
+                    archived[id] = Triple(name, o.str("avatar_url"), o.str("owner_id").trim())
                 }
             } else {
                 active += parseAgent(o, myId)
@@ -404,17 +407,17 @@ class Api(private val prefs: SharedPreferences) {
         return active.also { AppState.updateAgents(it) }
     }
 
-    /** 拉取含已归档在内的智能体名称/头像映射，防止历史/总单发起者因归档退化为「智能体」。 */
-    fun archivedAgents(): Map<String, Pair<String, String>> = runCatching {
+    /** 拉取含已归档在内的智能体名称/头像/所属人映射，防止历史/总单发起者退化或丢失归属。 */
+    fun archivedAgents(): Map<String, Triple<String, String, String>> = runCatching {
         val raw = call("/api/agents?include_archived=true")
         val arr = if (raw.trimStart().startsWith("[")) JSONArray(raw) else JSONObject(raw).optJSONArray("agents") ?: JSONArray()
-        val map = HashMap<String, Pair<String, String>>()
+        val map = HashMap<String, Triple<String, String, String>>()
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
             val id = o.str("id").trim()
             val name = o.str("name").trim()
             if (id.isNotEmpty() && name.isNotEmpty()) {
-                map[id] = name to o.str("avatar_url")
+                map[id] = Triple(name, o.str("avatar_url"), o.str("owner_id").trim())
             }
         }
         if (map.isNotEmpty()) AppState.updateArchivedAgents(map)
@@ -1226,6 +1229,7 @@ class Api(private val prefs: SharedPreferences) {
                 updatedAt = o.str("last_activity_at").ifEmpty { o.str("updated_at") }.ifEmpty { o.str("created_at") },
                 creatorType = o.str("creator_type").trim(),
                 creatorId = o.str("creator_id").trim(),
+                requesterId = o.str("requester_id").trim(),
             )
         }
 
@@ -1328,6 +1332,7 @@ class Api(private val prefs: SharedPreferences) {
         creatorId = o.str("creator_id").trim(),
         stage = if (o.isNull("stage")) null else o.optInt("stage"),
         updatedAt = o.str("last_activity_at").ifEmpty { o.str("updated_at") }.ifEmpty { o.str("created_at") },
+        requesterId = o.str("requester_id").trim(),
     )
 
     fun issue(id: String): IssueBrief = parseIssueBrief(JSONObject(call("/api/issues/$id")))
@@ -1749,6 +1754,7 @@ data class IssueBrief(
     val creatorId: String = "",
     val stage: Int? = null,
     val updatedAt: String = "",
+    val requesterId: String = "",
 )
 data class TimelineEntry(
     val id: String, val kind: String, val actorType: String, val actorId: String,
@@ -1773,6 +1779,7 @@ data class InProgressRef(
     val updatedAt: String = "",
     val creatorType: String = "",
     val creatorId: String = "",
+    val requesterId: String = "",
 )
 data class Member(val userId: String, val name: String, val avatarUrl: String)
 data class Squad(
