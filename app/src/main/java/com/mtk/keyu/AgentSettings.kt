@@ -5,6 +5,9 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -12,6 +15,10 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -32,17 +39,22 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 private val AmberDot = Color(0xFFD97706)
 private val AmberSoft = Color(0xFFFFF7ED)
@@ -247,7 +259,6 @@ fun AgentSettingsSheet(
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     val canEdit = agent.isOwner
 
@@ -488,38 +499,94 @@ fun AgentSettingsSheet(
         }
     }
 
-    LiquidGlassModalSheet(
-        onDismissRequest = { if (!saving) onDismiss() },
-        sheetState = sheetState,
-        style = LiquidGlassSheetStyle.TALL_READER,
-        showDragHandle = false,
-        containerColor = SheetCanvas,
-        maxHeightFraction = 0.58f,
+    val view = LocalView.current
+    val density = LocalDensity.current
+    val enterAnim = remember { Animatable(0f) }
+    var dragOffsetPx by remember { mutableFloatStateOf(0f) }
+    var drawerWidthPx by remember { mutableFloatStateOf(with(density) { 340.dp.toPx() }) }
+    var dismissing by remember { mutableStateOf(false) }
+    val dismissThresholdPx = with(density) { 64.dp.toPx() }
+
+    fun dismissSmooth() {
+        if (saving || dismissing) return
+        dismissing = true
+        scope.launch {
+            enterAnim.animateTo(0f, tween(175))
+            onDismiss()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        enterAnim.animateTo(1f, spring(dampingRatio = 0.88f, stiffness = 460f))
+    }
+
+    Dialog(
+        onDismissRequest = { dismissSmooth() },
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
-        Column(Modifier.fillMaxWidth()) {
-            // 纯白一体顶部把手 + 精致顶栏：聚焦当前智能体
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .background(Color.White)
-                    .padding(top = 10.dp, bottom = 6.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
-                    Modifier
-                        .width(36.dp)
-                        .height(4.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFFD0D4E0))
+        LightDialogSystemBars()
+        val dragRatio = (dragOffsetPx / drawerWidthPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+        val scrimAlpha = (0.34f * enterAnim.value * (1f - dragRatio)).coerceIn(0f, 0.36f)
+        val translateX = ((1f - enterAnim.value) * drawerWidthPx + dragOffsetPx).coerceAtLeast(0f)
+        val drawerShape = RoundedCornerShape(topStart = 22.dp, bottomStart = 22.dp)
+
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color(0xFF0C0D10).copy(alpha = scrimAlpha))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = { dismissSmooth() }
                 )
-            }
-            Row(
+        ) {
+            Column(
                 Modifier
-                    .fillMaxWidth()
-                    .background(Color.White)
-                    .padding(start = 16.dp, end = 14.dp, top = 4.dp, bottom = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .align(Alignment.CenterEnd)
+                    .fillMaxHeight()
+                    .fillMaxWidth(0.86f)
+                    .widthIn(max = 360.dp)
+                    .onSizeChanged { if (it.width > 0) drawerWidthPx = it.width.toFloat() }
+                    .offset { IntOffset(translateX.roundToInt(), 0) }
+                    .shadow(20.dp, drawerShape, ambientColor = Color(0x280C0F18), spotColor = Color(0x360C0F18))
+                    .clip(drawerShape)
+                    .background(SheetCanvas)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
+                    .draggable(
+                        orientation = Orientation.Horizontal,
+                        state = rememberDraggableState { delta ->
+                            if (!saving && !dismissing) {
+                                dragOffsetPx = (dragOffsetPx + delta).coerceAtLeast(0f)
+                            }
+                        },
+                        onDragStopped = { velocity ->
+                            if (!saving && (dragOffsetPx > dismissThresholdPx || (dragOffsetPx > 16f && velocity > 700f))) {
+                                view.tickHaptic()
+                                dismissSmooth()
+                            } else if (dragOffsetPx > 0f) {
+                                scope.launch {
+                                    val anim = Animatable(dragOffsetPx)
+                                    anim.animateTo(0f, spring(dampingRatio = 0.86f, stiffness = 520f)) {
+                                        dragOffsetPx = value
+                                    }
+                                }
+                            }
+                        }
+                    )
             ) {
+                // 纯白右侧抽屉顶栏：聚焦当前智能体
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(Color.White)
+                        .statusBarsPadding()
+                        .padding(start = 16.dp, end = 14.dp, top = 12.dp, bottom = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                 AgentAvatar(agent = agent, fallbackName = agent.name, size = 40.dp)
                 Spacer(Modifier.width(11.dp))
                 Column(Modifier.weight(1f)) {
@@ -569,7 +636,7 @@ fun AgentSettingsSheet(
                         .size(30.dp)
                         .clip(CircleShape)
                         .background(Brand.Surface)
-                        .clickable(enabled = !saving) { onDismiss() },
+                        .clickable(enabled = !saving && !dismissing) { dismissSmooth() },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(Icons.Default.Close, "关闭", tint = Brand.Muted, modifier = Modifier.size(16.dp))
@@ -580,10 +647,10 @@ fun AgentSettingsSheet(
             // 分组卡片滚动主体
             Column(
                 Modifier
-                    .weight(1f, fill = false)
+                    .weight(1f)
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                    .padding(horizontal = 14.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 if (!canEdit) {
@@ -1142,6 +1209,9 @@ fun AgentSettingsSheet(
                 }
 
                 Spacer(Modifier.height(if (isDirty) 6.dp else 18.dp))
+                if (!isDirty && saveError.isEmpty()) {
+                    Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars.union(WindowInsets.ime)))
+                }
             }
 
             // 底部高对比保存条（有改动时顺滑滑入）
@@ -1154,6 +1224,7 @@ fun AgentSettingsSheet(
                     Modifier
                         .fillMaxWidth()
                         .background(Color.White)
+                        .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
                 ) {
                     HorizontalDivider(color = Brand.Border, thickness = 0.6.dp)
                     if (saveError.isNotEmpty()) {
@@ -1209,6 +1280,7 @@ fun AgentSettingsSheet(
                         }
                     }
                 }
+            }
             }
         }
     }
