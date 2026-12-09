@@ -3214,7 +3214,7 @@ fun ChatHome(
             onDismissRequest = { showAgentSheet = false },
             sheetState = pickerSheetState,
             style = LiquidGlassSheetStyle.FLOATING_ISLAND,
-            maxHeightFraction = 0.56f,
+            maxHeightFraction = 0.65f,
         ) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
                 Row(
