@@ -1701,29 +1701,18 @@ private fun FollowedMachineSheet(
     val followed = machines.filter { it.machineKey in followedKeys }
     val available = machines.filter { it.machineKey !in followedKeys }
 
-    ModalBottomSheet(
+    LiquidGlassModalSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color.White,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        dragHandle = null,
+        style = LiquidGlassSheetStyle.FLOATING_ISLAND,
+        showDragHandle = true,
     ) {
         Column(
             Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 12.dp)
-                .navigationBarsPadding()
+                .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp)
         ) {
-            Box(
-                Modifier
-                    .align(Alignment.CenterHorizontally)
-                    .width(36.dp)
-                    .height(4.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFFDCE1EC))
-            )
-            Spacer(Modifier.height(12.dp))
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,

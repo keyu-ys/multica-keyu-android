@@ -259,14 +259,13 @@ private fun OpaqueTextContextMenuPopup(
             clippingEnabled = true
         )
     ) {
-        val shape = RoundedCornerShape(12.dp)
+        val shape = RoundedCornerShape(14.dp)
         Box(Modifier.padding(horizontal = 12.dp)) {
             Row(
                 Modifier
-                    .shadow(12.dp, shape)
+                    .shadow(12.dp, shape, ambientColor = Color(0x280C0E18), spotColor = Color(0x360C0E18))
+                    .liquidGlassOverlay(shape, 14.dp, LiquidGlassTone.DARK)
                     .clip(shape)
-                    .background(Color(0xFF181B23))
-                    .border(0.8.dp, Color(0x33FFFFFF), shape)
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically

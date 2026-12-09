@@ -1,24 +1,45 @@
 package com.mtk.keyu
 
+import android.content.Context
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.RenderEffect
 import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.os.Build
+import android.view.WindowManager
 import androidx.annotation.RequiresApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetState
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -27,7 +48,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -38,10 +61,15 @@ import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogWindowProvider
+import kotlin.math.PI
+import kotlin.math.sin
 import androidx.compose.ui.graphics.RenderEffect as ComposeRenderEffect
 
 /**
@@ -266,6 +294,507 @@ fun LiquidGlassScrollEdgeFade(
         )
     }
     Box(modifier.background(brush))
+}
+
+/**
+ * 探测当前系统与窗口策略是否支持跨窗景深模糊（Android 12+ 且未被省电/系统开关禁用）。
+ */
+fun supportsDialogWindowBlur(ctx: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
+    val wm = ctx.getSystemService(WindowManager::class.java)
+    return wm?.isCrossWindowBlurEnabled != false
+}
+
+/**
+ * 为 Dialog / ModalBottomSheet 窗口开启底层系统景深模糊（FLAG_BLUR_BEHIND），
+ * 同时清零窗口自带黑色 dimAmount，避免与 Compose 轻冷靛遮罩叠加发黑。
+ */
+@Composable
+fun ApplyDialogWindowBlur(blurBehindDp: Dp = 13.dp) {
+    val ctx = LocalContext.current
+    val view = LocalView.current
+    val density = LocalDensity.current
+    val blurPx = with(density) { blurBehindDp.toPx().toInt() }.coerceAtLeast(1)
+    DisposableEffect(view, blurPx) {
+        val window = (view.parent as? DialogWindowProvider)?.window
+        if (window != null && supportsDialogWindowBlur(ctx) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching {
+                window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                window.setDimAmount(0f)
+                val attrs = window.attributes
+                attrs.blurBehindRadius = blurPx
+                window.attributes = attrs
+            }
+        }
+        onDispose {
+            if (window != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                runCatching {
+                    val attrs = window.attributes
+                    attrs.blurBehindRadius = 0
+                    window.attributes = attrs
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 统一液态玻璃底部 Sheet 材质外壳：
+ * - [tallReader] = false：四面悬空浮岛（86%~91% 冷白晶透 + 顶部高光带 + 45° 亮银冰靛双折棱）
+ * - [tallReader] = true：长阅读/表单玻璃顶帽（顶部通透微晶 + 阅读区 96%~98% 高对比极简白纸芯，确保 HyperOS / 鸿蒙久读不糊字）
+ */
+fun Modifier.liquidGlassSheetShell(
+    shape: Shape,
+    cornerRadiusDp: Dp = 26.dp,
+    tallReader: Boolean = false,
+): Modifier = drawBehind {
+    val w = size.width
+    val h = size.height
+    if (w <= 1f || h <= 1f) return@drawBehind
+
+    val clipShapePath = Path().apply {
+        when (val outline = shape.createOutline(size, layoutDirection, this@drawBehind)) {
+            is Outline.Generic -> addPath(outline.path)
+            is Outline.Rounded -> addRoundRect(outline.roundRect)
+            is Outline.Rectangle -> addRect(outline.rect)
+        }
+    }
+    val rPx = cornerRadiusDp.toPx().coerceIn(0f, minOf(w, h) * 0.5f)
+    val bottomR = if (tallReader) 0f else rPx
+
+    clipPath(clipShapePath) {
+        val bodyBrush = if (tallReader) {
+            Brush.verticalGradient(
+                0.00f to Color(0xEBFFFFFF),
+                0.14f to Color(0xF5FCFDFF),
+                1.00f to Color(0xFAFFFFFF)
+            )
+        } else {
+            Brush.linearGradient(
+                colors = listOf(Color(0xE8FFFFFF), Color(0xDCF4F8FF)),
+                start = Offset.Zero,
+                end = Offset(w, h)
+            )
+        }
+        drawRect(brush = bodyBrush)
+
+        drawRect(
+            brush = Brush.verticalGradient(
+                0.00f to Color.White.copy(alpha = if (tallReader) 0.44f else 0.50f),
+                0.28f to Color.White.copy(alpha = 0.04f),
+                1.00f to Color.Transparent
+            )
+        )
+
+        val outerStroke = 0.75.dp.toPx()
+        val outerBottomOffset = if (tallReader) outerStroke * 2f else outerStroke * 0.5f
+        val outerPath = Path().apply {
+            addRoundRect(
+                RoundRect(
+                    rect = Rect(outerStroke * 0.5f, outerStroke * 0.5f, w - outerStroke * 0.5f, h - outerBottomOffset),
+                    topLeft = CornerRadius((rPx - outerStroke * 0.5f).coerceAtLeast(0f)),
+                    topRight = CornerRadius((rPx - outerStroke * 0.5f).coerceAtLeast(0f)),
+                    bottomRight = CornerRadius((bottomR - outerStroke * 0.5f).coerceAtLeast(0f)),
+                    bottomLeft = CornerRadius((bottomR - outerStroke * 0.5f).coerceAtLeast(0f)),
+                )
+            )
+        }
+        drawPath(path = outerPath, color = Color(0x1E1B2550), style = Stroke(width = outerStroke))
+
+        val rimWidth = 1.25.dp.toPx()
+        val rimInset = outerStroke + rimWidth * 0.5f
+        val rimBottom = if (tallReader) h + rimWidth * 2f else (h - rimInset).coerceAtLeast(rimInset)
+        val rimPath = Path().apply {
+            addRoundRect(
+                RoundRect(
+                    rect = Rect(rimInset, rimInset, (w - rimInset).coerceAtLeast(rimInset), rimBottom),
+                    topLeft = CornerRadius((rPx - rimInset).coerceAtLeast(0f)),
+                    topRight = CornerRadius((rPx - rimInset).coerceAtLeast(0f)),
+                    bottomRight = CornerRadius((bottomR - rimInset).coerceAtLeast(0f)),
+                    bottomLeft = CornerRadius((bottomR - rimInset).coerceAtLeast(0f)),
+                )
+            )
+        }
+        val rimBrush = Brush.linearGradient(
+            0.00f to Color.White.copy(alpha = 0.98f),
+            0.25f to Color(0xFFB3C3F0).copy(alpha = 0.44f),
+            0.52f to Color(0xFFE8EEFA).copy(alpha = 0.22f),
+            0.78f to Color(0xFFAABCEB).copy(alpha = 0.36f),
+            1.00f to Color.White.copy(alpha = 0.94f),
+            start = Offset.Zero,
+            end = Offset(w, if (tallReader) rPx * 3f else h)
+        )
+        drawPath(path = rimPath, brush = rimBrush, style = Stroke(width = rimWidth))
+
+        val insetPad = 1.6.dp.toPx()
+        drawLine(
+            brush = Brush.horizontalGradient(
+                0f to Color.Transparent,
+                0.2f to Color.White.copy(alpha = 0.96f),
+                0.8f to Color.White.copy(alpha = 0.96f),
+                1f to Color.Transparent
+            ),
+            start = Offset(rPx.coerceAtMost(w * 0.35f), insetPad),
+            end = Offset((w - rPx).coerceAtLeast(w * 0.65f), insetPad),
+            strokeWidth = 0.85.dp.toPx()
+        )
+    }
+}
+
+/**
+ * 底部玻璃 Sheet 形态：
+ * - [FLOATING_ISLAND]：操作菜单、智能体切换、相册快选、目录雷达、机器关注等轻交互浮岛（四面悬空留呼吸边距）
+ * - [TALL_READER]：精读抽屉、智能体设置、协作新建等长阅读/表单面板（玻璃顶帽 + 高对比阅读芯）
+ */
+enum class LiquidGlassSheetStyle {
+    FLOATING_ISLAND,
+    TALL_READER,
+}
+
+/**
+ * 全站统一液态玻璃底部弹出面板：
+ * 底层启用 Android 12+ 景深模糊，上层承载悬空玻璃浮岛或玻璃顶帽高对比阅读面板。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LiquidGlassModalSheet(
+    onDismissRequest: () -> Unit,
+    sheetState: SheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    style: LiquidGlassSheetStyle = LiquidGlassSheetStyle.FLOATING_ISLAND,
+    showDragHandle: Boolean = true,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val ctx = LocalContext.current
+    val hasWindowBlur = remember(ctx) { supportsDialogWindowBlur(ctx) }
+    val sheetShape = remember(style) {
+        if (style == LiquidGlassSheetStyle.FLOATING_ISLAND) {
+            RoundedCornerShape(26.dp)
+        } else {
+            RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismissRequest,
+        sheetState = sheetState,
+        containerColor = Color.Transparent,
+        tonalElevation = 0.dp,
+        scrimColor = if (hasWindowBlur) Color(0x28121930) else Color(0x4A000000),
+        shape = RectangleShape,
+        dragHandle = null,
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
+    ) {
+        ApplyDialogWindowBlur(blurBehindDp = 13.dp)
+        if (style == LiquidGlassSheetStyle.FLOATING_ISLAND) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(horizontal = 10.dp, vertical = 10.dp)
+            ) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .shadow(
+                            elevation = 16.dp,
+                            shape = sheetShape,
+                            ambientColor = Color(0x24141C3A),
+                            spotColor = Color(0x30141C3A)
+                        )
+                        .liquidGlassSheetShell(sheetShape, 26.dp, tallReader = false)
+                        .clip(sheetShape)
+                ) {
+                    if (showDragHandle) {
+                        Box(
+                            Modifier
+                                .align(Alignment.CenterHorizontally)
+                                .padding(top = 10.dp, bottom = 6.dp)
+                                .width(38.dp)
+                                .height(4.dp)
+                                .clip(CircleShape)
+                                .background(Color(0x301B2550))
+                        )
+                    }
+                    content()
+                }
+            }
+        } else {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp)
+            ) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .shadow(
+                            elevation = 16.dp,
+                            shape = sheetShape,
+                            ambientColor = Color(0x22141C3A),
+                            spotColor = Color(0x2E141C3A)
+                        )
+                        .liquidGlassSheetShell(sheetShape, 26.dp, tallReader = true)
+                        .clip(sheetShape)
+                        .navigationBarsPadding()
+                        .imePadding()
+                ) {
+                    if (showDragHandle) {
+                        Box(
+                            Modifier
+                                .align(Alignment.CenterHorizontally)
+                                .padding(top = 10.dp, bottom = 6.dp)
+                                .width(38.dp)
+                                .height(4.dp)
+                                .clip(CircleShape)
+                                .background(Color(0x301B2550))
+                        )
+                    }
+                    content()
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 待决策卡片专用「内透光液态玻璃托盘」：
+ * 由于待决策嵌在纯白消息流内无底层文字可穿透，通过内部冷靛/冰蓝柔和焦散底光 + 通透冷白玻璃覆盖 + 顶缘弧形柔光 + 45° 双层折棱，
+ * 让静态画布中也能呈现清晰一眼可辨的液态玻璃体积感。
+ */
+fun Modifier.liquidGlassCausticTray(
+    shape: Shape = RoundedCornerShape(24.dp),
+    cornerRadiusDp: Dp = 24.dp,
+): Modifier = drawBehind {
+    val w = size.width
+    val h = size.height
+    if (w <= 1f || h <= 1f) return@drawBehind
+
+    val clipShapePath = Path().apply {
+        when (val outline = shape.createOutline(size, layoutDirection, this@drawBehind)) {
+            is Outline.Generic -> addPath(outline.path)
+            is Outline.Rounded -> addRoundRect(outline.roundRect)
+            is Outline.Rectangle -> addRect(outline.rect)
+        }
+    }
+    val rPx = cornerRadiusDp.toPx().coerceIn(0f, minOf(w, h) * 0.5f)
+
+    clipPath(clipShapePath) {
+        // 先铺极浅底白并叠加两团柔和冷靛/冰蓝光学焦散底光
+        drawRect(color = Color(0xFFF6F8FE))
+        val topLeftRadius = maxOf(w, h) * 0.62f
+        drawCircle(
+            brush = Brush.radialGradient(
+                0.0f to Color(0x385C84F0),
+                0.45f to Color(0x149BB8FF),
+                1.0f to Color.Transparent,
+                center = Offset(w * 0.14f, h * 0.08f),
+                radius = topLeftRadius
+            ),
+            radius = topLeftRadius,
+            center = Offset(w * 0.14f, h * 0.08f)
+        )
+        val botRightRadius = maxOf(w, h) * 0.58f
+        drawCircle(
+            brush = Brush.radialGradient(
+                0.0f to Color(0x2E486EE0),
+                0.48f to Color(0x10B4CAFF),
+                1.0f to Color.Transparent,
+                center = Offset(w * 0.88f, h * 0.92f),
+                radius = botRightRadius
+            ),
+            radius = botRightRadius,
+            center = Offset(w * 0.88f, h * 0.92f)
+        )
+
+        // 上覆通透冷白玻璃层
+        drawRect(
+            brush = Brush.linearGradient(
+                0.00f to Color(0xC6FFFFFF),
+                0.52f to Color(0xA8EEF4FF),
+                1.00f to Color(0xCCF6F9FF),
+                start = Offset.Zero,
+                end = Offset(w, h)
+            )
+        )
+
+        // 顶缘弧形柔光镜面反光带
+        val arcHeight = 20.dp.toPx().coerceAtMost(h * 0.3f)
+        drawRect(
+            brush = Brush.verticalGradient(
+                0f to Color.White.copy(alpha = 0.82f),
+                1f to Color.Transparent,
+                startY = 0f,
+                endY = arcHeight
+            ),
+            size = androidx.compose.ui.geometry.Size(w, arcHeight)
+        )
+
+        // 0.75dp 冷靛外框 + 1.25dp 45° 亮银冰靛内折棱 + 顶边亮白高光细线
+        val outerStroke = 0.75.dp.toPx()
+        val outerPath = Path().apply {
+            addRoundRect(
+                RoundRect(
+                    rect = Rect(outerStroke * 0.5f, outerStroke * 0.5f, w - outerStroke * 0.5f, h - outerStroke * 0.5f),
+                    cornerRadius = CornerRadius((rPx - outerStroke * 0.5f).coerceAtLeast(0f))
+                )
+            )
+        }
+        drawPath(path = outerPath, color = Color(0x1E1B2550), style = Stroke(width = outerStroke))
+
+        val rimWidth = 1.25.dp.toPx()
+        val rimInset = outerStroke + rimWidth * 0.5f
+        val rimPath = Path().apply {
+            addRoundRect(
+                RoundRect(
+                    rect = Rect(rimInset, rimInset, (w - rimInset).coerceAtLeast(rimInset), (h - rimInset).coerceAtLeast(rimInset)),
+                    cornerRadius = CornerRadius((rPx - rimInset).coerceAtLeast(0f))
+                )
+            )
+        }
+        val rimBrush = Brush.linearGradient(
+            0.00f to Color.White.copy(alpha = 0.96f),
+            0.28f to Color(0xFFB3C3F0).copy(alpha = 0.45f),
+            0.55f to Color(0xFFE6ECFA).copy(alpha = 0.24f),
+            1.00f to Color.White.copy(alpha = 0.92f),
+            start = Offset.Zero,
+            end = Offset(w, h)
+        )
+        drawPath(path = rimPath, brush = rimBrush, style = Stroke(width = rimWidth))
+
+        val insetPad = 1.6.dp.toPx()
+        drawLine(
+            brush = Brush.horizontalGradient(
+                0f to Color.Transparent,
+                0.2f to Color.White.copy(alpha = 0.94f),
+                0.8f to Color.White.copy(alpha = 0.94f),
+                1f to Color.Transparent
+            ),
+            start = Offset(rPx.coerceAtMost(w * 0.35f), insetPad),
+            end = Offset((w - rPx).coerceAtLeast(w * 0.65f), insetPad),
+            strokeWidth = 0.85.dp.toPx()
+        )
+    }
+}
+
+/**
+ * 待决策选项片专用液态玻璃修饰符：
+ * - 常规/推荐态：半透冷白玻璃叠在焦散托盘上，隐约透出冷光并带亮银折棱；
+ * - 选中态：深海靛充能液态玻璃 + 冰蓝折棱 + 选中瞬间 45° 斜向高光扫过动效。
+ */
+fun Modifier.liquidGlassDecisionTile(
+    shape: Shape,
+    cornerRadiusDp: Dp = 16.dp,
+    selected: Boolean,
+    recommended: Boolean,
+    sweepProgress: Float = 0f,
+): Modifier = drawBehind {
+    val w = size.width
+    val h = size.height
+    if (w <= 1f || h <= 1f) return@drawBehind
+
+    val clipShapePath = Path().apply {
+        when (val outline = shape.createOutline(size, layoutDirection, this@drawBehind)) {
+            is Outline.Generic -> addPath(outline.path)
+            is Outline.Rounded -> addRoundRect(outline.roundRect)
+            is Outline.Rectangle -> addRect(outline.rect)
+        }
+    }
+    val rPx = cornerRadiusDp.toPx().coerceIn(0f, minOf(w, h) * 0.5f)
+
+    clipPath(clipShapePath) {
+        val bgBrush = when {
+            selected -> Brush.linearGradient(
+                0.00f to Color(0xF018224A),
+                0.60f to Color(0xE82E4590),
+                1.00f to Color(0xF2223574),
+                start = Offset.Zero,
+                end = Offset(w, h)
+            )
+            recommended -> Brush.linearGradient(
+                0.00f to Color(0xE6FFFFFF),
+                1.00f to Color(0xB8EBF2FF),
+                start = Offset.Zero,
+                end = Offset(w, h)
+            )
+            else -> Brush.linearGradient(
+                0.00f to Color(0xD8FFFFFF),
+                1.00f to Color(0xA6FFFFFF),
+                start = Offset.Zero,
+                end = Offset(w, h)
+            )
+        }
+        drawRect(brush = bgBrush)
+
+        // 选中瞬间 45° 液态高光扫过
+        if (selected && sweepProgress > 0.001f && sweepProgress < 0.999f) {
+            val bandAlpha = sin(sweepProgress.toDouble() * PI).toFloat().coerceIn(0f, 1f) * 0.28f
+            val sweepX = -w * 0.35f + sweepProgress * (w * 1.70f)
+            val bandW = w * 0.42f
+            drawLine(
+                brush = Brush.linearGradient(
+                    0.0f to Color.Transparent,
+                    0.5f to Color.White.copy(alpha = bandAlpha),
+                    1.0f to Color.Transparent,
+                    start = Offset(sweepX - bandW * 0.5f, 0f),
+                    end = Offset(sweepX + bandW * 0.5f, h)
+                ),
+                start = Offset(sweepX - h * 0.25f, -h * 0.2f),
+                end = Offset(sweepX + h * 0.25f, h * 1.2f),
+                strokeWidth = bandW,
+                cap = StrokeCap.Butt
+            )
+        }
+
+        val strokeW = 1.dp.toPx()
+        val halfS = strokeW * 0.5f
+        val borderPath = Path().apply {
+            addRoundRect(
+                RoundRect(
+                    rect = Rect(halfS, halfS, (w - halfS).coerceAtLeast(halfS), (h - halfS).coerceAtLeast(halfS)),
+                    cornerRadius = CornerRadius((rPx - halfS).coerceAtLeast(0f))
+                )
+            )
+        }
+        val borderBrush = when {
+            selected -> Brush.linearGradient(
+                0f to Color(0x8CC4D6FF),
+                0.5f to Color(0x389FB4FF),
+                1f to Color(0x70C4D6FF),
+                start = Offset.Zero,
+                end = Offset(w, h)
+            )
+            recommended -> Brush.linearGradient(
+                0f to Color.White.copy(alpha = 0.98f),
+                0.5f to Color(0x474068E8),
+                1f to Color(0x5584A0F0),
+                start = Offset.Zero,
+                end = Offset(w, h)
+            )
+            else -> Brush.linearGradient(
+                0f to Color(0xF5FFFFFF),
+                0.55f to Color(0xCCF2F5FC),
+                1f to Color(0x1E1B2550),
+                start = Offset.Zero,
+                end = Offset(w, h)
+            )
+        }
+        drawPath(path = borderPath, brush = borderBrush, style = Stroke(width = strokeW))
+
+        val topAlpha = if (selected) 0.55f else 0.95f
+        val topPad = 1.3.dp.toPx()
+        drawLine(
+            brush = Brush.horizontalGradient(
+                0f to Color.Transparent,
+                0.18f to Color.White.copy(alpha = topAlpha),
+                0.82f to Color.White.copy(alpha = topAlpha),
+                1f to Color.Transparent
+            ),
+            start = Offset(rPx.coerceAtMost(w * 0.35f), topPad),
+            end = Offset((w - rPx).coerceAtLeast(w * 0.65f), topPad),
+            strokeWidth = 0.85.dp.toPx()
+        )
+    }
 }
 
 private fun DrawScope.drawCrystalTintAndRim(

@@ -71,6 +71,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -942,12 +943,10 @@ private fun InboxGroupActionSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
+    LiquidGlassModalSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color.White,
-        scrimColor = Color(0x4A000000),
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+        style = LiquidGlassSheetStyle.FLOATING_ISLAND,
     ) {
         ActionSheetBody(title) {
             if (canShare) {
@@ -5349,18 +5348,16 @@ private fun InAppShareSheet(
     }
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
+    LiquidGlassModalSheet(
         onDismissRequest = { if (!sending) onDismiss() },
         sheetState = sheetState,
-        containerColor = Color.White,
-        scrimColor = Color(0x52000000),
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+        style = LiquidGlassSheetStyle.FLOATING_ISLAND,
     ) {
         Column(
             Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 18.dp)
-                .padding(bottom = 26.dp)
+                .padding(bottom = 18.dp)
         ) {
             Text("分享", fontSize = 16.5.sp, fontWeight = FontWeight.SemiBold, color = Brand.Ink)
             Spacer(Modifier.height(12.dp))
@@ -5667,18 +5664,16 @@ fun ShareCollabSheet(
     }
 
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
+    LiquidGlassModalSheet(
         onDismissRequest = { if (!creating) onDismiss() },
         sheetState = state,
-        containerColor = Color.White,
-        scrimColor = Color(0x66000000),
-        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
+        style = LiquidGlassSheetStyle.TALL_READER,
     ) {
         Column(
             Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 18.dp)
-                .padding(bottom = 26.dp)
+                .padding(bottom = 22.dp)
         ) {
             val done = created
             if (done != null) {
@@ -6018,14 +6013,12 @@ private fun CommentActionSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var expandEmojis by remember { mutableStateOf(false) }
-    ModalBottomSheet(
+    LiquidGlassModalSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color.White,
-        scrimColor = Color(0x4A000000),
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+        style = LiquidGlassSheetStyle.FLOATING_ISLAND,
     ) {
-        Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 26.dp)) {
+        Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 18.dp)) {
             // 1. 顶部飞书风格快捷表情回应条（默认 6 个高频 + 右侧展开全部 16 个，零裁切）
             if (!expandEmojis) {
                 Row(
@@ -6173,14 +6166,12 @@ private fun FreeTextSelectSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
+    LiquidGlassModalSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color.White,
-        scrimColor = Color(0x4A000000),
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+        style = LiquidGlassSheetStyle.FLOATING_ISLAND,
     ) {
-        Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 28.dp)) {
+        Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 18.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("长按拖选所需文本", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = Brand.Ink, modifier = Modifier.weight(1f))
                 Text(
@@ -6217,14 +6208,12 @@ private fun EmojiPickerSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
+    LiquidGlassModalSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color.White,
-        scrimColor = Color(0x52000000),
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+        style = LiquidGlassSheetStyle.FLOATING_ISLAND,
     ) {
-        Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 28.dp)) {
+        Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 18.dp)) {
             Text("选择表情回应", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = Brand.Ink)
             Spacer(Modifier.height(14.dp))
             QUICK_EMOJIS.chunked(4).forEach { row ->
@@ -6505,7 +6494,7 @@ private fun ActiveWorkDeckOverlay(
             }
         }
 
-        val sheetShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        val sheetShape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
         val workDeckBackdrop = rememberLiquidGlassBackdrop()
         val workDeckDensity = LocalDensity.current
         var workDeckHeaderPx by remember { mutableIntStateOf(with(workDeckDensity) { 64.dp.roundToPx() }) }
@@ -6521,6 +6510,21 @@ private fun ActiveWorkDeckOverlay(
                 .shadow(20.dp, sheetShape, ambientColor = Color(0x28000000), spotColor = Color(0x28000000))
                 .clip(sheetShape)
                 .background(Color(0xFFF4F5F9))
+                .drawWithContent {
+                    drawContent()
+                    val rPx = 26.dp.toPx()
+                    drawLine(
+                        brush = Brush.horizontalGradient(
+                            0f to Color.Transparent,
+                            0.18f to Color.White.copy(alpha = 0.96f),
+                            0.82f to Color.White.copy(alpha = 0.96f),
+                            1f to Color.Transparent
+                        ),
+                        start = Offset(rPx, 1.dp.toPx()),
+                        end = Offset((size.width - rPx).coerceAtLeast(rPx), 1.dp.toPx()),
+                        strokeWidth = 1.dp.toPx()
+                    )
+                }
                 .then(
                     if (isInteractive) {
                         Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}

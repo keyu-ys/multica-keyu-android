@@ -716,28 +716,16 @@ private fun RadarChaptersSheet(
         if (pos > 0) listState.scrollToItem((pos - 2).coerceAtLeast(0))
     }
 
-    ModalBottomSheet(
+    LiquidGlassModalSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color.White,
-        scrimColor = Color(0x4A000000),
-        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
-        dragHandle = {
-            Box(
-                Modifier
-                    .padding(top = 10.dp, bottom = 6.dp)
-                    .width(36.dp)
-                    .height(4.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFFDFE2E9))
-            )
-        }
+        style = LiquidGlassSheetStyle.FLOATING_ISLAND,
     ) {
         Column(
             Modifier
                 .fillMaxWidth()
                 .heightIn(max = 520.dp)
-                .padding(bottom = 16.dp)
+                .padding(bottom = 14.dp)
         ) {
             if (filterItems.size >= 2) {
                 Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {

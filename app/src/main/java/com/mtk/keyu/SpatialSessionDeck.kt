@@ -53,6 +53,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -319,7 +320,7 @@ internal fun SpatialSessionDeckOverlay(
     }
 
     val p = spaceProgress.coerceIn(0f, 1f)
-    val sheetShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+    val sheetShape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
     val dragRatio = (handleDragY.value / sheetHeightPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
     val scrimAlpha = (p * (1f - dragRatio) * 0.24f).coerceIn(0f, 0.24f)
 
@@ -360,6 +361,21 @@ internal fun SpatialSessionDeckOverlay(
                 )
                 .clip(sheetShape)
                 .background(Brand.CanvasWork)
+                .drawWithContent {
+                    drawContent()
+                    val rPx = 26.dp.toPx()
+                    drawLine(
+                        brush = Brush.horizontalGradient(
+                            0f to Color.Transparent,
+                            0.18f to Color.White.copy(alpha = 0.96f),
+                            0.82f to Color.White.copy(alpha = 0.96f),
+                            1f to Color.Transparent
+                        ),
+                        start = Offset(rPx, 1.dp.toPx()),
+                        end = Offset((size.width - rPx).coerceAtLeast(rPx), 1.dp.toPx()),
+                        strokeWidth = 1.dp.toPx()
+                    )
+                }
                 .then(
                     if (isInteractive) {
                         Modifier.clickable(

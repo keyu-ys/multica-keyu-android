@@ -984,30 +984,35 @@ fun FileActionSheetDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
+        ApplyDialogWindowBlur(blurBehindDp = 13.dp)
+        val hasWindowBlur = remember(ctx) { supportsDialogWindowBlur(ctx) }
+        val sheetShape = RoundedCornerShape(26.dp)
         Box(
             Modifier
                 .fillMaxSize()
-                .background(Color(0x55000000))
+                .background(if (hasWindowBlur) Color(0x28121930) else Color(0x55000000))
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onDismiss() },
             contentAlignment = Alignment.BottomCenter
         ) {
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
-                    .background(Color.White)
-                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                     .navigationBarsPadding()
-                    .padding(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 20.dp),
+                    .padding(horizontal = 10.dp, vertical = 10.dp)
+                    .shadow(16.dp, sheetShape, ambientColor = Color(0x24141C3A), spotColor = Color(0x30141C3A))
+                    .liquidGlassSheetShell(sheetShape, 26.dp, tallReader = false)
+                    .clip(sheetShape)
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+                    .padding(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 18.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Box(
                     Modifier
                         .align(Alignment.CenterHorizontally)
-                        .width(36.dp)
+                        .width(38.dp)
                         .height(4.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFFDFE2E9))
+                        .background(Color(0x301B2550))
                 )
                 Spacer(Modifier.height(4.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {

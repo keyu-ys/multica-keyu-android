@@ -488,40 +488,20 @@ fun AgentSettingsSheet(
         }
     }
 
-    ModalBottomSheet(
+    LiquidGlassModalSheet(
         onDismissRequest = { if (!saving) onDismiss() },
         sheetState = sheetState,
-        containerColor = SheetCanvas,
-        scrimColor = Color(0x4A000000),
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        dragHandle = {
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .background(Color.White)
-                    .padding(top = 10.dp, bottom = 4.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
-                    Modifier
-                        .width(36.dp)
-                        .height(4.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFFDFE2E9))
-                )
-            }
-        }
+        style = LiquidGlassSheetStyle.TALL_READER,
     ) {
         Column(
             Modifier
                 .fillMaxWidth()
                 .heightIn(max = 680.dp)
         ) {
-            // 纯白精致顶栏：聚焦当前智能体
+            // 玻璃顶帽精致顶栏：聚焦当前智能体
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .background(Color.White)
                     .padding(start = 16.dp, end = 14.dp, top = 4.dp, bottom = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1356,12 +1336,14 @@ internal fun SheetGroupLabel(text: String) {
 
 @Composable
 internal fun SheetCard(content: @Composable ColumnScope.() -> Unit) {
+    val shape = RoundedCornerShape(16.dp)
     Column(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(Color.White)
-            .border(0.6.dp, Brand.Border, RoundedCornerShape(16.dp))
+            .clip(shape)
+            .background(Color(0xD9FFFFFF))
+            .border(0.8.dp, Color(0xEBFFFFFF), shape)
+            .border(0.5.dp, Color(0x141B2550), shape)
             .padding(horizontal = 15.dp, vertical = 13.dp),
         content = content
     )

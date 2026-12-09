@@ -2117,7 +2117,13 @@ fun ChatHome(
                     }
                 }
                 // 更新提示：一行 tips，按周期触发、会自动收起（与侧边栏下载图标并存）
-                UpdateTip(api, prefs)
+                UpdateTip(
+                    api = api,
+                    prefs = prefs,
+                    glassBackdrop = chatBackdrop,
+                    glassScrollTick = chatGlassTick,
+                    glassContentVersion = chatGlassVer,
+                )
             }
 
             // ScrollEdgeEffect 柔和边界渐隐：导航栏区域纯画布封底 + 56dp 柔和渐隐缓冲层防文字重影与下缝切半字
@@ -2881,14 +2887,12 @@ fun ChatHome(
         var renameSaving by remember(s.id) { mutableStateOf(false) }
         var renameValue by remember(s.id) { mutableStateOf(TextFieldValue("")) }
         val renameFocus = remember(s.id) { FocusRequester() }
-        ModalBottomSheet(
+        LiquidGlassModalSheet(
             onDismissRequest = { if (!renameSaving) menuSession = null },
             sheetState = sheetState,
-            containerColor = Color.White,
-            scrimColor = Color(0x4A000000),
-            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+            style = LiquidGlassSheetStyle.FLOATING_ISLAND,
         ) {
-            Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 26.dp)) {
+            Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 18.dp)) {
                 Text(
                     if (renaming) "重命名会话" else stripMentionProtocolForDisplay(s.title).ifEmpty { "新对话" },
                     fontSize = 14.sp,
@@ -3069,12 +3073,10 @@ fun ChatHome(
             mm.content.replace(Regex("!\\[[^\\]]*]\\([^)]*\\)"), "")
         ).trim().let { if (it == "（见图片）") "" else it }
         val menuState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
+        LiquidGlassModalSheet(
             onDismissRequest = { msgMenu = null },
             sheetState = menuState,
-            containerColor = Color.White,
-            scrimColor = Color(0x4A000000),
-            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+            style = LiquidGlassSheetStyle.FLOATING_ISLAND,
         ) {
             ActionSheetBody(menuText.replace('\n', ' ').ifEmpty { "图片消息" }) {
                 if (menuText.isNotEmpty()) {
@@ -3212,18 +3214,12 @@ fun ChatHome(
                 )
         }
         val pickerSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
+        LiquidGlassModalSheet(
             onDismissRequest = { showAgentSheet = false },
             sheetState = pickerSheetState,
-            containerColor = Color.White,
-            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-            dragHandle = {
-                Box(
-                    Modifier.padding(top = 10.dp, bottom = 6.dp).width(36.dp).height(4.dp).clip(CircleShape).background(Color(0xFFDFE2E9))
-                )
-            }
+            style = LiquidGlassSheetStyle.FLOATING_ISLAND,
         ) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -3251,7 +3247,8 @@ fun ChatHome(
                     Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Brand.Surface)
+                        .background(Color(0x99EEF2FA))
+                        .border(0.75.dp, Color(0xE8FFFFFF), RoundedCornerShape(12.dp))
                         .padding(horizontal = 12.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -3316,7 +3313,12 @@ fun ChatHome(
                             Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
-                                .background(if (sel) Brand.LavenderSoft else Color.Transparent)
+                                .then(
+                                    if (sel) Modifier
+                                        .background(Color(0xCCEEF2FC))
+                                        .border(0.75.dp, Color(0xF0FFFFFF), RoundedCornerShape(14.dp))
+                                    else Modifier
+                                )
                                 .clickable {
                                     showAgentSheet = false
                                     switchAgent(a.id)

@@ -21,6 +21,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -38,7 +39,13 @@ import kotlinx.coroutines.launch
 private const val PREF_OTA_DISMISSED_VER = "ota_dismissed_ver"
 
 @Composable
-fun UpdateTip(api: Api, prefs: SharedPreferences) {
+fun UpdateTip(
+    api: Api,
+    prefs: SharedPreferences,
+    glassBackdrop: LiquidGlassBackdropState? = null,
+    glassScrollTick: (() -> Int)? = null,
+    glassContentVersion: Int = 0,
+) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val ota = AppState.otaState.value
@@ -57,14 +64,27 @@ fun UpdateTip(api: Api, prefs: SharedPreferences) {
         exit = shrinkVertically() + fadeOut()
     ) {
         val m = manifest ?: return@AnimatedVisibility
-        val shape = RoundedCornerShape(12.dp)
+        val shape = RoundedCornerShape(18.dp)
         Column(
             Modifier
                 .fillMaxWidth()
                 .padding(start = 14.dp, end = 14.dp, bottom = 6.dp)
+                .shadow(5.dp, shape, ambientColor = Color(0x141B2550), spotColor = Color(0x1C1B2550))
+                .then(
+                    if (glassBackdrop != null) {
+                        Modifier.liquidGlassSurface(
+                            backdrop = glassBackdrop,
+                            shape = shape,
+                            cornerRadiusDp = 18.dp,
+                            style = LiquidGlassStyle.ISLAND,
+                            scrollTick = glassScrollTick,
+                            contentVersion = glassContentVersion
+                        )
+                    } else {
+                        Modifier.liquidGlassOverlay(shape, 18.dp, LiquidGlassTone.LIGHT)
+                    }
+                )
                 .clip(shape)
-                .background(Brand.LavenderSoft)
-                .border(0.6.dp, Color(0xFFE1E6F5), shape)
         ) {
             Row(
                 Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
@@ -94,12 +114,12 @@ fun UpdateTip(api: Api, prefs: SharedPreferences) {
                         color = Color.White,
                         modifier = Modifier
                             .padding(start = 8.dp)
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(CircleShape)
                             .background(Brand.Navy)
                             .clickable {
                                 scope.launch { AutoUpdater.downloadAndInstall(ctx, api, m) }
                             }
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                            .padding(horizontal = 11.dp, vertical = 4.dp)
                     )
                     Box(
                         Modifier.size(30.dp).clip(CircleShape).clickable {

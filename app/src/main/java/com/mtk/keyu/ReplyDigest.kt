@@ -1,7 +1,9 @@
 package com.mtk.keyu
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -12,6 +14,8 @@ import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -1387,38 +1391,26 @@ internal fun ReplyDigestView(
             }
         }
 
-        // 待决策区：方向 3 · 冰瓷光感（冷雾冰瓷托盘 + 双层白光棱 + 悬浮白瓷片 + 立体陶瓷微标，零操作解释文案）
+        // 待决策区：内透光液态玻璃卡（柔和焦散底光 + 通透玻璃覆盖 + 顶缘弧光 + 双层亮银折棱，零操作解释文案）
         if (digest.decisions.isNotEmpty()) {
-            val trayShape = RoundedCornerShape(22.dp)
-            val innerShape = RoundedCornerShape(21.dp)
-            val trayBg = remember {
-                Brush.linearGradient(
-                    0f to Color(0xFFECEFFA),
-                    0.55f to Color(0xFFF4F6FC),
-                    1f to Color(0xFFEFF2FA)
-                )
-            }
+            val trayShape = RoundedCornerShape(24.dp)
             val chosenCount = digest.decisions.count { picked.containsKey(it.id) }
             Box(
                 Modifier
                     .fillMaxWidth()
                     .padding(top = 2.dp)
                     .shadow(
-                        elevation = 6.dp,
+                        elevation = 10.dp,
                         shape = trayShape,
-                        ambientColor = Color(0x181B2550),
-                        spotColor = Color(0x221B2550)
+                        ambientColor = Color(0x1A1B2550),
+                        spotColor = Color(0x241B2550)
                     )
+                    .liquidGlassCausticTray(trayShape, 24.dp)
                     .clip(trayShape)
-                    .background(trayBg)
-                    .border(0.75.dp, Color(0x161B2550), trayShape)
             ) {
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .padding(0.75.dp)
-                        .clip(innerShape)
-                        .border(1.dp, Color(0xEBFFFFFF), innerShape)
                         .padding(horizontal = 12.dp, vertical = 13.dp)
                 ) {
                     Row(
@@ -1450,8 +1442,9 @@ internal fun ReplyDigestView(
                                 ),
                                 modifier = Modifier
                                     .clip(CircleShape)
-                                    .background(Color(0xD9FFFFFF))
-                                    .border(0.5.dp, Color(0x141B2550), CircleShape)
+                                    .background(Color(0xA8FFFFFF))
+                                    .border(0.75.dp, Color(0xE0FFFFFF), CircleShape)
+                                    .border(0.5.dp, Color(0x181B2550), CircleShape)
                                     .padding(horizontal = 8.dp, vertical = 2.dp)
                             )
                         }
@@ -1584,49 +1577,67 @@ private fun DecisionOptionCard(
     modifier: Modifier = Modifier,
 ) {
     val isRec = opt.recommended
-    val tileShape = RoundedCornerShape(15.dp)
-
-    val tileBg = remember(selected, isRec) {
-        when {
-            selected -> Brush.linearGradient(listOf(Color(0xFF1A2347), Color(0xFF2D3F82)))
-            isRec -> Brush.linearGradient(0f to Color.White, 0.62f to Color(0xFFF5F7FF), 1f to Color(0xFFE8EDFE))
-            else -> Brush.verticalGradient(listOf(Color.White, Color(0xFFFAFBFD)))
+    val tileShape = RoundedCornerShape(16.dp)
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.985f else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 620f),
+        label = "decisionTileScale"
+    )
+    val sweep = remember { Animatable(0f) }
+    var prevSelected by remember { mutableStateOf(selected) }
+    LaunchedEffect(selected) {
+        if (selected && !prevSelected) {
+            sweep.snapTo(0f)
+            sweep.animateTo(1f, tween(520, easing = FastOutSlowInEasing))
+        } else if (!selected) {
+            sweep.snapTo(0f)
         }
+        prevSelected = selected
     }
-    val borderWidth = if (selected) 0.8.dp else 1.dp
-    val borderColor = when {
-        selected -> Color(0x33FFFFFF)
-        isRec -> Color(0x382B4BE6)
-        else -> Color(0xF5FFFFFF)
-    }
+
     val shadowElev = when {
-        selected -> 6.dp
-        isRec -> 4.dp
-        else -> 2.5.dp
+        selected -> 8.dp
+        isRec -> 4.5.dp
+        else -> 3.dp
     }
     val ambientTint = when {
-        selected -> Color(0x2E1A2347)
+        selected -> Color(0x301A2347)
         isRec -> Color(0x1C2B4BE6)
         else -> Color(0x121B2550)
     }
     val spotTint = when {
-        selected -> Color(0x3D1A2347)
+        selected -> Color(0x401A2347)
         isRec -> Color(0x282B4BE6)
         else -> Color(0x1A1B2550)
     }
 
     Box(
         modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .shadow(
                 elevation = shadowElev,
                 shape = tileShape,
                 ambientColor = ambientTint,
                 spotColor = spotTint
             )
+            .liquidGlassDecisionTile(
+                shape = tileShape,
+                cornerRadiusDp = 16.dp,
+                selected = selected,
+                recommended = isRec,
+                sweepProgress = sweep.value,
+            )
             .clip(tileShape)
-            .background(tileBg)
-            .border(borderWidth, borderColor, tileShape)
-            .clickable(onClick = onClick)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
     ) {
         Row(
             Modifier
@@ -1711,7 +1722,8 @@ private fun DecisionOptionCard(
                     softWrap = false,
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(if (selected) Color(0x2EFFFFFF) else Color(0x1A2B4BE6))
+                        .background(if (selected) Color(0x2EFFFFFF) else Color(0xC2FFFFFF))
+                        .border(0.75.dp, if (selected) Color(0x4DFFFFFF) else Color(0x382B4BE6), CircleShape)
                         .padding(horizontal = 7.5.dp, vertical = 3.dp)
                 )
             }
@@ -1818,29 +1830,39 @@ private fun ReplyDigestSheet(
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
         LightDialogSystemBars()
+        ApplyDialogWindowBlur(blurBehindDp = 13.dp)
+        val ctx = LocalContext.current
+        val hasWindowBlur = remember(ctx) { supportsDialogWindowBlur(ctx) }
         val dragRatio = (dragOffsetPx / maxSlidePx).coerceIn(0f, 1f)
-        val scrimAlpha = (0.36f * enterAnim.value * (1f - dragRatio)).coerceIn(0f, 0.40f)
+        val scrimColor = if (hasWindowBlur) {
+            Color(0xFF121930).copy(alpha = (0.22f * enterAnim.value * (1f - dragRatio)).coerceIn(0f, 0.24f))
+        } else {
+            Color.Black.copy(alpha = (0.36f * enterAnim.value * (1f - dragRatio)).coerceIn(0f, 0.40f))
+        }
         val sheetTranslateY = ((1f - enterAnim.value) * maxSlidePx + dragOffsetPx).coerceAtLeast(0f)
+        val sheetShape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
 
         Box(
             Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = scrimAlpha))
+                .background(scrimColor)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = { dismissSmooth() }
                 )
         ) {
-            // 约 78% 屏高：顶部留足单手可点遮罩区，无顶部菜单与章节分类，直接杂志留白精排全文阅读
+            // 约 78% 屏高：顶部液态玻璃光棱帽 + 杂志留白高对比白纸芯
             Column(
                 Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
+                    .padding(horizontal = 6.dp)
                     .fillMaxHeight(0.78f)
                     .offset { IntOffset(0, sheetTranslateY.roundToInt()) }
-                    .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
-                    .background(Color.White)
+                    .shadow(16.dp, sheetShape, ambientColor = Color(0x22141C3A), spotColor = Color(0x2E141C3A))
+                    .liquidGlassSheetShell(sheetShape, 26.dp, tallReader = true)
+                    .clip(sheetShape)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -1865,10 +1887,10 @@ private fun ReplyDigestSheet(
                 ) {
                     Box(
                         Modifier
-                            .width(36.dp)
+                            .width(38.dp)
                             .height(4.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFFDCE0E9))
+                            .background(Color(0x301B2550))
                     )
                 }
 
@@ -2042,14 +2064,22 @@ internal fun TaskOriginDetailSheet(
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
         LightDialogSystemBars()
+        ApplyDialogWindowBlur(blurBehindDp = 13.dp)
+        val ctx = LocalContext.current
+        val hasWindowBlur = remember(ctx) { supportsDialogWindowBlur(ctx) }
         val dragRatio = (dragOffsetPx / maxSlidePx).coerceIn(0f, 1f)
-        val scrimAlpha = (0.36f * enterAnim.value * (1f - dragRatio)).coerceIn(0f, 0.40f)
+        val scrimColor = if (hasWindowBlur) {
+            Color(0xFF121930).copy(alpha = (0.22f * enterAnim.value * (1f - dragRatio)).coerceIn(0f, 0.24f))
+        } else {
+            Color.Black.copy(alpha = (0.36f * enterAnim.value * (1f - dragRatio)).coerceIn(0f, 0.40f))
+        }
         val sheetTranslateY = ((1f - enterAnim.value) * maxSlidePx + dragOffsetPx).coerceAtLeast(0f)
+        val sheetShape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
 
         Box(
             Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = scrimAlpha))
+                .background(scrimColor)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -2060,10 +2090,12 @@ internal fun TaskOriginDetailSheet(
                 Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
+                    .padding(horizontal = 6.dp)
                     .fillMaxHeight(0.78f)
                     .offset { IntOffset(0, sheetTranslateY.roundToInt()) }
-                    .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
-                    .background(Color.White)
+                    .shadow(16.dp, sheetShape, ambientColor = Color(0x22141C3A), spotColor = Color(0x2E141C3A))
+                    .liquidGlassSheetShell(sheetShape, 26.dp, tallReader = true)
+                    .clip(sheetShape)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -2087,10 +2119,10 @@ internal fun TaskOriginDetailSheet(
                 ) {
                     Box(
                         Modifier
-                            .width(36.dp)
+                            .width(38.dp)
                             .height(4.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFFDCE0E9))
+                            .background(Color(0x301B2550))
                     )
                 }
 

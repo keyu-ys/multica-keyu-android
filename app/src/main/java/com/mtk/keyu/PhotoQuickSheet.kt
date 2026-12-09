@@ -114,17 +114,12 @@ fun PhotoQuickSheet(
         recent = if (access == PhotoAccess.NONE) emptyList() else withContext(Dispatchers.IO) { queryRecentImages(ctx) }
     }
 
-    ModalBottomSheet(
+    LiquidGlassModalSheet(
         onDismissRequest = { onDone(picked.toList()) },
         sheetState = sheetState,
-        containerColor = Color.White,
-        scrimColor = Color(0x33000000),
-        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
-        dragHandle = {
-            Box(Modifier.padding(top = 10.dp, bottom = 8.dp).width(36.dp).height(4.dp).clip(CircleShape).background(Color(0xFFDFE2E9)))
-        }
+        style = LiquidGlassSheetStyle.FLOATING_ISLAND,
     ) {
-        Column(Modifier.fillMaxWidth().padding(bottom = 22.dp)) {
+        Column(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 16.dp)) {
             if (recent.isNotEmpty() || access == PhotoAccess.PARTIAL) {
                 Row(
                     Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 8.dp),
