@@ -207,7 +207,7 @@ fun RichFenceCard(kind: String, body: String, title: String?) {
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
             )
             if (showSource) {
-                val copyTint = if (copied) Brand.Success else Brand.InkSoft
+                val copyTint = if (copied) Brand.Navy else Brand.InkSoft
                 Box(
                     Modifier
                         .size(28.dp)
@@ -345,7 +345,7 @@ fun RichFenceCard(kind: String, body: String, title: String?) {
                         }) {
                             AppIcons.CodeBrackets(if (showSource) Brand.Navy else Brand.InkSoft, 18.dp)
                         }
-                        val copyTint = if (copied) Brand.Success else Brand.InkSoft
+                        val copyTint = if (copied) Brand.Navy else Brand.InkSoft
                         IconButton(onClick = {
                             view.tickHaptic()
                             (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText(kind, body))

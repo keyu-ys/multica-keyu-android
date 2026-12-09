@@ -249,7 +249,7 @@ fun SettingsScreen(
                     fontSize = 12.5.sp,
                     color = when {
                         resultError -> Brand.Danger
-                        result.contains("已发送") || result.contains("已保存") -> Brand.Success
+                        result.contains("已发送") || result.contains("已保存") -> Brand.Navy
                         else -> Brand.Muted
                     },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp)

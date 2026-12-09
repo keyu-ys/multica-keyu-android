@@ -1356,10 +1356,10 @@ private fun PromptReaderDialog(
                     if (copied) "已复制" else "复制",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
-                    color = if (copied) Brand.Success else Brand.Navy,
+                    color = if (copied) Color.White else Brand.Navy,
                     modifier = Modifier
                         .clip(RoundedCornerShape(9.dp))
-                        .background(if (copied) Brand.SuccessSoft else Brand.LavenderSoft)
+                        .background(if (copied) Brand.Navy else Brand.LavenderSoft)
                         .clickable {
                             (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
                                 .setPrimaryClip(ClipData.newPlainText("instructions", prompt))

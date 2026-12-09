@@ -466,7 +466,7 @@ private fun CodeBlock(block: MdBlock.Code) {
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-            val tint = if (codeCopied) Brand.Success else Brand.InkSoft
+            val tint = if (codeCopied) Brand.Navy else Brand.InkSoft
             Box(
                 Modifier
                     .size(28.dp)
@@ -577,7 +577,7 @@ private fun MdTable(t: MdBlock.Table) {
                             style = TextStyle(fontSize = 12.sp, color = Brand.Subtle, fontFeatureSettings = "tnum")
                         )
                         Spacer(Modifier.width(8.dp))
-                        val copyTint = if (copied) Brand.Success else Brand.Ink
+                        val copyTint = if (copied) Brand.Navy else Brand.Ink
                         IconButton(
                             onClick = {
                                 view.tickHaptic()

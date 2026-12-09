@@ -5286,7 +5286,7 @@ private fun IssueRightDrawer(
                                 Modifier
                                     .weight(1f)
                                     .clip(RoundedCornerShape(11.dp))
-                                    .background(if (copiedUrl) Brand.SuccessSoft else Color(0xFFF4F5FA))
+                                    .background(if (copiedUrl) Brand.LavenderSoft else Color(0xFFF4F5FA))
                                     .clickable {
                                         val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                                         cm.setPrimaryClip(android.content.ClipData.newPlainText("issue_link", issueUrl))
@@ -5296,7 +5296,7 @@ private fun IssueRightDrawer(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    val linkTint = if (copiedUrl) Brand.Success else Brand.Ink
+                                    val linkTint = if (copiedUrl) Brand.Navy else Brand.Ink
                                     if (copiedUrl) AppIcons.Check(linkTint, 14.dp) else AppIcons.LinkChain(linkTint, 15.dp)
                                     Spacer(Modifier.width(6.dp))
                                     Text(

@@ -98,7 +98,7 @@ fun MicroToastHost(modifier: Modifier = Modifier) {
             val msg = current ?: return@AnimatedVisibility
             val iconTint = when {
                 msg.danger -> Color(0xFFFF7B72)
-                msg.icon == MicroToastIcon.CHECK -> Color(0xFF4ADE80)
+                msg.icon == MicroToastIcon.CHECK -> Color.White
                 else -> Brand.Lavender
             }
             Row(

@@ -1436,7 +1436,7 @@ private fun SendConfirmSheet(
                     (channel == FloatChannel.CHAT || targetIssueId.isNotEmpty())
                 val btnBg by animateColorAsState(
                     targetValue = when {
-                        sentDone -> Brand.Success
+                        sentDone -> Brand.Navy
                         !canSendNow && !sending -> Color(0xFFD7DAE2)
                         else -> Brand.Ink
                     },
@@ -1737,7 +1737,7 @@ private fun TopStatusBanner(title: String, subtitle: String, onDone: () -> Unit)
                     .padding(horizontal = 15.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(Modifier.size(8.dp).background(Brand.Success, CircleShape))
+                Box(Modifier.size(8.dp).background(Brand.Lavender, CircleShape))
                 Spacer(Modifier.width(10.dp))
                 Text(
                     title,

@@ -210,7 +210,7 @@ fun FilePreviewDialog(api: Api, att: Att, file: File, kind: PreviewKind, onDismi
                         copied = true
                         AppState.showToast("已复制")
                     }, modifier = Modifier.size(40.dp)) {
-                        if (copied) AppIcons.Check(Brand.Success, 16.dp) else AppIcons.CopyDoc(Brand.InkSoft, 18.dp)
+                        if (copied) AppIcons.Check(Brand.Navy, 16.dp) else AppIcons.CopyDoc(Brand.InkSoft, 18.dp)
                     }
                 }
                 IconButton(onClick = {

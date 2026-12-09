@@ -3757,7 +3757,7 @@ fun MessageRow(
                     horizontalArrangement = Arrangement.spacedBy(18.dp)
                 ) {
                     val msgView = LocalView.current
-                    val copyTint = if (copied) Brand.Success else Brand.Subtle
+                    val copyTint = if (copied) Brand.Navy else Brand.Subtle
                     Row(
                         Modifier.pressOutset(6.dp, 4.dp, RoundedCornerShape(6.dp)) {
                             msgView.tickHaptic()
@@ -3770,7 +3770,12 @@ fun MessageRow(
                     ) {
                         if (copied) AppIcons.Check(copyTint, 13.dp) else AppIcons.CopyDoc(copyTint, 13.dp)
                         Spacer(Modifier.width(4.dp))
-                        Text(if (copied) "已复制" else "复制", fontSize = 11.5.sp, color = copyTint)
+                        Text(
+                            if (copied) "已复制" else "复制",
+                            fontSize = 11.5.sp,
+                            fontWeight = if (copied) FontWeight.Medium else FontWeight.Normal,
+                            color = copyTint
+                        )
                     }
                     if (onShare != null) {
                         Row(
