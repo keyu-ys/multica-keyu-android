@@ -81,16 +81,35 @@ fun UnifiedComposerCapsule(
     canSend: Boolean,
     sending: Boolean,
     onSendClick: () -> Unit,
-    bottomPadding: Dp = 8.dp
+    bottomPadding: Dp = 8.dp,
+    glassBackdrop: LiquidGlassBackdropState? = null,
+    glassScrollTick: (() -> Int)? = null,
+    glassContentVersion: Int = 0,
 ) {
     Column(
         Modifier
             .fillMaxWidth()
             .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = bottomPadding)
-            .shadow(3.5.dp, RoundedCornerShape(26.dp), ambientColor = Brand.CardAmbient, spotColor = Brand.CardSpot)
-            .clip(RoundedCornerShape(26.dp))
-            .background(Color.White)
-            .border(0.6.dp, Color(0x1A1B2550), RoundedCornerShape(26.dp))
+            .then(
+                if (glassBackdrop != null) {
+                    Modifier
+                        .shadow(8.dp, RoundedCornerShape(26.dp), ambientColor = Color(0x1E1B2550), spotColor = Color(0x281B2550))
+                        .liquidGlassSurface(
+                            backdrop = glassBackdrop,
+                            shape = RoundedCornerShape(26.dp),
+                            cornerRadiusDp = 26.dp,
+                            style = LiquidGlassStyle.CAPSULE,
+                            scrollTick = glassScrollTick,
+                            contentVersion = glassContentVersion
+                        )
+                } else {
+                    Modifier
+                        .shadow(3.5.dp, RoundedCornerShape(26.dp), ambientColor = Brand.CardAmbient, spotColor = Brand.CardSpot)
+                        .clip(RoundedCornerShape(26.dp))
+                        .background(Color.White)
+                        .border(0.6.dp, Color(0x1A1B2550), RoundedCornerShape(26.dp))
+                }
+            )
             .clickable(
                 enabled = enabled,
                 interactionSource = remember { MutableInteractionSource() },
@@ -181,7 +200,7 @@ fun UnifiedComposerCapsule(
                     if (value.text.isEmpty()) {
                         Text(
                             placeholder,
-                            color = Brand.Subtle,
+                            color = if (glassBackdrop != null) Color(0xFF565E73) else Brand.Subtle,
                             fontSize = 15.5.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis

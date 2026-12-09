@@ -87,6 +87,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -1906,67 +1907,63 @@ fun ChatHome(
                     )
                 }
             } else {
-            Column(Modifier.fillMaxSize().background(Brand.CanvasChat)) {
-            // 第二层（方案 A 双胶囊）：左切智能体，右看状态并直达轻量基础设置
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    Modifier
-                        .weight(1f, fill = false)
-                        .height(32.dp)
-                        .shadow(2.dp, CircleShape, ambientColor = Brand.CardAmbient, spotColor = Brand.CardSpot)
-                        .clip(CircleShape)
-                        .background(Color.White)
-                        .border(0.5.dp, Color(0x10181E3E), CircleShape)
-                        .clickable { dismissKeyboard(); showAgentSheet = true }
-                        .padding(start = 5.dp, end = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    AgentAvatar(
-                        agent = currentAgent,
-                        fallbackName = currentAgent?.name ?: "M",
-                        size = 22.dp,
-                        badgeSurfaceColor = Color.White
-                    )
-                    Spacer(Modifier.width(7.dp))
-                    Text(
-                        agentName,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = Brand.InkSoft,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    Spacer(Modifier.width(2.dp))
-                    Icon(Icons.Default.KeyboardArrowDown, null, tint = Brand.Subtle, modifier = Modifier.size(16.dp))
-                }
-                if (currentAgent != null) {
-                    Spacer(Modifier.width(8.dp))
-                    val curRt = runtimes.firstOrNull { it.id == currentAgent.runtimeId }
-                    AgentSettingsIconButton(
-                        agent = currentAgent,
-                        runtime = curRt,
-                        onClick = {
-                            dismissKeyboard()
-                            settingsAgentId = currentAgent.id
-                        }
-                    )
+            val chatBackdrop = rememberLiquidGlassBackdrop()
+            val chatDensity = LocalDensity.current
+            var chatTopBarPx by remember { mutableIntStateOf(with(chatDensity) { 44.dp.roundToPx() }) }
+            var chatBottomBarPx by remember { mutableIntStateOf(with(chatDensity) { 86.dp.roundToPx() }) }
+            val chatTopBarDp = with(chatDensity) { chatTopBarPx.toDp() }
+            val chatBottomBarDp = with(chatDensity) { chatBottomBarPx.toDp() }
+            val chatGlassTick = { listState.firstVisibleItemIndex * 10000 + listState.firstVisibleItemScrollOffset }
+            val chatGlassVer = msgs.size * 31 + (liveTaskMsgs.lastOrNull()?.content?.length ?: 0) +
+                (if (waiting) 7 else 0) + (if (pendingLocalMsg != null) 13 else 0)
+
+            val queuedMsgIds = remember(pendingTask) {
+                pendingTask?.queuedTasks?.mapNotNull { it.messageId.takeIf { id -> id.isNotEmpty() } }?.toSet().orEmpty()
+            }
+            val visibleMsgs = remember(msgs, queuedMsgIds, pendingLocalMsg) {
+                val base = msgs.filterNot { it.isHiddenSystemMsg || (queuedMsgIds.isNotEmpty() && it.id in queuedMsgIds) }
+                val local = pendingLocalMsg
+                if (local != null) base + local else base
+            }
+            val headerOffset = if (hasMoreOlder || loadingOlder) 1 else 0
+            val chatChapters = remember(visibleMsgs, agentName, currentAgent?.avatarUrl, userName, userAvatar) {
+                buildChatChapters(
+                    msgs = visibleMsgs,
+                    agentName = agentName,
+                    agentAvatarUrl = currentAgent?.avatarUrl,
+                    userName = userName,
+                    userAvatarUrl = userAvatar,
+                )
+            }
+            val currentChatChapterIdx by remember(chatChapters, headerOffset) {
+                derivedStateOf {
+                    if (chatChapters.isEmpty()) 0
+                    else {
+                        val topMsgIdx = (listState.firstVisibleItemIndex - headerOffset).coerceAtLeast(0)
+                        val hit = chatChapters.indexOfLast { it.targetIndex <= topMsgIdx }
+                        if (hit >= 0) hit else 0
+                    }
                 }
             }
-            // 更新提示：一行 tips，按周期触发、会自动收起（与侧边栏下载图标并存）
-            UpdateTip(api, prefs)
-            // 消息区（轻点空白/对话区或拖拽列表时立即收起键盘，不拦截链接/图片/按钮与长按选择）
+            var flashMsgId by remember(sessionId) { mutableStateOf<String?>(null) }
+            LaunchedEffect(flashMsgId) {
+                if (flashMsgId != null) {
+                    delay(1200L)
+                    flashMsgId = null
+                }
+            }
+            val chatListSettled = sessionId.isEmpty() || listSettledForSession == sessionId
+            val chatListReady = chatListSettled && !sessionCurtain
+            val showBackToBottom = chatListReady && !isAtBottom && (msgs.isNotEmpty() || waiting)
+            val botView = LocalView.current
+
+            Box(Modifier.fillMaxSize().background(Brand.CanvasChat)) {
+            // Layer 0：底层通栏滚动内容（液态玻璃采样源，严禁包裹玻璃悬浮件防递归）
             Box(
                 Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
+                    .fillMaxSize()
+                    .background(Brand.CanvasChat)
+                    .liquidGlassBackdropSource(chatBackdrop)
                     .pointerInput(Unit) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -1997,7 +1994,7 @@ fun ChatHome(
                         visible = showFallbackSkeleton,
                         enter = fadeIn(tween(120)),
                         exit = fadeOut(tween(150)),
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier.fillMaxSize().padding(top = chatTopBarDp, bottom = chatBottomBarDp)
                     ) {
                         ChatSyncSkeleton()
                     }
@@ -2006,6 +2003,7 @@ fun ChatHome(
                         Box(
                             Modifier
                                 .fillMaxSize()
+                                .padding(top = chatTopBarDp, bottom = chatBottomBarDp)
                                 .drawBehind {
                                     drawRect(
                                         brush = Brush.radialGradient(
@@ -2028,43 +2026,6 @@ fun ChatHome(
                         }
                     }
                 } else {
-                    val queuedMsgIds = remember(pendingTask) {
-                        pendingTask?.queuedTasks?.mapNotNull { it.messageId.takeIf { id -> id.isNotEmpty() } }?.toSet().orEmpty()
-                    }
-                    val visibleMsgs = remember(msgs, queuedMsgIds, pendingLocalMsg) {
-                        val base = msgs.filterNot { it.isHiddenSystemMsg || (queuedMsgIds.isNotEmpty() && it.id in queuedMsgIds) }
-                        val local = pendingLocalMsg
-                        if (local != null) base + local else base
-                    }
-                    val headerOffset = if (hasMoreOlder || loadingOlder) 1 else 0
-                    val chatChapters = remember(visibleMsgs, agentName, currentAgent?.avatarUrl, userName, userAvatar) {
-                        buildChatChapters(
-                            msgs = visibleMsgs,
-                            agentName = agentName,
-                            agentAvatarUrl = currentAgent?.avatarUrl,
-                            userName = userName,
-                            userAvatarUrl = userAvatar,
-                        )
-                    }
-                    val currentChatChapterIdx by remember(chatChapters, headerOffset) {
-                        derivedStateOf {
-                            if (chatChapters.isEmpty()) 0
-                            else {
-                                val topMsgIdx = (listState.firstVisibleItemIndex - headerOffset).coerceAtLeast(0)
-                                val hit = chatChapters.indexOfLast { it.targetIndex <= topMsgIdx }
-                                if (hit >= 0) hit else 0
-                            }
-                        }
-                    }
-                    var flashMsgId by remember(sessionId) { mutableStateOf<String?>(null) }
-                    LaunchedEffect(flashMsgId) {
-                        if (flashMsgId != null) {
-                            delay(1200L)
-                            flashMsgId = null
-                        }
-                    }
-                    val chatListSettled = sessionId.isEmpty() || listSettledForSession == sessionId
-                    val chatListReady = chatListSettled && !sessionCurtain
                     val chatListAlpha by animateFloatAsState(
                         targetValue = if (chatListSettled) 1f else 0f,
                         animationSpec = tween(durationMillis = if (chatListSettled && !sessionCurtain) 140 else 0),
@@ -2077,7 +2038,7 @@ fun ChatHome(
                             .nestedScroll(dismissOnScroll),
                         state = listState,
                         verticalArrangement = Arrangement.spacedBy(16.dp),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 14.dp)
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = chatTopBarDp + 10.dp, bottom = chatBottomBarDp + 10.dp)
                     ) {
                         if (hasMoreOlder || loadingOlder) {
                             item(key = "load_older_chat") {
@@ -2148,86 +2109,37 @@ fun ChatHome(
                         // 底部锚点：保证长回复/流式回复始终可准确滚动到最底端
                         item(key = "bottom_anchor") { Spacer(Modifier.height(1.dp)) }
                     }
+                }
 
-                    if (chatListReady && listState.canScrollBackward) {
-                        Box(
-                            Modifier
-                                .align(Alignment.TopCenter)
-                                .fillMaxWidth()
-                                .height(14.dp)
-                                .background(Brush.verticalGradient(listOf(Brand.CanvasChat, Color.Transparent)))
-                        )
-                    }
+                // 方案 2：带未读会话首帧直接以纯白极简流光骨架承接，待最新消息贴底就绪后 190ms 柔和淡出
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = sessionCurtain,
+                    enter = EnterTransition.None,
+                    exit = fadeOut(tween(190)),
+                    modifier = Modifier.matchParentSize().padding(top = chatTopBarDp, bottom = chatBottomBarDp)
+                ) {
+                    ChatSyncSkeleton()
+                }
+            }
 
-                    val botView = LocalView.current
-                    val showBackToBottom = chatListReady && !isAtBottom && (msgs.isNotEmpty() || waiting)
-                    // 未在底部时，正文在输入框上方渐隐，居中的「回到底部」按钮落在淡出区里，不再压字
-                    val fadeAlpha by animateFloatAsState(
-                        targetValue = if (showBackToBottom) 1f else 0f,
-                        animationSpec = tween(if (showBackToBottom) 200 else 0),
-                        label = "bottomFade"
-                    )
-                    if (chatListReady && fadeAlpha > 0f) {
-                        Box(
-                            Modifier
-                                .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                                .height(64.dp)
-                                .graphicsLayer { alpha = fadeAlpha }
-                                .background(Brush.verticalGradient(0f to Brand.CanvasChat.copy(alpha = 0f), 0.62f to Brand.CanvasChat, 1f to Brand.CanvasChat))
-                        )
+            // 右侧目录细条（Layer 0 之上的兄弟节点，避免与顶/底液态玻璃栏重叠）
+            if (!(loadingSession && msgs.isEmpty() && pendingLocalMsg == null) && !(msgs.isEmpty() && pendingLocalMsg == null && !waiting)) {
+                val chatCanScroll by remember {
+                    derivedStateOf {
+                        listState.canScrollForward || listState.canScrollBackward
                     }
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = showBackToBottom,
-                        enter = fadeIn(tween(180)) + slideInVertically(spring(dampingRatio = 0.8f, stiffness = 480f)) { it / 2 },
-                        exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { it / 2 },
-                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp)
-                    ) {
-                        Row(
-                            Modifier
-                                .animateContentSize(spring(dampingRatio = 0.82f, stiffness = 480f))
-                                .height(36.dp)
-                                .shadow(4.dp, RoundedCornerShape(18.dp), ambientColor = Color(0x1E0C0D10), spotColor = Color(0x280C0D10))
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(if (hasNewBelow) Brand.Ink else Color.White)
-                                .then(if (!hasNewBelow) Modifier.border(0.6.dp, Brand.Border, RoundedCornerShape(18.dp)) else Modifier)
-                                .clickable {
-                                    botView.tickHaptic()
-                                    hasNewBelow = false
-                                    scope.launch { scrollToBottom(animate = true) }
-                                }
-                                .padding(horizontal = if (hasNewBelow) 13.dp else 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                Icons.Default.KeyboardArrowDown,
-                                "回到底部",
-                                tint = if (hasNewBelow) Color.White else Brand.Ink,
-                                modifier = Modifier.size(if (hasNewBelow) 16.dp else 20.dp)
-                            )
-                            if (hasNewBelow) {
-                                Text("有新消息", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
-                            }
-                        }
+                }
+                val chatBezelSettled by remember {
+                    derivedStateOf {
+                        pagerState.currentPage == 0 &&
+                            !pagerState.isScrollInProgress &&
+                            abs(pagerState.currentPageOffsetFraction) < 0.004f &&
+                            drawer.targetValue != DrawerValue.Open &&
+                            drawer.currentValue != DrawerValue.Open &&
+                            !spaceOpen
                     }
-
-                    // 右侧目录细条：主动发起 >= 2 轮且超出一屏可滚动时显现，轻点弹目录、按住或上下拖进鱼眼雷达（明显向左滑 >20dp 才切工作页）
-                    val chatCanScroll by remember {
-                        derivedStateOf {
-                            listState.canScrollForward || listState.canScrollBackward
-                        }
-                    }
-                    val chatBezelSettled by remember {
-                        derivedStateOf {
-                            pagerState.currentPage == 0 &&
-                                !pagerState.isScrollInProgress &&
-                                abs(pagerState.currentPageOffsetFraction) < 0.004f &&
-                                drawer.targetValue != DrawerValue.Open &&
-                                drawer.currentValue != DrawerValue.Open &&
-                                !spaceOpen
-                        }
-                    }
+                }
+                Box(Modifier.fillMaxSize().padding(top = chatTopBarDp, bottom = chatBottomBarDp)) {
                     TimelineRadarOverlay(
                         chapters = chatChapters,
                         currentChapterIndex = currentChatChapterIdx,
@@ -2248,25 +2160,146 @@ fun ChatHome(
                         }
                     )
                 }
-
-                // 方案 2：带未读会话首帧直接以纯白极简流光骨架承接，待最新消息贴底就绪后 190ms 柔和淡出
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = sessionCurtain,
-                    enter = EnterTransition.None,
-                    exit = fadeOut(tween(190)),
-                    modifier = Modifier.matchParentSize()
-                ) {
-                    ChatSyncSkeleton()
-                }
             }
 
-            // 底部统一输入区：导航栏与软键盘 inset 合并，杜绝双边距与跳动
+            // Layer 1：顶部液态玻璃栏（智能体切换双胶囊 + 更新轻提示）
             Column(
                 Modifier
+                    .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .background(Color.White)
+                    .onSizeChanged { chatTopBarPx = it.height }
+            ) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .liquidGlassSurface(
+                            backdrop = chatBackdrop,
+                            shape = RectangleShape,
+                            cornerRadiusDp = 0.dp,
+                            style = LiquidGlassStyle.TOP_BAR,
+                            scrollTick = chatGlassTick,
+                            contentVersion = chatGlassVer
+                        )
+                        .padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        Modifier
+                            .weight(1f, fill = false)
+                            .height(32.dp)
+                            .shadow(2.dp, CircleShape, ambientColor = Brand.CardAmbient, spotColor = Brand.CardSpot)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.88f))
+                            .border(0.6.dp, Color(0x181B2550), CircleShape)
+                            .clickable { dismissKeyboard(); showAgentSheet = true }
+                            .padding(start = 5.dp, end = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        AgentAvatar(
+                            agent = currentAgent,
+                            fallbackName = currentAgent?.name ?: "M",
+                            size = 22.dp,
+                            badgeSurfaceColor = Color.White
+                        )
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            agentName,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Brand.InkSoft,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Spacer(Modifier.width(2.dp))
+                        Icon(Icons.Default.KeyboardArrowDown, null, tint = Brand.Subtle, modifier = Modifier.size(16.dp))
+                    }
+                    if (currentAgent != null) {
+                        Spacer(Modifier.width(8.dp))
+                        val curRt = runtimes.firstOrNull { it.id == currentAgent.runtimeId }
+                        AgentSettingsIconButton(
+                            agent = currentAgent,
+                            runtime = curRt,
+                            onClick = {
+                                dismissKeyboard()
+                                settingsAgentId = currentAgent.id
+                            }
+                        )
+                    }
+                }
+                // 更新提示：一行 tips，按周期触发、会自动收起（与侧边栏下载图标并存）
+                UpdateTip(api, prefs)
+            }
+
+            // Layer 2：底部悬浮液态玻璃区（透明露底，导航栏与软键盘 inset 合并，杜绝双边距与跳动）
+            Column(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
                     .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
             ) {
+                // 居中液态玻璃「回到底部」圆钮（位于 bottomBarHeightPx 测量之外，显隐时不抖动列表边距）
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showBackToBottom,
+                    enter = fadeIn(tween(180)) + slideInVertically(spring(dampingRatio = 0.8f, stiffness = 480f)) { it / 2 },
+                    exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { it / 2 },
+                    modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 10.dp)
+                ) {
+                    Row(
+                        Modifier
+                            .animateContentSize(spring(dampingRatio = 0.82f, stiffness = 480f))
+                            .height(36.dp)
+                            .shadow(
+                                elevation = if (hasNewBelow) 6.dp else 8.dp,
+                                shape = RoundedCornerShape(18.dp),
+                                ambientColor = Color(0x1E1B2550),
+                                spotColor = Color(0x281B2550)
+                            )
+                            .then(
+                                if (hasNewBelow) {
+                                    Modifier
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .background(Brand.Ink)
+                                        .border(0.8.dp, Color(0x38FFFFFF), RoundedCornerShape(18.dp))
+                                } else {
+                                    Modifier.liquidGlassSurface(
+                                        backdrop = chatBackdrop,
+                                        shape = RoundedCornerShape(18.dp),
+                                        cornerRadiusDp = 18.dp,
+                                        style = LiquidGlassStyle.ORB,
+                                        scrollTick = chatGlassTick,
+                                        contentVersion = chatGlassVer
+                                    )
+                                }
+                            )
+                            .clickable {
+                                botView.tickHaptic()
+                                hasNewBelow = false
+                                scope.launch { scrollToBottom(animate = true) }
+                            }
+                            .padding(horizontal = if (hasNewBelow) 13.dp else 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.KeyboardArrowDown,
+                            "回到底部",
+                            tint = if (hasNewBelow) Color.White else Brand.Ink,
+                            modifier = Modifier.size(if (hasNewBelow) 16.dp else 20.dp)
+                        )
+                        if (hasNewBelow) {
+                            Text("有新消息", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .onSizeChanged { chatBottomBarPx = it.height }
+                ) {
                 if (status.isNotEmpty()) {
                     Text(
                         status,
@@ -2744,13 +2777,17 @@ fun ChatHome(
                             }
                         }
                     },
-                    bottomPadding = if (!imeVisible && sessions.isNotEmpty()) 2.dp else 8.dp
+                    bottomPadding = if (!imeVisible && sessions.isNotEmpty()) 2.dp else 8.dp,
+                    glassBackdrop = chatBackdrop,
+                    glassScrollTick = chatGlassTick,
+                    glassContentVersion = chatGlassVer
                 )
                 if (!imeVisible && sessions.isNotEmpty()) {
                     ComposerPullHandle(dragging = spaceDragging) {
                         pullView.tickHaptic()
                         openSpaceDeck()
                     }
+                }
                 }
                 }
             }

@@ -77,6 +77,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -2606,12 +2607,71 @@ fun IssueScreen(
         label = "rt_recess"
     )
     val recessP = maxOf(deckP, rtDepthP * 0.72f)
+    val workBackdrop = rememberLiquidGlassBackdrop()
+    val workDensity = LocalDensity.current
+    var workTopBarPx by remember { mutableIntStateOf(with(workDensity) { 92.dp.roundToPx() }) }
+    var workBottomBarPx by remember { mutableIntStateOf(with(workDensity) { 86.dp.roundToPx() }) }
+    val workTopBarDp = with(workDensity) { workTopBarPx.toDp() }
+    val workBottomBarDp = with(workDensity) { workBottomBarPx.toDp() }
+    val workGlassTick = { listState.firstVisibleItemIndex * 10000 + listState.firstVisibleItemScrollOffset }
+    val workGlassVer = allWithLocal.size * 31 + activeTasks.size * 7 + (if (pendingLocalComment != null) 13 else 0) +
+        (liveMsgsByTask.values.flatten().lastOrNull()?.content?.length ?: 0)
+    val liveHeaderCount = activeTasks.size + (if (activeChildTasks.isNotEmpty()) 1 else 0)
+    val workChapters = remember(allWithLocal, myId) {
+        buildWorkChapters(allWithLocal, myId)
+    }
+    val currentWorkChapterIdx by remember(workChapters, allWithLocal.size, liveHeaderCount) {
+        derivedStateOf {
+            if (workChapters.isEmpty() || allWithLocal.isEmpty()) 0
+            else {
+                val maxVisIdx = listState.layoutInfo.visibleItemsInfo
+                    .map { it.index - liveHeaderCount }
+                    .filter { it in 0 until visibleEntries.size }
+                    .maxOrNull() ?: (listState.firstVisibleItemIndex - liveHeaderCount).coerceAtLeast(0)
+                val topAllIdx = (allWithLocal.lastIndex - maxVisIdx).coerceIn(0, allWithLocal.lastIndex)
+                val hit = workChapters.indexOfLast { it.targetIndex <= topAllIdx }
+                if (hit >= 0) hit else 0
+            }
+        }
+    }
+    val unreadEntries = remember(unreadNewIds, allWithLocal) {
+        if (unreadNewIds.isEmpty()) emptyList()
+        else {
+            val idSet = unreadNewIds.toSet()
+            allWithLocal.filter { it.id in idSet }
+        }
+    }
+    val hasUnreadNew = unreadEntries.isNotEmpty()
+    val hasMentionUnread = remember(unreadEntries, myId) {
+        myId.isNotEmpty() && unreadEntries.any { it.content.contains("mention://member/$myId") }
+    }
+    val unreadAuthors = remember(unreadEntries) {
+        val out = mutableListOf<Pair<String, String?>>()
+        val seen = HashSet<String>()
+        unreadEntries.forEach { e ->
+            val k = "${e.actorType}:${e.actorId}"
+            if (seen.add(k)) {
+                out.add(WorkText.actorName(e.actorType, e.actorId, e.actorName) to WorkText.actorAvatar(e.actorType, e.actorId, e.actorAvatar))
+            }
+        }
+        out.take(2)
+    }
+    val botView = LocalView.current
+    val topMarginPx = remember(workDensity) { with(workDensity) { 12.dp.roundToPx() } }
+    val showBtn = (showJumpBottom || hasUnreadNew) && allWithLocal.isNotEmpty()
+    val workCanScroll by remember(allWithLocal.size, visibleLimit) {
+        derivedStateOf {
+            allWithLocal.size > visibleLimit ||
+                listState.canScrollForward || listState.canScrollBackward
+        }
+    }
+
     Box(
         Modifier
             .fillMaxSize()
             .background(if (recessP > 0.004f || workDeckOpen || (showRoundtable && !directRootMode)) Color(0xFF141720) else Brand.CanvasWork)
     ) {
-        Column(
+        Box(
             Modifier
                 .fillMaxSize()
                 .graphicsLayer {
@@ -2630,212 +2690,12 @@ fun IssueScreen(
                 .navigationBarsPadding()
                 .imePadding()
         ) {
-            // 极简群聊顶栏：返回 + 标题 + 参与头像叠层 + ⋯（已去掉状态行和详情行）
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .background(Color.White)
-                    .statusBarsPadding()
-                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { dismissKeyboard() }
-                    .padding(start = 4.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (returnFlowSpecState != null) {
-                    Row(
-                        Modifier
-                            .padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 4.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFFEEF2FF))
-                            .border(0.8.dp, Color(0xFF3B5BFF).copy(alpha = 0.28f), CircleShape)
-                            .clickable {
-                                rootView.tickHaptic()
-                                dismissKeyboard()
-                                val spec = returnFlowSpecState!!
-                                initialFlowFocusKey = spec.focusNodeKey
-                                if (spec.fromDirectRootMode) directRootMode = true
-                                returnFlowSpecState = null
-                                showRoundtable = true
-                            }
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "返回脉络",
-                            tint = Color(0xFF3B5BFF),
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Text(
-                            "脉络",
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFF3B5BFF),
-                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
-                        )
-                    }
-                } else {
-                    IconButton(onClick = { dismissKeyboard(); onBack() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Brand.Ink)
-                    }
-                }
-                Row(
-                    Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        iss?.title ?: titleHint,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Brand.Ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    if (issueId in AppState.mutedIssues.value) {
-                        Spacer(Modifier.width(5.dp))
-                        AppIcons.BellOff(Brand.Subtle, 14.dp)
-                    }
-                }
-                Spacer(Modifier.width(8.dp))
-                val stack = participants.take(3)
-                val activeAiCollaborators = remember(iss, entries) {
-                    val ids = HashSet<String>()
-                    iss?.let {
-                        if ((it.assigneeType == "agent" || it.assigneeType == "squad") && it.assigneeId.isNotEmpty()) {
-                            ids += "${it.assigneeType}:${it.assigneeId}"
-                        }
-                    }
-                    entries.forEach { e ->
-                        if (!e.deleted && e.kind == "comment" && (e.actorType == "agent" || e.actorType == "squad") && e.actorId.isNotEmpty()) {
-                            ids += "${e.actorType}:${e.actorId}"
-                        }
-                    }
-                    ids.size
-                }
-                val hasMultiFlow = children.isNotEmpty() ||
-                    !iss?.parentIssueId.isNullOrEmpty() ||
-                    originChain.isNotEmpty() ||
-                    rootChildren.isNotEmpty() ||
-                    activeAiCollaborators >= 2
-                val roundtableLive = activeTasks.isNotEmpty() || activeChildTasks.isNotEmpty()
-                if (stack.isNotEmpty()) {
-                    val stackInteraction = remember { MutableInteractionSource() }
-                    val stackPressed by stackInteraction.collectIsPressedAsState()
-                    val stackScale by animateFloatAsState(
-                        targetValue = if (stackPressed) 0.90f else 1f,
-                        animationSpec = spring(dampingRatio = 0.65f, stiffness = 540f),
-                        label = "stack_press"
-                    )
-                    val livePulse = if (roundtableLive) {
-                        val inf = rememberInfiniteTransition(label = "top_rt_live")
-                        val a by inf.animateFloat(
-                            initialValue = 0.30f,
-                            targetValue = 0.85f,
-                            animationSpec = infiniteRepeatable(tween(1500, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-                            label = "top_rt_alpha"
-                        )
-                        a
-                    } else 0f
-                    Row(
-                        Modifier
-                            .graphicsLayer {
-                                scaleX = stackScale
-                                scaleY = stackScale
-                            }
-                            .clip(CircleShape)
-                            .clickable(
-                                interactionSource = stackInteraction,
-                                indication = null
-                            ) {
-                                rootView.tickHaptic()
-                                dismissKeyboard()
-                                if (workDeckOpen) closeWorkDeck()
-                                showDrawer = false
-                                showRoundtable = true
-                            }
-                            .padding(horizontal = 4.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy((-6).dp)
-                    ) {
-                        stack.forEachIndexed { idx, p ->
-                            Box {
-                                Box(
-                                    Modifier.border(
-                                        width = 1.6.dp,
-                                        color = if (roundtableLive && idx == 0) Color(0xFF3B5BFF).copy(alpha = livePulse) else Color.White,
-                                        shape = CircleShape
-                                    )
-                                ) {
-                                    if (idx == stack.lastIndex) {
-                                        Avatar(p.name, p.avatarUrl, size = 23.dp)
-                                    } else {
-                                        ActorAvatar(p.type, p.id, p.name, p.avatarUrl, size = 23.dp)
-                                    }
-                                }
-                                if (idx == stack.lastIndex) {
-                                    Box(
-                                        Modifier
-                                            .align(Alignment.BottomEnd)
-                                            .size(12.dp)
-                                            .clip(CircleShape)
-                                            .background(Color.White)
-                                            .padding(1.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(0xFFEEF2FF)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Image(
-                                            painter = painterResource(R.drawable.ic_rt_flow),
-                                            contentDescription = null,
-                                            modifier = Modifier.size(8.5.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                Box(
-                    Modifier
-                        .clip(CircleShape)
-                        .clickable {
-                            dismissKeyboard()
-                            drawerOverFlow = false
-                            showRoundtable = false
-                            showDrawer = true
-                        }
-                        .padding(horizontal = 7.dp, vertical = 5.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        "⋯",
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Brand.InkSoft,
-                    )
-                }
-            }
-            HorizontalDivider(color = Brand.Hairline, thickness = 0.5.dp)
-
-            if (error.isNotEmpty() && allWithLocal.isNotEmpty()) {
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .background(Color(0xFFF3F4F8))
-                        .padding(vertical = 4.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("离线 · 显示已缓存内容", fontSize = 11.sp, color = Brand.Muted)
-                }
-            }
-
-            // 群聊时间线（点击空白收起键盘 + 滑动收起键盘；右侧任务信息抽屉仅由右上角按钮打开）
+            // Layer 0：底层通栏群聊时间线（液态玻璃真实穿透采样源）
             Box(
                 Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
+                    .fillMaxSize()
                     .background(Brand.CanvasWork)
+                    .liquidGlassBackdropSource(workBackdrop)
                     .pointerInput(Unit) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -2869,13 +2729,13 @@ fun IssueScreen(
                             visible = showIssueSkeleton,
                             enter = fadeIn(tween(120)),
                             exit = fadeOut(tween(150)),
-                            modifier = Modifier.fillMaxSize()
+                            modifier = Modifier.fillMaxSize().padding(top = workTopBarDp, bottom = workBottomBarDp)
                         ) {
                             ChatSyncSkeleton()
                         }
                     }
                     allWithLocal.isEmpty() && error.isNotEmpty() -> Column(
-                        Modifier.fillMaxSize(),
+                        Modifier.fillMaxSize().padding(top = workTopBarDp, bottom = workBottomBarDp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
                     ) {
@@ -2884,29 +2744,11 @@ fun IssueScreen(
                         TextButton(onClick = { loading = true; triggerReload() }) { Text("重试", color = Brand.Navy) }
                     }
                     else -> {
-                        val liveHeaderCount = activeTasks.size + (if (activeChildTasks.isNotEmpty()) 1 else 0)
-                        val workChapters = remember(allWithLocal, myId) {
-                            buildWorkChapters(allWithLocal, myId)
-                        }
-                        val currentWorkChapterIdx by remember(workChapters, allWithLocal.size, liveHeaderCount) {
-                            derivedStateOf {
-                                if (workChapters.isEmpty() || allWithLocal.isEmpty()) 0
-                                else {
-                                    val maxVisIdx = listState.layoutInfo.visibleItemsInfo
-                                        .map { it.index - liveHeaderCount }
-                                        .filter { it in 0 until visibleEntries.size }
-                                        .maxOrNull() ?: (listState.firstVisibleItemIndex - liveHeaderCount).coerceAtLeast(0)
-                                    val topAllIdx = (allWithLocal.lastIndex - maxVisIdx).coerceIn(0, allWithLocal.lastIndex)
-                                    val hit = workChapters.indexOfLast { it.targetIndex <= topAllIdx }
-                                    if (hit >= 0) hit else 0
-                                }
-                            }
-                        }
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxSize().nestedScroll(dismissOnScroll),
                             reverseLayout = true,
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
+                            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = workTopBarDp + 10.dp, bottom = workBottomBarDp + 10.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
                             // 对话流最底端（reverseLayout 顶部项）：实时运行中思考与工具步骤 + 吐字预览（支持多智能体并行）
@@ -3078,33 +2920,6 @@ fun IssueScreen(
                             }
                         }
 
-                        val unreadEntries = remember(unreadNewIds, allWithLocal) {
-                            if (unreadNewIds.isEmpty()) emptyList()
-                            else {
-                                val idSet = unreadNewIds.toSet()
-                                allWithLocal.filter { it.id in idSet }
-                            }
-                        }
-                        val hasUnreadNew = unreadEntries.isNotEmpty()
-                        val hasMentionUnread = remember(unreadEntries, myId) {
-                            myId.isNotEmpty() && unreadEntries.any { it.content.contains("mention://member/$myId") }
-                        }
-                        val unreadAuthors = remember(unreadEntries) {
-                            val out = mutableListOf<Pair<String, String?>>()
-                            val seen = HashSet<String>()
-                            unreadEntries.forEach { e ->
-                                val k = "${e.actorType}:${e.actorId}"
-                                if (seen.add(k)) {
-                                    out.add(WorkText.actorName(e.actorType, e.actorId, e.actorName) to WorkText.actorAvatar(e.actorType, e.actorId, e.actorAvatar))
-                                }
-                            }
-                            out.take(2)
-                        }
-                        val botView = LocalView.current
-                        val density = LocalDensity.current
-                        val topMarginPx = remember(density) { with(density) { 12.dp.roundToPx() } }
-                        val showBtn = (showJumpBottom || hasUnreadNew) && allWithLocal.isNotEmpty()
-
                         // 长消息时顶部轻浮标回看「⇡ 任务目标」：仅当有任务说明且流首源头卡未在当前视口内时显现
                         val originCardKey = iss?.id?.let { "task_origin_card_$it" }
                         val showJumpOrigin by remember(iss?.id, iss?.description, allWithLocal.size, visibleLimit, mentionPanelOpen, loading) {
@@ -3120,44 +2935,11 @@ fun IssueScreen(
                                 }
                             }
                         }
-                        val topFadeAlpha by animateFloatAsState(
-                            targetValue = if (showJumpOrigin) 1f else 0f,
-                            animationSpec = tween(180),
-                            label = "workTopFade"
-                        )
-                        if (topFadeAlpha > 0f) {
-                            Box(
-                                Modifier
-                                    .align(Alignment.TopCenter)
-                                    .fillMaxWidth()
-                                    .height(52.dp)
-                                    .graphicsLayer { alpha = topFadeAlpha }
-                                    .background(
-                                        Brush.verticalGradient(
-                                            0f to Brand.CanvasWork,
-                                            0.50f to Brand.CanvasWork.copy(alpha = 0.88f),
-                                            1f to Brand.CanvasWork.copy(alpha = 0f)
-                                        )
-                                    )
-                            )
-                        } else if (listState.canScrollForward) {
-                            Box(
-                                Modifier
-                                    .align(Alignment.TopCenter)
-                                    .fillMaxWidth()
-                                    .height(14.dp)
-                                    .background(
-                                        Brush.verticalGradient(
-                                            listOf(Brand.CanvasWork, Brand.CanvasWork.copy(alpha = 0f))
-                                        )
-                                    )
-                            )
-                        }
                         androidx.compose.animation.AnimatedVisibility(
                             visible = showJumpOrigin,
                             enter = fadeIn(tween(160)) + slideInVertically(spring(dampingRatio = 0.82f, stiffness = 460f)) { -it / 2 },
                             exit = fadeOut(tween(130)) + slideOutVertically(tween(130)) { -it / 2 },
-                            modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp)
+                            modifier = Modifier.align(Alignment.TopCenter).padding(top = workTopBarDp + 8.dp)
                         ) {
                             Row(
                                 Modifier
@@ -3205,182 +2987,399 @@ fun IssueScreen(
                                 )
                             }
                         }
-
-                        // 未在底部时，正文在输入框上方柔和淡出，居中的回底按钮落在淡出区里不压字
-                        val fadeAlpha by animateFloatAsState(
-                            targetValue = if (showBtn) 1f else 0f,
-                            animationSpec = tween(200),
-                            label = "workBottomFade"
-                        )
-                        if (fadeAlpha > 0f) {
-                            Box(
-                                Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .fillMaxWidth()
-                                    .height(64.dp)
-                                    .graphicsLayer { alpha = fadeAlpha }
-                                    .background(
-                                        Brush.verticalGradient(
-                                            0f to Brand.SurfaceAlt.copy(alpha = 0f),
-                                            0.62f to Brand.SurfaceAlt,
-                                            1f to Brand.SurfaceAlt
-                                        )
-                                    )
-                            )
-                        }
-                        androidx.compose.animation.AnimatedVisibility(
-                            visible = showBtn,
-                            enter = fadeIn(tween(180)) + slideInVertically(spring(dampingRatio = 0.8f, stiffness = 480f)) { it / 2 },
-                            exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { it / 2 },
-                            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp)
-                        ) {
-                            val pillBg = when {
-                                hasMentionUnread -> Color(0xFF2B5CE6)
-                                hasUnreadNew -> Brand.Ink
-                                else -> Color.White
-                            }
-                            Row(
-                                Modifier
-                                    .animateContentSize(spring(dampingRatio = 0.82f, stiffness = 480f))
-                                    .height(36.dp)
-                                    .shadow(4.dp, RoundedCornerShape(18.dp), ambientColor = Color(0x1E0C0D10), spotColor = Color(0x280C0D10))
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .background(pillBg)
-                                    .then(if (!hasUnreadNew) Modifier.border(0.6.dp, Brand.Border, RoundedCornerShape(18.dp)) else Modifier)
-                                    .clickable {
-                                        botView.tickHaptic()
-                                        scope.launch {
-                                            suspend fun scrollCardHeadIfTall(targetListIdx: Int, fallbackAbsoluteBottom: Boolean): Boolean {
-                                                val info = listState.layoutInfo
-                                                val vpH = (info.viewportEndOffset - info.viewportStartOffset).coerceAtLeast(1)
-                                                val vis = info.visibleItemsInfo.firstOrNull { it.index == targetListIdx }
-                                                if (vis != null) {
-                                                    if (vis.size > vpH * 0.85f) {
-                                                        val off = (vis.size - vpH + topMarginPx).coerceAtLeast(0)
-                                                        listState.animateScrollToItem(targetListIdx, off)
-                                                        return true
-                                                    }
-                                                    listState.animateScrollToItem(if (fallbackAbsoluteBottom) 0 else targetListIdx, 0)
-                                                    return false
-                                                }
-                                                listState.animateScrollToItem(targetListIdx, 0)
-                                                withFrameNanos { }
-                                                val afterInfo = listState.layoutInfo
-                                                val afterVp = (afterInfo.viewportEndOffset - afterInfo.viewportStartOffset).coerceAtLeast(1)
-                                                val measured = afterInfo.visibleItemsInfo.firstOrNull { it.index == targetListIdx }
-                                                if (measured != null && measured.size > afterVp * 0.85f) {
-                                                    val off = (measured.size - afterVp + topMarginPx).coerceAtLeast(0)
-                                                    listState.animateScrollToItem(targetListIdx, off)
-                                                    return true
-                                                }
-                                                if (fallbackAbsoluteBottom && targetListIdx != 0) {
-                                                    listState.animateScrollToItem(0, 0)
-                                                }
-                                                return false
-                                            }
-
-                                            if (unreadEntries.isNotEmpty()) {
-                                                // 多张未读新卡时：优先落到最早那张未读卡开头，避免跨过中间卡片
-                                                val firstUnread = unreadEntries.first()
-                                                val allIdx = allWithLocal.indexOfFirst { it.id == firstUnread.id }
-                                                val targetListIdx = if (allIdx >= 0) (allWithLocal.lastIndex - allIdx).coerceAtLeast(0) else 0
-                                                if (targetListIdx >= visibleLimit) {
-                                                    visibleLimit = (targetListIdx + 10).coerceAtMost(allWithLocal.size)
-                                                    withFrameNanos { }
-                                                }
-                                                flashEntryId = firstUnread.id
-                                                scrollCardHeadIfTall(targetListIdx, fallbackAbsoluteBottom = false)
-                                                unreadNewIds = unreadNewIds.filterNot { it == firstUnread.id }
-                                            } else {
-                                                // 无未读新卡：首次从上方跳回遇到超长最新卡时先落卡头；已在最新卡内或短卡则直接贴最底
-                                                val newestCommentAllIdx = allWithLocal.indexOfLast { it.kind == "comment" && !it.deleted }
-                                                val newestListIdx = if (newestCommentAllIdx >= 0) {
-                                                    (allWithLocal.lastIndex - newestCommentAllIdx).coerceAtLeast(0)
-                                                } else 0
-                                                if (listState.firstVisibleItemIndex <= newestListIdx) {
-                                                    listState.animateScrollToItem(0, 0)
-                                                } else {
-                                                    val landedOnHead = scrollCardHeadIfTall(newestListIdx, fallbackAbsoluteBottom = true)
-                                                    if (landedOnHead && newestCommentAllIdx >= 0) {
-                                                        flashEntryId = allWithLocal[newestCommentAllIdx].id
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    .padding(horizontal = if (hasUnreadNew) 11.dp else 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                if (hasUnreadNew && unreadAuthors.isNotEmpty()) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy((-5).dp)
-                                    ) {
-                                        unreadAuthors.forEach { (aName, aAvatar) ->
-                                            Box(Modifier.border(1.2.dp, pillBg, CircleShape)) {
-                                                Avatar(aName, aAvatar, size = 17.dp)
-                                            }
-                                        }
-                                    }
-                                }
-                                Icon(
-                                    Icons.Default.KeyboardArrowDown,
-                                    "回到底部",
-                                    tint = if (hasUnreadNew) Color.White else Brand.Ink,
-                                    modifier = Modifier.size(if (hasUnreadNew) 16.dp else 20.dp)
-                                )
-                                if (hasUnreadNew) {
-                                    val label = when {
-                                        hasMentionUnread && unreadEntries.size > 1 -> "@你 · ${unreadEntries.size}"
-                                        hasMentionUnread -> "有人 @你"
-                                        unreadEntries.size > 1 -> "${unreadEntries.size} 条新消息"
-                                        else -> "有新消息"
-                                    }
-                                    Text(
-                                        label,
-                                        color = Color.White,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
-                                    )
-                                }
-                            }
-                        }
-
-                        // 右侧目录细条：主动发起 >= 2 轮且超出一屏可滚动时显现，轻点弹目录、按住或上下拖进鱼眼雷达（任务详情页无外层横滑分页，禁用横向让行）
-                        val workCanScroll by remember(allWithLocal.size, visibleLimit) {
-                            derivedStateOf {
-                                allWithLocal.size > visibleLimit ||
-                                    listState.canScrollForward || listState.canScrollBackward
-                            }
-                        }
-                        TimelineRadarOverlay(
-                            chapters = workChapters,
-                            currentChapterIndex = currentWorkChapterIdx,
-                            canScroll = workCanScroll,
-                            isScrolling = listState.isScrollInProgress,
-                            bezelSettled = !showDrawer && !showRoundtable && !workDeckOpen && workDeckProgress.value < 0.01f,
-                            onHorizontalSwipeLeft = null,
-                            onJump = { chap ->
-                                dismissKeyboard()
-                                val targetListIdx = (allWithLocal.lastIndex - chap.targetIndex).coerceAtLeast(0)
-                                val needExpand = targetListIdx >= visibleLimit
-                                if (needExpand) {
-                                    visibleLimit = (targetListIdx + 10).coerceAtMost(allWithLocal.size)
-                                }
-                                flashEntryId = chap.id
-                                scope.launch {
-                                    if (needExpand) {
-                                        withFrameNanos { }
-                                    }
-                                    listState.animateScrollToItem(targetListIdx + liveHeaderCount)
-                                }
-                            }
-                        )
                     }
                 }
             }
+
+            // 右侧目录细条（Layer 0 之上的兄弟节点，避免与顶/底液态玻璃栏重叠）
+            if (!(loading && allWithLocal.isEmpty()) && !(allWithLocal.isEmpty() && error.isNotEmpty())) {
+                Box(Modifier.fillMaxSize().padding(top = workTopBarDp, bottom = workBottomBarDp)) {
+                    TimelineRadarOverlay(
+                        chapters = workChapters,
+                        currentChapterIndex = currentWorkChapterIdx,
+                        canScroll = workCanScroll,
+                        isScrolling = listState.isScrollInProgress,
+                        bezelSettled = !showDrawer && !showRoundtable && !workDeckOpen && workDeckProgress.value < 0.01f,
+                        onHorizontalSwipeLeft = null,
+                        onJump = { chap ->
+                            dismissKeyboard()
+                            val targetListIdx = (allWithLocal.lastIndex - chap.targetIndex).coerceAtLeast(0)
+                            val needExpand = targetListIdx >= visibleLimit
+                            if (needExpand) {
+                                visibleLimit = (targetListIdx + 10).coerceAtMost(allWithLocal.size)
+                            }
+                            flashEntryId = chap.id
+                            scope.launch {
+                                if (needExpand) {
+                                    withFrameNanos { }
+                                }
+                                listState.animateScrollToItem(targetListIdx + liveHeaderCount)
+                            }
+                        }
+                    )
+                }
+            }
+
+            // Layer 1：顶部极简 4 元素液态玻璃顶栏（返回 + 标题 + 参与头像叠层 + ⋯）
+            Column(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .onSizeChanged { workTopBarPx = it.height }
+            ) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .liquidGlassSurface(
+                            backdrop = workBackdrop,
+                            shape = RectangleShape,
+                            cornerRadiusDp = 0.dp,
+                            style = LiquidGlassStyle.TOP_BAR,
+                            scrollTick = workGlassTick,
+                            contentVersion = workGlassVer
+                        )
+                        .statusBarsPadding()
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { dismissKeyboard() }
+                        .padding(start = 4.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (returnFlowSpecState != null) {
+                        Row(
+                            Modifier
+                                .padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 4.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFEEF2FF))
+                                .border(0.8.dp, Color(0xFF3B5BFF).copy(alpha = 0.28f), CircleShape)
+                                .clickable {
+                                    rootView.tickHaptic()
+                                    dismissKeyboard()
+                                    val spec = returnFlowSpecState!!
+                                    initialFlowFocusKey = spec.focusNodeKey
+                                    if (spec.fromDirectRootMode) directRootMode = true
+                                    returnFlowSpecState = null
+                                    showRoundtable = true
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "返回脉络",
+                                tint = Color(0xFF3B5BFF),
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                "脉络",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF3B5BFF),
+                                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                            )
+                        }
+                    } else {
+                        IconButton(onClick = { dismissKeyboard(); onBack() }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Brand.Ink)
+                        }
+                    }
+                    Row(
+                        Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            iss?.title ?: titleHint,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Brand.Ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (issueId in AppState.mutedIssues.value) {
+                            Spacer(Modifier.width(5.dp))
+                            AppIcons.BellOff(Brand.Subtle, 14.dp)
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    val stack = participants.take(3)
+                    val activeAiCollaborators = remember(iss, entries) {
+                        val ids = HashSet<String>()
+                        iss?.let {
+                            if ((it.assigneeType == "agent" || it.assigneeType == "squad") && it.assigneeId.isNotEmpty()) {
+                                ids += "${it.assigneeType}:${it.assigneeId}"
+                            }
+                        }
+                        entries.forEach { e ->
+                            if (!e.deleted && e.kind == "comment" && (e.actorType == "agent" || e.actorType == "squad") && e.actorId.isNotEmpty()) {
+                                ids += "${e.actorType}:${e.actorId}"
+                            }
+                        }
+                        ids.size
+                    }
+                    val hasMultiFlow = children.isNotEmpty() ||
+                        !iss?.parentIssueId.isNullOrEmpty() ||
+                        originChain.isNotEmpty() ||
+                        rootChildren.isNotEmpty() ||
+                        activeAiCollaborators >= 2
+                    val roundtableLive = activeTasks.isNotEmpty() || activeChildTasks.isNotEmpty()
+                    if (stack.isNotEmpty()) {
+                        val stackInteraction = remember { MutableInteractionSource() }
+                        val stackPressed by stackInteraction.collectIsPressedAsState()
+                        val stackScale by animateFloatAsState(
+                            targetValue = if (stackPressed) 0.90f else 1f,
+                            animationSpec = spring(dampingRatio = 0.65f, stiffness = 540f),
+                            label = "stack_press"
+                        )
+                        val livePulse = if (roundtableLive) {
+                            val inf = rememberInfiniteTransition(label = "top_rt_live")
+                            val a by inf.animateFloat(
+                                initialValue = 0.30f,
+                                targetValue = 0.85f,
+                                animationSpec = infiniteRepeatable(tween(1500, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+                                label = "top_rt_alpha"
+                            )
+                            a
+                        } else 0f
+                        Row(
+                            Modifier
+                                .graphicsLayer {
+                                    scaleX = stackScale
+                                    scaleY = stackScale
+                                }
+                                .clip(CircleShape)
+                                .clickable(
+                                    interactionSource = stackInteraction,
+                                    indication = null
+                                ) {
+                                    rootView.tickHaptic()
+                                    dismissKeyboard()
+                                    if (workDeckOpen) closeWorkDeck()
+                                    showDrawer = false
+                                    showRoundtable = true
+                                }
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy((-6).dp)
+                        ) {
+                            stack.forEachIndexed { idx, p ->
+                                Box {
+                                    Box(
+                                        Modifier.border(
+                                            width = 1.6.dp,
+                                            color = if (roundtableLive && idx == 0) Color(0xFF3B5BFF).copy(alpha = livePulse) else Color.White,
+                                            shape = CircleShape
+                                        )
+                                    ) {
+                                        if (idx == stack.lastIndex) {
+                                            Avatar(p.name, p.avatarUrl, size = 23.dp)
+                                        } else {
+                                            ActorAvatar(p.type, p.id, p.name, p.avatarUrl, size = 23.dp)
+                                        }
+                                    }
+                                    if (idx == stack.lastIndex) {
+                                        Box(
+                                            Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .size(12.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.White)
+                                                .padding(1.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0xFFEEF2FF)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Image(
+                                                painter = painterResource(R.drawable.ic_rt_flow),
+                                                contentDescription = null,
+                                                modifier = Modifier.size(8.5.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Box(
+                        Modifier
+                            .clip(CircleShape)
+                            .clickable {
+                                dismissKeyboard()
+                                drawerOverFlow = false
+                                showRoundtable = false
+                                showDrawer = true
+                            }
+                            .padding(horizontal = 7.dp, vertical = 5.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "⋯",
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Brand.InkSoft,
+                        )
+                    }
+                }
+                if (error.isNotEmpty() && allWithLocal.isNotEmpty()) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFFF3F4F8))
+                            .padding(vertical = 4.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("离线 · 显示已缓存内容", fontSize = 11.sp, color = Brand.Muted)
+                    }
+                }
+            }
+
+            // Layer 2：底部悬浮液态玻璃区（透明露底 + 居中液态玻璃回到底部圆钮 + 26dp 液态玻璃输入大胶囊）
+            Column(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+            ) {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = !(loading && allWithLocal.isEmpty()) && !(allWithLocal.isEmpty() && error.isNotEmpty()) && showBtn,
+                    enter = fadeIn(tween(180)) + slideInVertically(spring(dampingRatio = 0.8f, stiffness = 480f)) { it / 2 },
+                    exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { it / 2 },
+                    modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 10.dp)
+                ) {
+                    val pillBg = when {
+                        hasMentionUnread -> Color(0xFF2B5CE6)
+                        hasUnreadNew -> Brand.Ink
+                        else -> Color.White
+                    }
+                    Row(
+                        Modifier
+                            .animateContentSize(spring(dampingRatio = 0.82f, stiffness = 480f))
+                            .height(36.dp)
+                            .shadow(
+                                elevation = if (hasUnreadNew) 6.dp else 8.dp,
+                                shape = RoundedCornerShape(18.dp),
+                                ambientColor = Color(0x1E1B2550),
+                                spotColor = Color(0x281B2550)
+                            )
+                            .then(
+                                if (hasUnreadNew) {
+                                    Modifier
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .background(pillBg)
+                                        .border(0.8.dp, Color(0x38FFFFFF), RoundedCornerShape(18.dp))
+                                } else {
+                                    Modifier.liquidGlassSurface(
+                                        backdrop = workBackdrop,
+                                        shape = RoundedCornerShape(18.dp),
+                                        cornerRadiusDp = 18.dp,
+                                        style = LiquidGlassStyle.ORB,
+                                        scrollTick = workGlassTick,
+                                        contentVersion = workGlassVer
+                                    )
+                                }
+                            )
+                            .clickable {
+                                botView.tickHaptic()
+                                scope.launch {
+                                    suspend fun scrollCardHeadIfTall(targetListIdx: Int, fallbackAbsoluteBottom: Boolean): Boolean {
+                                        val info = listState.layoutInfo
+                                        val vpH = (info.viewportEndOffset - info.viewportStartOffset).coerceAtLeast(1)
+                                        val vis = info.visibleItemsInfo.firstOrNull { it.index == targetListIdx }
+                                        if (vis != null) {
+                                            if (vis.size > vpH * 0.85f) {
+                                                val off = (vis.size - vpH + topMarginPx).coerceAtLeast(0)
+                                                listState.animateScrollToItem(targetListIdx, off)
+                                                return true
+                                            }
+                                            listState.animateScrollToItem(if (fallbackAbsoluteBottom) 0 else targetListIdx, 0)
+                                            return false
+                                        }
+                                        listState.animateScrollToItem(targetListIdx, 0)
+                                        withFrameNanos { }
+                                        val afterInfo = listState.layoutInfo
+                                        val afterVp = (afterInfo.viewportEndOffset - afterInfo.viewportStartOffset).coerceAtLeast(1)
+                                        val measured = afterInfo.visibleItemsInfo.firstOrNull { it.index == targetListIdx }
+                                        if (measured != null && measured.size > afterVp * 0.85f) {
+                                            val off = (measured.size - afterVp + topMarginPx).coerceAtLeast(0)
+                                            listState.animateScrollToItem(targetListIdx, off)
+                                            return true
+                                        }
+                                        if (fallbackAbsoluteBottom && targetListIdx != 0) {
+                                            listState.animateScrollToItem(0, 0)
+                                        }
+                                        return false
+                                    }
+
+                                    if (unreadEntries.isNotEmpty()) {
+                                        val firstUnread = unreadEntries.first()
+                                        val allIdx = allWithLocal.indexOfFirst { it.id == firstUnread.id }
+                                        val targetListIdx = if (allIdx >= 0) (allWithLocal.lastIndex - allIdx).coerceAtLeast(0) else 0
+                                        if (targetListIdx >= visibleLimit) {
+                                            visibleLimit = (targetListIdx + 10).coerceAtMost(allWithLocal.size)
+                                            withFrameNanos { }
+                                        }
+                                        flashEntryId = firstUnread.id
+                                        scrollCardHeadIfTall(targetListIdx, fallbackAbsoluteBottom = false)
+                                        unreadNewIds = unreadNewIds.filterNot { it == firstUnread.id }
+                                    } else {
+                                        val newestCommentAllIdx = allWithLocal.indexOfLast { it.kind == "comment" && !it.deleted }
+                                        val newestListIdx = if (newestCommentAllIdx >= 0) {
+                                            (allWithLocal.lastIndex - newestCommentAllIdx).coerceAtLeast(0)
+                                        } else 0
+                                        if (listState.firstVisibleItemIndex <= newestListIdx) {
+                                            listState.animateScrollToItem(0, 0)
+                                        } else {
+                                            val landedOnHead = scrollCardHeadIfTall(newestListIdx, fallbackAbsoluteBottom = true)
+                                            if (landedOnHead && newestCommentAllIdx >= 0) {
+                                                flashEntryId = allWithLocal[newestCommentAllIdx].id
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(horizontal = if (hasUnreadNew) 11.dp else 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        if (hasUnreadNew && unreadAuthors.isNotEmpty()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy((-5).dp)
+                            ) {
+                                unreadAuthors.forEach { (aName, aAvatar) ->
+                                    Box(Modifier.border(1.2.dp, pillBg, CircleShape)) {
+                                        Avatar(aName, aAvatar, size = 17.dp)
+                                    }
+                                }
+                            }
+                        }
+                        Icon(
+                            Icons.Default.KeyboardArrowDown,
+                            "回到底部",
+                            tint = if (hasUnreadNew) Color.White else Brand.Ink,
+                            modifier = Modifier.size(if (hasUnreadNew) 16.dp else 20.dp)
+                        )
+                        if (hasUnreadNew) {
+                            val label = when {
+                                hasMentionUnread && unreadEntries.size > 1 -> "@你 · ${unreadEntries.size}"
+                                hasMentionUnread -> "有人 @你"
+                                unreadEntries.size > 1 -> "${unreadEntries.size} 条新消息"
+                                else -> "有新消息"
+                            }
+                            Text(
+                                label,
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                            )
+                        }
+                    }
+                }
+
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .onSizeChanged { workBottomBarPx = it.height }
+                ) {
 
             // @ 提及选择面板（与聊天页统一：极简 4 签默认「我的」，含我的 / 共享 / 人员 / 小队）
             AnimatedVisibility(visible = mentionPanelOpen) {
@@ -3422,7 +3421,6 @@ fun IssueScreen(
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .background(Brand.CanvasWork)
                     .pointerInput(issueId) {
                         val capsuleLockY = 26.dp.toPx()
                         val handleLockY = 12.dp.toPx()
@@ -3800,7 +3798,10 @@ fun IssueScreen(
                             }
                         }
                     },
-                    bottomPadding = if (!imeVisible) 2.dp else 8.dp
+                    bottomPadding = if (!imeVisible) 2.dp else 8.dp,
+                    glassBackdrop = workBackdrop,
+                    glassScrollTick = workGlassTick,
+                    glassContentVersion = workGlassVer
                 )
                 // 底部微条（键盘收起时显现，轻点或上拉唤出 72% 活跃工作快切浮层）
                 if (!imeVisible) {
@@ -3810,6 +3811,8 @@ fun IssueScreen(
                     }
                 }
             }
+            }
+        }
         }
 
         // 72% 底部生长「活跃工作」快切浮层（与聊天页活跃会话浮层同源，单手一键切换多个任务）
