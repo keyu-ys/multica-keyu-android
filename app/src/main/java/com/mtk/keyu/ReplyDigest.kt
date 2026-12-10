@@ -380,12 +380,12 @@ private fun splitLongNaturalOption(full: String): Pair<String, String> {
             }
             ')', '）' -> if (depth > 0) {
                 depth--
-                if (depth == 0 && openIdx >= 6) {
+                if (depth == 0 && openIdx >= 4) {
                     val inner = full.substring(openIdx + 1, i).trim().trimEnd('。', '；', ';')
                     if (inner.length >= 10) {
                         val before = full.substring(0, openIdx).trim().trimEnd('，', ',', '、', '；', ';')
                         val after = full.substring(i + 1).trim().trimStart('，', ',', '；', ';', '。', '、').trim()
-                        if (before.length >= 6) {
+                        if (before.length >= 4) {
                             val detail = if (after.isNotEmpty()) "$inner；$after" else inner
                             return before to detail
                         }
@@ -1463,7 +1463,7 @@ internal fun ReplyDigestView(
             }
         }
 
-        // 待决策区：素纸微霜同源轻微霜整卡（20dp 圆角 + 无灰顶栏横切 + 内缩发丝线 + 选中浮起素白亮片）
+        // 待决策区：轻透薄霜单卡清单（大幅减重去灰、无庸俗角标贴纸；推荐靠极轻底韵与裸排版文字克制示意）
         if (digest.decisions.isNotEmpty()) {
             val cardShape = RoundedCornerShape(20.dp)
             val chosenCount = digest.decisions.count { picked.containsKey(it.id) }
@@ -1473,11 +1473,11 @@ internal fun ReplyDigestView(
                     .fillMaxWidth()
                     .padding(top = 2.dp)
                     .shadow(
-                        elevation = 3.5.dp,
+                        elevation = 2.dp,
                         shape = cardShape,
                         clip = false,
-                        ambientColor = Color(0x0E12141C),
-                        spotColor = Color(0x1612141C)
+                        ambientColor = Color(0x0A12141C),
+                        spotColor = Color(0x1112141C)
                     )
                     .liquidGlassDecisionSheet(cardShape)
                     .clip(cardShape)
@@ -1578,13 +1578,18 @@ internal fun ReplyDigestView(
                     } else {
                         d.options.forEachIndexed { optIdx, opt ->
                             val isSel = picked[d.id]?.key == opt.key
-                            val prevSel = optIdx > 0 && picked[d.id]?.key == d.options[optIdx - 1].key
-                            if (optIdx > 0 && !isSel && !prevSel) {
+                            val prevOpt = if (optIdx > 0) d.options[optIdx - 1] else null
+                            val prevSel = prevOpt != null && picked[d.id]?.key == prevOpt.key
+                            val curTinted = isSel || opt.recommended
+                            val prevTinted = prevSel || (prevOpt?.recommended == true)
+                            if (optIdx > 0 && !curTinted && !prevTinted) {
                                 HorizontalDivider(
                                     modifier = Modifier.padding(horizontal = 15.dp),
                                     thickness = 0.55.dp,
-                                    color = Color(0x0F141822)
+                                    color = Color(0x0E141822)
                                 )
+                            } else if (optIdx > 0) {
+                                Spacer(Modifier.height(3.dp))
                             }
                             Box(Modifier.fillMaxWidth().padding(horizontal = 7.dp)) {
                                 DecisionOptionRow(
@@ -1621,104 +1626,90 @@ private fun DecisionOptionRow(
     modifier: Modifier = Modifier,
 ) {
     val noFontPad = PlatformTextStyle(includeFontPadding = false)
-    val rowShape = RoundedCornerShape(13.dp)
-    val recRibbonShape = RoundedCornerShape(topEnd = 13.dp, bottomStart = 9.dp)
-    Box(
+    val rowShape = RoundedCornerShape(12.dp)
+    // 推荐态不再贴任何折角贴纸/药丸胶囊：仅以极淡冷靛纸韵 + 深靛字色 + 无框轻字「· 推荐」安静示意
+    val rowBg = when {
+        selected -> Color(0xFFF0F3FA)
+        opt.recommended -> Color(0x061B2550)
+        else -> Color.Transparent
+    }
+    val radioBorderColor = when {
+        selected -> Color.Transparent
+        opt.recommended -> Brand.Navy.copy(alpha = 0.36f)
+        else -> Color(0xFFC4CAD8)
+    }
+
+    Row(
         modifier
-            .then(
-                if (selected) {
-                    Modifier
-                        .shadow(
-                            elevation = 2.dp,
-                            shape = rowShape,
-                            clip = false,
-                            ambientColor = Color(0x0E12141C),
-                            spotColor = Color(0x1612141C)
-                        )
-                        .clip(rowShape)
-                        .background(Color.White, rowShape)
-                        .border(0.6.dp, Color(0x141B2550), rowShape)
-                } else {
-                    Modifier.clip(rowShape)
-                }
-            )
+            .clip(rowShape)
+            .background(rowBg, rowShape)
             .clickable(onClick = onClick)
+            .padding(
+                start = 10.dp,
+                end = 10.dp,
+                top = if (opt.detail.isNotEmpty()) 10.5.dp else 10.dp,
+                bottom = if (opt.detail.isNotEmpty()) 10.5.dp else 10.dp
+            ),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // 推荐微底纹角标：固定贴在选项行右上角，不独占整列宽度、不随文字左摇右摆
-        if (opt.recommended) {
-            Box(
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .clip(recRibbonShape)
-                    .background(if (selected) Color(0xFFEEF1FA) else Color(0x121B2550))
-                    .padding(horizontal = 8.dp, vertical = 2.5.dp)
-            ) {
-                Text(
-                    "推荐",
-                    style = TextStyle(
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = Brand.Navy.copy(alpha = if (selected) 0.88f else 0.64f),
-                        platformStyle = noFontPad
-                    ),
-                    maxLines = 1,
-                    softWrap = false,
-                )
+        // 左侧 18.5dp 精密单选圆钮：与首行标题顶对齐；推荐项用极淡深靛细环，绝不冒充已选
+        Box(
+            Modifier
+                .padding(top = 1.5.dp)
+                .size(18.5.dp)
+                .clip(CircleShape)
+                .background(if (selected) Brand.Navy else Color.White)
+                .border(
+                    width = if (selected) 0.dp else 1.25.dp,
+                    color = radioBorderColor,
+                    shape = CircleShape
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            if (selected) {
+                AppIcons.Check(Color.White, 10.5.dp)
             }
         }
 
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(
-                    start = 9.dp,
-                    end = 10.dp,
-                    top = if (opt.detail.isNotEmpty()) 11.dp else 10.5.dp,
-                    bottom = if (opt.detail.isNotEmpty()) 11.dp else 10.5.dp
-                ),
-            verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            // 左侧 19dp 精密单选圆钮：与首行标题顶对齐，多行大项扫视基准线完全一致
-            Box(
-                Modifier
-                    .padding(top = 1.dp)
-                    .size(19.dp)
-                    .clip(CircleShape)
-                    .background(if (selected) Brand.Navy else Color.White)
-                    .border(
-                        width = if (selected) 0.dp else 1.35.dp,
-                        color = if (selected) Color.Transparent else Color(0xFFC2C8D6),
-                        shape = CircleShape
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                if (selected) {
-                    AppIcons.Check(Color.White, 11.dp)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            val titleAnnotated = remember(opt.label, opt.recommended, selected) {
+                buildAnnotatedString {
+                    append(opt.label)
+                    if (opt.recommended) {
+                        withStyle(
+                            SpanStyle(
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Brand.Navy.copy(alpha = if (selected) 0.72f else 0.50f),
+                            )
+                        ) {
+                            append("  ·  推荐")
+                        }
+                    }
                 }
             }
-
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                titleAnnotated,
+                fontSize = 13.5.sp,
+                fontWeight = if (selected || opt.detail.isNotEmpty()) FontWeight.SemiBold else FontWeight.Medium,
+                lineHeight = 19.sp,
+                color = when {
+                    selected -> Brand.Navy
+                    opt.recommended -> Color(0xFF1A244A)
+                    else -> Brand.Ink
+                },
+                style = TextStyle(platformStyle = noFontPad)
+            )
+            if (opt.detail.isNotEmpty()) {
                 Text(
-                    opt.label,
-                    fontSize = 13.5.sp,
-                    fontWeight = if (selected || opt.detail.isNotEmpty()) FontWeight.SemiBold else FontWeight.Medium,
-                    lineHeight = 19.sp,
-                    color = if (selected) Brand.Navy else Brand.Ink,
-                    style = TextStyle(platformStyle = noFontPad),
-                    // 仅标题首行在有右上角标时留出 36dp 安全避让，下方说明小字 100% 吃满全宽
-                    modifier = if (opt.recommended) Modifier.padding(end = 36.dp) else Modifier
+                    opt.detail,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Normal,
+                    lineHeight = 17.5.sp,
+                    color = Brand.Muted,
+                    style = TextStyle(platformStyle = noFontPad)
                 )
-                if (opt.detail.isNotEmpty()) {
-                    Text(
-                        opt.detail,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Normal,
-                        lineHeight = 17.5.sp,
-                        color = Brand.Muted,
-                        style = TextStyle(platformStyle = noFontPad)
-                    )
-                }
             }
         }
     }

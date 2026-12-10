@@ -671,10 +671,9 @@ fun Modifier.liquidGlassUserBubble(shape: Shape): Modifier = drawWithCache {
 }
 
 /**
- * 素纸微霜 · 同源轻微霜整卡（用于待决策单卡清单）：
- * - 比我方喷砂气泡轻一档的同源中性微霜材质（#FAFAFC → #F7F8FA → #F4F5F8 + 0.5x 极细喷砂微粒）；
- * - 统一 20dp 圆角 + 上半弧纯白倒角反光 + 极轻底厚暗带，消除 2D 线框表格与 3D 磨砂气泡的材质互斥，
- *   形成「薄微霜单卡 → 中喷砂气泡 → 厚液态底栏」的连续物理厚度阶梯。
+ * 素纸微霜 · 轻透薄霜整卡（用于待决策清单）：
+ * - 针对大面积选项卡大幅减重去灰：以近纯白透亮纸面（#FFFFFF → #FCFDFF → #F8F9FC）打底，
+ *   仅叠加极淡 0.22x 细微磨砂纸齿与顶部柔和白边，去掉厚重底暗带，既与下方喷砂气泡同源呼应，又轻盈不闷不厚重。
  */
 fun Modifier.liquidGlassDecisionSheet(shape: Shape): Modifier = drawWithCache {
     val w = size.width
@@ -691,42 +690,28 @@ fun Modifier.liquidGlassDecisionSheet(shape: Shape): Modifier = drawWithCache {
     }
 
     val baseBrush = Brush.verticalGradient(
-        0.00f to Color(0xFFFAFAFC),
-        0.55f to Color(0xFFF7F8FA),
-        1.00f to Color(0xFFF3F4F8),
+        0.00f to Color(0xFFFFFFFF),
+        0.62f to Color(0xFFFCFDFF),
+        1.00f to Color(0xFFF7F8FC),
         startY = 0f,
-        endY = h
-    )
-    val topMistHeight = 20.dp.toPx().coerceAtMost(h * 0.32f)
-    val topMistBrush = Brush.verticalGradient(
-        0.00f to Color.White.copy(alpha = 0.80f),
-        1.00f to Color.Transparent,
-        startY = 0f,
-        endY = topMistHeight
-    )
-    val botDepthHeight = 10.dp.toPx().coerceAtMost(h * 0.18f)
-    val botDepthBrush = Brush.verticalGradient(
-        0.00f to Color.Transparent,
-        1.00f to Color(0x07141822),
-        startY = (h - botDepthHeight).coerceAtLeast(0f),
         endY = h
     )
 
-    val outerStroke = 0.7.dp.toPx()
+    val outerStroke = 0.65.dp.toPx()
     val outerPath = outlineStrokePath(outline, outerStroke * 0.5f)
     val outerBrush = Brush.verticalGradient(
-        0.00f to Color(0x13141822),
-        0.60f to Color(0x17141822),
-        1.00f to Color(0x20141822),
+        0.00f to Color(0x0E141822),
+        0.60f to Color(0x11141822),
+        1.00f to Color(0x16141822),
         startY = 0f,
         endY = h
     )
-    val bevelWidth = 1.0.dp.toPx()
+    val bevelWidth = 0.85.dp.toPx()
     val bevelPath = outlineStrokePath(outline, outerStroke + bevelWidth * 0.5f)
     val bevelBrush = Brush.verticalGradient(
-        0.00f to Color.White.copy(alpha = 0.94f),
-        0.35f to Color.White.copy(alpha = 0.22f),
-        0.70f to Color.Transparent,
+        0.00f to Color.White.copy(alpha = 0.92f),
+        0.30f to Color.White.copy(alpha = 0.20f),
+        0.60f to Color.Transparent,
         1.00f to Color.Transparent,
         startY = 0f,
         endY = h
@@ -735,13 +720,7 @@ fun Modifier.liquidGlassDecisionSheet(shape: Shape): Modifier = drawWithCache {
     onDrawBehind {
         clipPath(clipShapePath) {
             drawRect(brush = baseBrush)
-            drawRect(brush = topMistBrush, size = Size(w, topMistHeight))
-            drawRect(brush = frostedGlassGrainBrush, alpha = 0.52f)
-            drawRect(
-                brush = botDepthBrush,
-                topLeft = Offset(0f, (h - botDepthHeight).coerceAtLeast(0f)),
-                size = Size(w, botDepthHeight)
-            )
+            drawRect(brush = frostedGlassGrainBrush, alpha = 0.22f)
             drawPath(path = outerPath, brush = outerBrush, style = Stroke(width = outerStroke))
             drawPath(path = bevelPath, brush = bevelBrush, style = Stroke(width = bevelWidth))
         }
