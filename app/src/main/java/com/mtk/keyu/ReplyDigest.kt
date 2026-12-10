@@ -347,6 +347,70 @@ private fun findTopLevelColon(s: String): Int {
     return -1
 }
 
+/** 查找不在圆括号内的顶层破折号（`——` 或 ` — `）起止下标，便于自然拆分主标题与说明小字。 */
+private fun findTopLevelDash(s: String): IntRange? {
+    var depth = 0
+    var i = 0
+    while (i < s.length) {
+        when (s[i]) {
+            '(', '（' -> depth++
+            ')', '）' -> if (depth > 0) depth--
+            else -> if (depth == 0) {
+                if (i + 1 < s.length && s[i] == '—' && s[i + 1] == '—') return i..(i + 1)
+                if (i + 2 < s.length && s[i] == ' ' && (s[i + 1] == '—' || s[i + 1] == '–') && s[i + 2] == ' ') return i..(i + 2)
+            }
+        }
+        i++
+    }
+    return null
+}
+
+/** 对无冒号/破折号的超长选项（≥22 字），尝试抽离句中长括号补充或首句短结论，呈现清晰的「标题 + 灰小字」层级。 */
+private fun splitLongNaturalOption(full: String): Pair<String, String> {
+    if (full.length < 22) return full to ""
+
+    // 1. 优先识别句中较长的括号补充（如「…收尾全站附件（APK/文件/…），真机验完发预览 APK」）
+    var depth = 0
+    var openIdx = -1
+    for (i in full.indices) {
+        when (full[i]) {
+            '(', '（' -> {
+                if (depth == 0) openIdx = i
+                depth++
+            }
+            ')', '）' -> if (depth > 0) {
+                depth--
+                if (depth == 0 && openIdx >= 6) {
+                    val inner = full.substring(openIdx + 1, i).trim().trimEnd('。', '；', ';')
+                    if (inner.length >= 10) {
+                        val before = full.substring(0, openIdx).trim().trimEnd('，', ',', '、', '；', ';')
+                        val after = full.substring(i + 1).trim().trimStart('，', ',', '；', ';', '。', '、').trim()
+                        if (before.length >= 6) {
+                            val detail = if (after.isNotEmpty()) "$inner；$after" else inner
+                            return before to detail
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. 无长括号时，在 7..20 字的顶层逗号/分号处按自然意群拆成「短结论标题 + 下方说明小字」
+    depth = 0
+    for (i in full.indices) {
+        when (full[i]) {
+            '(', '（', '「', '《', '【' -> depth++
+            ')', '）', '」', '》', '】' -> if (depth > 0) depth--
+            '，', ',', '；', ';' -> if (depth == 0 && i in 7..20) {
+                val head = full.substring(0, i).trim()
+                val tail = full.substring(i + 1).trim()
+                if (tail.length >= 8) return head to tail
+            }
+        }
+    }
+    return full to ""
+}
+
 private fun cleanDecisionOption(raw: String, key: String, question: String, extraDetail: String = ""): DigestOption {
     val plain = stripMd(raw).trim().trimEnd('。', '；', ';')
     var rec = REC_TAG_RE.containsMatchIn(plain) ||
@@ -391,14 +455,23 @@ private fun cleanDecisionOption(raw: String, key: String, question: String, extr
         .trim()
         .trimEnd('。', '；', ';')
 
-    // 绝不截断选项内容；仅在顶层冒号处拆分「标题：详细说明」避免劈断括号，同时避免误切 URL
+    // 绝不截断选项内容；优先按顶层冒号 / 破折号拆「主标题 + 小字说明」，超长无冒号选项再按自然括号/意群拆层
     val colonIdx = findTopLevelColon(full)
-    val (baseLabel, baseDetail) = if (colonIdx in 2..26 && colonIdx < full.length - 3) {
-        val head = full.substring(0, colonIdx).trim()
-        val tail = full.substring(colonIdx + 1).trim()
-        if (tail.startsWith("//") || head.endsWith("http") || head.endsWith("https")) full to ""
-        else head to tail
-    } else full to ""
+    val dashRange = if (colonIdx < 0) findTopLevelDash(full) else null
+    val (baseLabel, baseDetail) = when {
+        colonIdx in 2..26 && colonIdx < full.length - 3 -> {
+            val head = full.substring(0, colonIdx).trim()
+            val tail = full.substring(colonIdx + 1).trim()
+            if (tail.startsWith("//") || head.endsWith("http") || head.endsWith("https")) full to ""
+            else head to tail
+        }
+        dashRange != null && dashRange.first in 2..26 && dashRange.last < full.length - 3 -> {
+            val head = full.substring(0, dashRange.first).trim()
+            val tail = full.substring(dashRange.last + 1).trim()
+            head to tail
+        }
+        else -> splitLongNaturalOption(full)
+    }
 
     val extra = stripMd(extraDetail).trim().trimEnd('。', '；', ';')
     val mergedDetail = listOf(baseDetail, parenDetails.joinToString("；"), extra)
@@ -1549,7 +1622,8 @@ private fun DecisionOptionRow(
 ) {
     val noFontPad = PlatformTextStyle(includeFontPadding = false)
     val rowShape = RoundedCornerShape(13.dp)
-    Row(
+    val recRibbonShape = RoundedCornerShape(topEnd = 13.dp, bottomStart = 9.dp)
+    Box(
         modifier
             .then(
                 if (selected) {
@@ -1569,69 +1643,83 @@ private fun DecisionOptionRow(
                 }
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 9.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // 左侧 19dp 精密单选圆钮：未选纯白空心圈（推荐项不冒充已选），选中深靛实心白勾
-        Box(
-            Modifier
-                .size(19.dp)
-                .clip(CircleShape)
-                .background(if (selected) Brand.Navy else Color.White)
-                .border(
-                    width = if (selected) 0.dp else 1.35.dp,
-                    color = if (selected) Color.Transparent else Color(0xFFC2C8D6),
-                    shape = CircleShape
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            if (selected) {
-                AppIcons.Check(Color.White, 11.dp)
-            }
-        }
-
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                opt.label,
-                fontSize = 13.5.sp,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                lineHeight = 18.5.sp,
-                color = if (selected) Brand.Navy else Brand.Ink,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                style = TextStyle(platformStyle = noFontPad)
-            )
-            if (opt.detail.isNotEmpty()) {
+        // 推荐微底纹角标：固定贴在选项行右上角，不独占整列宽度、不随文字左摇右摆
+        if (opt.recommended) {
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .clip(recRibbonShape)
+                    .background(if (selected) Color(0xFFEEF1FA) else Color(0x121B2550))
+                    .padding(horizontal = 8.dp, vertical = 2.5.dp)
+            ) {
                 Text(
-                    opt.detail,
-                    fontSize = 11.8.sp,
-                    fontWeight = FontWeight.Normal,
-                    lineHeight = 16.5.sp,
-                    color = Brand.Muted,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    style = TextStyle(platformStyle = noFontPad)
+                    "推荐",
+                    style = TextStyle(
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Brand.Navy.copy(alpha = if (selected) 0.88f else 0.64f),
+                        platformStyle = noFontPad
+                    ),
+                    maxLines = 1,
+                    softWrap = false,
                 )
             }
         }
 
-        if (opt.recommended) {
-            Text(
-                "推荐",
-                style = TextStyle(
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Brand.Navy,
-                    platformStyle = noFontPad
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(
+                    start = 9.dp,
+                    end = 10.dp,
+                    top = if (opt.detail.isNotEmpty()) 11.dp else 10.5.dp,
+                    bottom = if (opt.detail.isNotEmpty()) 11.dp else 10.5.dp
                 ),
-                maxLines = 1,
-                softWrap = false,
-                modifier = Modifier
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // 左侧 19dp 精密单选圆钮：与首行标题顶对齐，多行大项扫视基准线完全一致
+            Box(
+                Modifier
+                    .padding(top = 1.dp)
+                    .size(19.dp)
                     .clip(CircleShape)
-                    .background(if (selected) Color(0xFFE4E9F8) else Color(0xFFEEF1FA))
-                    .padding(horizontal = 7.dp, vertical = 2.5.dp)
-            )
+                    .background(if (selected) Brand.Navy else Color.White)
+                    .border(
+                        width = if (selected) 0.dp else 1.35.dp,
+                        color = if (selected) Color.Transparent else Color(0xFFC2C8D6),
+                        shape = CircleShape
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                if (selected) {
+                    AppIcons.Check(Color.White, 11.dp)
+                }
+            }
+
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    opt.label,
+                    fontSize = 13.5.sp,
+                    fontWeight = if (selected || opt.detail.isNotEmpty()) FontWeight.SemiBold else FontWeight.Medium,
+                    lineHeight = 19.sp,
+                    color = if (selected) Brand.Navy else Brand.Ink,
+                    style = TextStyle(platformStyle = noFontPad),
+                    // 仅标题首行在有右上角标时留出 36dp 安全避让，下方说明小字 100% 吃满全宽
+                    modifier = if (opt.recommended) Modifier.padding(end = 36.dp) else Modifier
+                )
+                if (opt.detail.isNotEmpty()) {
+                    Text(
+                        opt.detail,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Normal,
+                        lineHeight = 17.5.sp,
+                        color = Brand.Muted,
+                        style = TextStyle(platformStyle = noFontPad)
+                    )
+                }
+            }
         }
     }
 }
