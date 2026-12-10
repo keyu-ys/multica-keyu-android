@@ -22,6 +22,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -47,6 +49,8 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -59,6 +63,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -1626,81 +1631,129 @@ private fun DecisionOptionRow(
     modifier: Modifier = Modifier,
 ) {
     val noFontPad = PlatformTextStyle(includeFontPadding = false)
-    val rowShape = RoundedCornerShape(12.dp)
-    // 推荐态不再贴任何折角贴纸/药丸胶囊：仅以极淡冷靛纸韵 + 深靛字色 + 无框轻字「· 推荐」安静示意
+    val rowShape = RoundedCornerShape(13.dp)
+    val isSingleLineStyle = opt.detail.isEmpty()
+
+    // 三态一眼分清：
+    // - 已选中：清晰冷雾蓝底 + 深靛细框 + 深靛实心白勾；
+    // - 推荐未选：柔和冰雾浅底 + 极淡冷靛细边 + 深靛单选环 + 行首不可拆行「推荐」微章（绝不出现「推/荐」折行断字）；
+    // - 普通未选：透明直落薄霜纸卡。
     val rowBg = when {
-        selected -> Color(0xFFF0F3FA)
-        opt.recommended -> Color(0x061B2550)
+        selected -> Color(0xFFE9EFFD)
+        opt.recommended -> Color(0xFFF2F5FD)
         else -> Color.Transparent
+    }
+    val rowBorderColor = when {
+        selected -> Brand.Navy.copy(alpha = 0.42f)
+        opt.recommended -> Color(0x281B2550)
+        else -> Color.Transparent
+    }
+    val rowBorderWidth = when {
+        selected -> 1.15.dp
+        opt.recommended -> 0.75.dp
+        else -> 0.dp
     }
     val radioBorderColor = when {
         selected -> Color.Transparent
-        opt.recommended -> Brand.Navy.copy(alpha = 0.36f)
-        else -> Color(0xFFC4CAD8)
+        opt.recommended -> Brand.Navy.copy(alpha = 0.56f)
+        else -> Color(0xFFC0C7D6)
     }
 
     Row(
         modifier
+            .defaultMinSize(minHeight = 52.dp)
             .clip(rowShape)
             .background(rowBg, rowShape)
+            .then(
+                if (rowBorderWidth > 0.dp) Modifier.border(rowBorderWidth, rowBorderColor, rowShape)
+                else Modifier
+            )
             .clickable(onClick = onClick)
             .padding(
-                start = 10.dp,
-                end = 10.dp,
-                top = if (opt.detail.isNotEmpty()) 10.5.dp else 10.dp,
-                bottom = if (opt.detail.isNotEmpty()) 10.5.dp else 10.dp
+                start = 11.dp,
+                end = 11.dp,
+                top = if (isSingleLineStyle) 13.dp else 12.dp,
+                bottom = if (isSingleLineStyle) 13.dp else 12.dp
             ),
-        verticalAlignment = Alignment.Top,
+        verticalAlignment = if (isSingleLineStyle) Alignment.CenterVertically else Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // 左侧 18.5dp 精密单选圆钮：与首行标题顶对齐；推荐项用极淡深靛细环，绝不冒充已选
+        // 左侧 19dp 精密单选圆钮：单行垂直居中、多行与首行标题顶对齐
         Box(
             Modifier
-                .padding(top = 1.5.dp)
-                .size(18.5.dp)
+                .padding(top = if (isSingleLineStyle) 0.dp else 1.5.dp)
+                .size(19.dp)
                 .clip(CircleShape)
                 .background(if (selected) Brand.Navy else Color.White)
                 .border(
-                    width = if (selected) 0.dp else 1.25.dp,
+                    width = if (selected) 0.dp else 1.3.dp,
                     color = radioBorderColor,
                     shape = CircleShape
                 ),
             contentAlignment = Alignment.Center
         ) {
             if (selected) {
-                AppIcons.Check(Color.White, 10.5.dp)
+                AppIcons.Check(Color.White, 11.dp)
             }
         }
 
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            val titleAnnotated = remember(opt.label, opt.recommended, selected) {
-                buildAnnotatedString {
-                    append(opt.label)
-                    if (opt.recommended) {
-                        withStyle(
-                            SpanStyle(
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = Brand.Navy.copy(alpha = if (selected) 0.72f else 0.50f),
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (opt.recommended) {
+                val recInlineContent = remember(selected) {
+                    mapOf(
+                        "rec_chip" to InlineTextContent(
+                            Placeholder(
+                                width = 2.75.em,
+                                height = 1.28.em,
+                                placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter
                             )
                         ) {
-                            append("  ·  推荐")
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .padding(end = 5.dp)
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(if (selected) Brand.Navy else Color(0xFFDFE8FD)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    "推荐",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (selected) Color.White else Brand.Navy,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    style = TextStyle(platformStyle = noFontPad)
+                                )
+                            }
                         }
+                    )
+                }
+                val titleAnnotated = remember(opt.label) {
+                    buildAnnotatedString {
+                        appendInlineContent("rec_chip", "[推荐]")
+                        append(opt.label)
                     }
                 }
+                Text(
+                    text = titleAnnotated,
+                    inlineContent = recInlineContent,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    lineHeight = 19.5.sp,
+                    color = Brand.Navy,
+                    style = TextStyle(platformStyle = noFontPad)
+                )
+            } else {
+                Text(
+                    opt.label,
+                    fontSize = 13.5.sp,
+                    fontWeight = if (selected || opt.detail.isNotEmpty()) FontWeight.SemiBold else FontWeight.Medium,
+                    lineHeight = 19.5.sp,
+                    color = if (selected) Brand.Navy else Brand.Ink,
+                    style = TextStyle(platformStyle = noFontPad)
+                )
             }
-            Text(
-                titleAnnotated,
-                fontSize = 13.5.sp,
-                fontWeight = if (selected || opt.detail.isNotEmpty()) FontWeight.SemiBold else FontWeight.Medium,
-                lineHeight = 19.sp,
-                color = when {
-                    selected -> Brand.Navy
-                    opt.recommended -> Color(0xFF1A244A)
-                    else -> Brand.Ink
-                },
-                style = TextStyle(platformStyle = noFontPad)
-            )
             if (opt.detail.isNotEmpty()) {
                 Text(
                     opt.detail,
