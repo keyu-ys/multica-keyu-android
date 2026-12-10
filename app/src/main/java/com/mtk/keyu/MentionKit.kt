@@ -170,43 +170,56 @@ internal fun stripMentionProtocolForDisplay(rawText: String): String {
 }
 
 /**
- * 将含 `[@名称](mention://type/id)` 或 `[TASK-123](mention://issue/id)` 的纯文本渲染为带钴蓝高亮的 AnnotatedString，
- * 供聊天用户气泡、排队消息栏等非 Markdown 文本场景使用，避免露出原始协议串。
+ * 将含 `[@名称](mention://type/id)`、`[TASK-123](mention://issue/id)` 以及纯文本任务编号（如 `TASK-123`）
+ * 渲染为带冷雾深靛高亮与可点击跳转的 AnnotatedString，供聊天用户气泡、排队消息栏等非 Markdown 文本场景使用。
  */
-internal fun buildMentionStyledText(rawText: String): AnnotatedString {
-    if (!rawText.contains("](mention://")) return AnnotatedString(rawText)
+internal fun buildMentionStyledText(
+    rawText: String,
+    issuePrefix: String = AppState.workspaceIssuePrefix.value,
+): AnnotatedString {
+    val hasProtocol = rawText.contains("](mention://")
+    val hasIssueCandidate = issuePrefix.isNotEmpty() && rawText.contains('-')
+    if (!hasProtocol && !hasIssueCandidate) return AnnotatedString(rawText)
     val mentionStyle = SpanStyle(
-        color = Color(0xFF2B5CE6),
+        color = Brand.AtPillFg,
         fontWeight = FontWeight.Medium
+    )
+    val bubbleIssueStyle = SpanStyle(
+        color = Brand.Navy,
+        background = Color(0x99FFFFFF),
+        fontWeight = FontWeight.SemiBold,
+        fontFeatureSettings = "tnum",
     )
     return buildAnnotatedString {
         var idx = 0
-        ANY_MENTION_LINK_RE.findAll(rawText).forEach { m ->
-            if (m.range.first > idx) {
-                append(rawText.substring(idx, m.range.first))
+        if (hasProtocol) {
+            ANY_MENTION_LINK_RE.findAll(rawText).forEach { m ->
+                if (m.range.first > idx) {
+                    appendPlainWithIssueRefs(rawText.substring(idx, m.range.first), issuePrefix, bubbleIssueStyle)
+                }
+                val rawLabel = m.groupValues[1]
+                val type = m.groupValues[2].lowercase()
+                val id = m.groupValues[3]
+                val isIssueRef = type == "issue"
+                val isEntityRef = isIssueRef || type == "doc" || type == "project"
+                val display = if (isEntityRef || rawLabel.startsWith("@")) rawLabel else "@$rawLabel"
+                if (isIssueRef) {
+                    val url = "mention://issue/$id"
+                    withLink(
+                        LinkAnnotation.Clickable(
+                            tag = url,
+                            styles = TextLinkStyles(style = bubbleIssueStyle),
+                            linkInteractionListener = LinkInteractionListener { InAppLinkRouter.open(url, display) }
+                        )
+                    ) { append("\u202F$display\u202F") }
+                } else {
+                    withStyle(mentionStyle) { append(display) }
+                }
+                idx = m.range.last + 1
             }
-            val rawLabel = m.groupValues[1]
-            val type = m.groupValues[2].lowercase()
-            val id = m.groupValues[3]
-            val isIssueRef = type == "issue"
-            val isEntityRef = isIssueRef || type == "doc" || type == "project"
-            val display = if (isEntityRef || rawLabel.startsWith("@")) rawLabel else "@$rawLabel"
-            if (isIssueRef) {
-                val url = "mention://issue/$id"
-                withLink(
-                    LinkAnnotation.Clickable(
-                        tag = url,
-                        styles = TextLinkStyles(style = mentionStyle),
-                        linkInteractionListener = LinkInteractionListener { InAppLinkRouter.open(url) }
-                    )
-                ) { append(display) }
-            } else {
-                withStyle(mentionStyle) { append(display) }
-            }
-            idx = m.range.last + 1
         }
         if (idx < rawText.length) {
-            append(rawText.substring(idx))
+            appendPlainWithIssueRefs(rawText.substring(idx), issuePrefix, bubbleIssueStyle)
         }
     }
 }

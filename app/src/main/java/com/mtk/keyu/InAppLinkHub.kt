@@ -1136,15 +1136,38 @@ fun InAppLinkHost() {
 
     LaunchedEffect(req.seq) {
         val raw = req.url.trim()
-        // 0. 站内任务引用协议 `mention://issue/<idOrIdent>` → 直接应用内跳任务详情
+        val scopeKey = "${api.server}|${api.slug}"
+
+        suspend fun resolveIssueRef(ref: String): Triple<String, String, String>? {
+            if (ref.isEmpty() || !api.loggedIn) return null
+            if (UUID_RE.matches(ref)) {
+                val cached = WorkCache.getIssue(scopeKey, ref)
+                val hintIdent = cached?.identifier?.ifEmpty { req.titleHint } ?: req.titleHint
+                return Triple(ref, cached?.title.orEmpty(), hintIdent)
+            }
+            WorkCache.findByIdentifier(scopeKey, ref)?.let { return it }
+            val fetched = io { api.resolveIssueByIdentifier(ref) }.getOrNull()
+            if (fetched != null && fetched.id.isNotEmpty()) {
+                WorkCache.setIssue(scopeKey, fetched)
+                return Triple(fetched.id, fetched.title, fetched.identifier.ifEmpty { ref.uppercase() })
+            }
+            return null
+        }
+
+        // 0. 站内任务引用协议 `mention://issue/<idOrIdent>` → 直接应用内跳任务详情（保留原 Tab，返回直回原位）
         if (raw.startsWith("mention://issue/", true)) {
             val ref = raw.substringAfter("mention://issue/").substringBefore('?').substringBefore('#').trim()
             if (ref.isNotEmpty() && api.loggedIn) {
-                val issueId = if (UUID_RE.matches(ref)) ref else io { api.issue(ref).id }.getOrNull()
-                if (!issueId.isNullOrBlank()) {
-                    AppState.openIssueReq.value = issueId to SystemClock.uptimeMillis()
+                val hit = resolveIssueRef(ref)
+                if (hit != null) {
+                    AppState.openIssueReq.value = AppState.OpenIssueRequest(
+                        issueId = hit.first,
+                        titleHint = hit.second,
+                        identifierHint = hit.third,
+                        switchToWorkTab = false,
+                    )
                 } else {
-                    AppState.showToast("无法打开该任务", MicroToastIcon.INFO)
+                    AppState.showToast("未找到任务 $ref", MicroToastIcon.INFO)
                 }
             }
             InAppLinkRouter.dismiss()
@@ -1173,13 +1196,17 @@ fun InAppLinkHost() {
 
         val fullUrl = api.resolveUrl(raw)
 
-        // 2. 站内 Multica 任务深链 → 应用内直接跳工作任务详情
+        // 2. 站内 Multica 任务深链 → 应用内直接跳工作任务详情（保留原 Tab，返回直回原位）
         val ownIssueRef = parseMulticaIssueRef(api, fullUrl)
         if (!ownIssueRef.isNullOrBlank() && api.loggedIn) {
-            val issueId = if (UUID_RE.matches(ownIssueRef)) ownIssueRef
-            else io { api.issue(ownIssueRef).id }.getOrNull()
-            if (!issueId.isNullOrBlank()) {
-                AppState.openIssueReq.value = issueId to SystemClock.uptimeMillis()
+            val hit = resolveIssueRef(ownIssueRef)
+            if (hit != null) {
+                AppState.openIssueReq.value = AppState.OpenIssueRequest(
+                    issueId = hit.first,
+                    titleHint = hit.second,
+                    identifierHint = hit.third,
+                    switchToWorkTab = false,
+                )
                 InAppLinkRouter.dismiss()
                 return@LaunchedEffect
             }

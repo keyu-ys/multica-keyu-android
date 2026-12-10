@@ -38,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -503,8 +504,9 @@ fun AgentSettingsSheet(
     val density = LocalDensity.current
     val enterAnim = remember { Animatable(0f) }
     var dragOffsetPx by remember { mutableFloatStateOf(0f) }
-    var drawerWidthPx by remember { mutableFloatStateOf(with(density) { 340.dp.toPx() }) }
+    var drawerWidthPx by remember { mutableFloatStateOf(with(density) { 332.dp.toPx() }) }
     var dismissing by remember { mutableStateOf(false) }
+    var horizontalChildLocked by remember { mutableStateOf(false) }
     val dismissThresholdPx = with(density) { 64.dp.toPx() }
 
     fun dismissSmooth() {
@@ -528,7 +530,6 @@ fun AgentSettingsSheet(
         val dragRatio = (dragOffsetPx / drawerWidthPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
         val scrimAlpha = (0.34f * enterAnim.value * (1f - dragRatio)).coerceIn(0f, 0.36f)
         val translateX = ((1f - enterAnim.value) * drawerWidthPx + dragOffsetPx).coerceAtLeast(0f)
-        val drawerShape = RoundedCornerShape(topStart = 22.dp, bottomStart = 22.dp)
 
         Box(
             Modifier
@@ -544,12 +545,11 @@ fun AgentSettingsSheet(
                 Modifier
                     .align(Alignment.CenterEnd)
                     .fillMaxHeight()
-                    .fillMaxWidth(0.86f)
-                    .widthIn(max = 360.dp)
+                    .fillMaxWidth(0.82f)
+                    .widthIn(max = 332.dp)
                     .onSizeChanged { if (it.width > 0) drawerWidthPx = it.width.toFloat() }
                     .offset { IntOffset(translateX.roundToInt(), 0) }
-                    .shadow(20.dp, drawerShape, ambientColor = Color(0x280C0F18), spotColor = Color(0x360C0F18))
-                    .clip(drawerShape)
+                    .shadow(20.dp, RectangleShape, clip = false, ambientColor = Color(0x280C0F18), spotColor = Color(0x360C0F18))
                     .background(SheetCanvas)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
@@ -558,8 +558,9 @@ fun AgentSettingsSheet(
                     )
                     .draggable(
                         orientation = Orientation.Horizontal,
+                        enabled = !horizontalChildLocked && !saving && !dismissing,
                         state = rememberDraggableState { delta ->
-                            if (!saving && !dismissing) {
+                            if (!horizontalChildLocked && !saving && !dismissing) {
                                 dragOffsetPx = (dragOffsetPx + delta).coerceAtLeast(0f)
                             }
                         },
@@ -612,11 +613,14 @@ fun AgentSettingsSheet(
                         currentRuntime.isOnline -> Brand.Success
                         else -> AmberDot
                     }
+                    val shortRtName = currentRuntime?.let {
+                        providerDisplayName(it.provider).ifEmpty { it.name }
+                    }.orEmpty()
                     val statusText = when {
                         !agent.runtimeBound || draftRuntimeId.isEmpty() -> "未绑定运行环境"
                         currentRuntime == null -> "运行环境加载中"
-                        currentRuntime.isOnline -> "${currentRuntime.name} · 在线"
-                        else -> "${currentRuntime.name} · 离线"
+                        currentRuntime.isOnline -> "$shortRtName · 在线"
+                        else -> "$shortRtName · 离线"
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(6.5.dp).clip(CircleShape).background(statusDot))
@@ -702,53 +706,24 @@ fun AgentSettingsSheet(
                                     modifier = Modifier.weight(1f)
                                 )
                             }
-                            if (sameMachineRuntimes.size <= 4) {
-                                val rtItems = remember(sameMachineRuntimes) {
-                                    sameMachineRuntimes.map { rt ->
-                                        val base = providerShortTabLabel(rt.provider)
-                                        rt.id to if (rt.isOnline) base else "$base(离线)"
-                                    }
-                                }
-                                SegmentedTrack(
-                                    items = rtItems,
-                                    selectedKey = draftRuntimeId,
-                                    enabled = canEdit,
-                                    onSelect = { targetId ->
-                                        sameMachineRuntimes.firstOrNull { it.id == targetId }?.let(::selectSameMachineRuntime)
-                                    }
-                                )
-                            } else {
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    sameMachineRuntimes.forEach { rt ->
-                                        val on = rt.id == draftRuntimeId
-                                        Row(
-                                            Modifier
-                                                .clip(RoundedCornerShape(9.dp))
-                                                .background(if (on) Brand.Ink else Brand.Surface)
-                                                .clickable(enabled = canEdit) { selectSameMachineRuntime(rt) }
-                                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                        ) {
-                                            Box(
-                                                Modifier
-                                                    .size(5.5.dp)
-                                                    .clip(CircleShape)
-                                                    .background(if (rt.isOnline) Brand.Success else AmberDot)
-                                            )
-                                            Text(
-                                                providerShortTabLabel(rt.provider),
-                                                fontSize = 12.sp,
-                                                fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
-                                                color = if (on) Color.White else Brand.InkSoft
-                                            )
-                                        }
-                                    }
+                            val rtItems = remember(sameMachineRuntimes) {
+                                sameMachineRuntimes.map { rt ->
+                                    TrackSegmentItem(
+                                        key = rt.id,
+                                        label = providerShortTabLabel(rt.provider),
+                                        dotColor = if (rt.isOnline) Brand.Success else AmberDot,
+                                    )
                                 }
                             }
+                            ScrollableSpringTrack(
+                                items = rtItems,
+                                selectedKey = draftRuntimeId,
+                                enabled = canEdit,
+                                onSelect = { targetId ->
+                                    sameMachineRuntimes.firstOrNull { it.id == targetId }?.let(::selectSameMachineRuntime)
+                                },
+                                onHorizontalDragLock = { locked -> horizontalChildLocked = locked }
+                            )
                         }
                         CardDivider()
                     } else if (currentRuntime != null) {
@@ -757,13 +732,16 @@ fun AgentSettingsSheet(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             RowLead { AppIcons.ServerLink(Brand.InkSoft, ROW_ICON) }
-                            Text("服务商", fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = Brand.Ink, modifier = Modifier.weight(1f))
+                            Text("服务商", fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = Brand.Ink, maxLines = 1, softWrap = false)
+                            Spacer(Modifier.width(10.dp))
                             Text(
                                 "${providerDisplayName(currentRuntime.provider)} · ${currentRuntime.hostLabel.ifEmpty { currentRuntime.name }}",
                                 fontSize = 12.5.sp,
                                 color = Brand.Muted,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                                modifier = Modifier.weight(1f)
                             )
                         }
                         CardDivider()
@@ -778,8 +756,8 @@ fun AgentSettingsSheet(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         RowLead { AppIcons.Sliders(Brand.InkSoft, ROW_ICON) }
-                        Text("模型", fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = Brand.Ink, modifier = Modifier.weight(1f))
-                        Spacer(Modifier.width(8.dp))
+                        Text("模型", fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = Brand.Ink, maxLines = 1, softWrap = false)
+                        Spacer(Modifier.width(10.dp))
                         if (loadingCatalog && catalogModels.isEmpty()) {
                             CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.6.dp, color = Brand.Navy)
                             Spacer(Modifier.width(6.dp))
@@ -791,7 +769,8 @@ fun AgentSettingsSheet(
                             color = Brand.Navy,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 175.dp)
+                            textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                            modifier = Modifier.weight(1f)
                         )
                         Spacer(Modifier.width(2.dp))
                         Icon(
@@ -1019,13 +998,16 @@ fun AgentSettingsSheet(
                                 )
                             }
                             val segItems = remember(thinkingOptions) {
-                                listOf("" to "默认") + thinkingOptions.map { it.value to thinkingLabelCn(it.value, it.label) }
+                                listOf(TrackSegmentItem("", "默认")) + thinkingOptions.map {
+                                    TrackSegmentItem(it.value, thinkingLabelCn(it.value, it.label))
+                                }
                             }
-                            SegmentedTrack(
+                            ScrollableSpringTrack(
                                 items = segItems,
                                 selectedKey = draftThinking,
                                 enabled = canEdit,
-                                onSelect = { draftThinking = it }
+                                onSelect = { draftThinking = it },
+                                onHorizontalDragLock = { locked -> horizontalChildLocked = locked }
                             )
                         }
                     }
@@ -1043,13 +1025,16 @@ fun AgentSettingsSheet(
                                 Text("响应速度", fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = Brand.Ink, modifier = Modifier.weight(1f))
                             }
                             val tierItems = remember(serviceTierOptions) {
-                                listOf("" to "跟随本地") + serviceTierOptions.map { it.id to serviceTierLabelCn(it.id, it.name) }
+                                listOf(TrackSegmentItem("", "跟随本地")) + serviceTierOptions.map {
+                                    TrackSegmentItem(it.id, serviceTierLabelCn(it.id, it.name))
+                                }
                             }
-                            SegmentedTrack(
+                            ScrollableSpringTrack(
                                 items = tierItems,
                                 selectedKey = draftTier,
                                 enabled = canEdit,
-                                onSelect = { draftTier = it }
+                                onSelect = { draftTier = it },
+                                onHorizontalDragLock = { locked -> horizontalChildLocked = locked }
                             )
                         }
                     }
@@ -1167,51 +1152,74 @@ fun AgentSettingsSheet(
 
                     // 5. 调用权限
                     CardDivider()
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        RowLead { AppIcons.ShieldCheck(Brand.InkSoft, ROW_ICON) }
-                        Text("调用权限", fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = Brand.Ink, modifier = Modifier.weight(1f))
-                        if (canEdit) {
-                            val permKey = when (draftPermWs) {
-                                false -> "private"
-                                true -> "workspace"
-                                null -> "members"
+                    if (canEdit && draftPermWs == null) {
+                        // 3 态（含「指定成员」）自动折行全宽展示，避免窄抽屉挤压左侧标题
+                        Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RowLead { AppIcons.ShieldCheck(Brand.InkSoft, ROW_ICON) }
+                                Text("调用权限", fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = Brand.Ink, modifier = Modifier.weight(1f))
+                                Text("指定成员", fontSize = 12.sp, color = Brand.Muted)
                             }
-                            val permItems = if (draftPermWs == null) {
-                                listOf("private" to "仅自己", "members" to "指定成员", "workspace" to "全工作区")
-                            } else {
-                                listOf("private" to "仅自己", "workspace" to "全工作区")
-                            }
-                            Box(Modifier.width(if (draftPermWs == null) 204.dp else 148.dp)) {
-                                SegmentedTrack(
-                                    items = permItems,
-                                    selectedKey = permKey,
-                                    enabled = true,
-                                    onSelect = { key ->
-                                        when (key) {
-                                            "private" -> { draftPermWs = false; permTouched = true }
-                                            "workspace" -> { draftPermWs = true; permTouched = true }
-                                        }
+                            SegmentedTrack(
+                                items = listOf("private" to "仅自己", "members" to "指定成员", "workspace" to "全工作区"),
+                                selectedKey = "members",
+                                enabled = true,
+                                onSelect = { key ->
+                                    when (key) {
+                                        "private" -> { draftPermWs = false; permTouched = true }
+                                        "workspace" -> { draftPermWs = true; permTouched = true }
                                     }
-                                )
+                                }
+                            )
+                        }
+                    } else {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RowLead { AppIcons.ShieldCheck(Brand.InkSoft, ROW_ICON) }
+                            Text("调用权限", fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = Brand.Ink, modifier = Modifier.weight(1f))
+                            if (canEdit) {
+                                val permKey = if (draftPermWs == true) "workspace" else "private"
+                                Box(Modifier.width(142.dp)) {
+                                    SegmentedTrack(
+                                        items = listOf("private" to "仅自己", "workspace" to "全工作区"),
+                                        selectedKey = permKey,
+                                        enabled = true,
+                                        onSelect = { key ->
+                                            when (key) {
+                                                "private" -> { draftPermWs = false; permTouched = true }
+                                                "workspace" -> { draftPermWs = true; permTouched = true }
+                                            }
+                                        }
+                                    )
+                                }
+                            } else {
+                                val label = when {
+                                    agent.permissionMode == "private" -> "仅拥有者"
+                                    agent.permissionWorkspaceWide -> "全工作区"
+                                    else -> "指定成员"
+                                }
+                                Text(label, fontSize = 13.5.sp, color = Brand.Muted, fontWeight = FontWeight.Medium)
                             }
-                        } else {
-                            val label = when {
-                                agent.permissionMode == "private" -> "仅拥有者"
-                                agent.permissionWorkspaceWide -> "全工作区"
-                                else -> "指定成员"
-                            }
-                            Text(label, fontSize = 13.5.sp, color = Brand.Muted, fontWeight = FontWeight.Medium)
                         }
                     }
                 }
 
-                Spacer(Modifier.height(if (isDirty) 6.dp else 18.dp))
-                if (!isDirty && saveError.isEmpty()) {
-                    Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars.union(WindowInsets.ime)))
-                }
+                Spacer(Modifier.height(if (isDirty) 6.dp else 12.dp))
+            }
+
+            // 固定底部导航栏安全区：滚动视口始终收口在系统手势横条之上，杜绝手势条压穿「调用权限」等底部行
+            if (!isDirty && saveError.isEmpty()) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(SheetCanvas)
+                        .windowInsetsBottomHeight(WindowInsets.navigationBars.union(WindowInsets.ime))
+                )
             }
 
             // 底部高对比保存条（有改动时顺滑滑入）

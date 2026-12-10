@@ -71,13 +71,41 @@ object AppState {
     // ---- 工作（收件箱）----
     /** 「与我相关」未读的任务数，用于顶部「工作」角标。 */
     val workUnread = mutableIntStateOf(0)
-    /** 点击系统通知后要打开的任务：issueId + 时间戳。 */
-    val openIssueReq = mutableStateOf<Pair<String, Long>?>(null)
+    /** 打开任务请求（系统通知默认切去工作页；聊天/正文内点任务编号则留在原 Tab，返回直回聊天原位）。 */
+    data class OpenIssueRequest(
+        val issueId: String,
+        val titleHint: String = "",
+        val identifierHint: String = "",
+        val switchToWorkTab: Boolean = true,
+        val seq: Long = android.os.SystemClock.uptimeMillis(),
+    )
+    val openIssueReq = mutableStateOf<OpenIssueRequest?>(null)
+    /** 当前工作区任务编号前缀（如 MUL / ENG 等，从 /api/workspaces 动态同步，不硬编码）。 */
+    val workspaceIssuePrefix = mutableStateOf("")
     /** 前台正在查看的任务，用于免打扰。 */
     @Volatile var foregroundIssueId: String? = null
     @Volatile var myUserId: String = ""
     val members = java.util.concurrent.ConcurrentHashMap<String, Member>()
     val membersVersion = mutableIntStateOf(0)
+
+    fun hydrateWorkspaceIssuePrefix(prefs: SharedPreferences, scopeKey: String) {
+        if (scopeKey.isEmpty()) return
+        val cached = prefs.getString("ws_issue_prefix_$scopeKey", "").orEmpty().trim().uppercase()
+        if (cached.isNotEmpty() && workspaceIssuePrefix.value != cached) {
+            onMain { workspaceIssuePrefix.value = cached }
+        }
+    }
+
+    fun setWorkspaceIssuePrefix(prefs: SharedPreferences, scopeKey: String, prefix: String) {
+        val clean = prefix.trim().uppercase()
+        if (clean.isEmpty() || !clean.all { it.isLetterOrDigit() }) return
+        if (scopeKey.isNotEmpty()) {
+            prefs.edit().putString("ws_issue_prefix_$scopeKey", clean).apply()
+        }
+        if (workspaceIssuePrefix.value != clean) {
+            onMain { workspaceIssuePrefix.value = clean }
+        }
+    }
 
     fun updateMembers(map: Map<String, Member>) {
         if (map.isEmpty()) return

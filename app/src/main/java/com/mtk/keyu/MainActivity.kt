@@ -137,7 +137,7 @@ class MainActivity : ComponentActivity() {
             openSession.value = it to SystemClock.uptimeMillis()
         }
         intent?.getStringExtra("open_issue")?.takeIf { it.isNotEmpty() }?.let {
-            AppState.openIssueReq.value = it to SystemClock.uptimeMillis()
+            AppState.openIssueReq.value = AppState.OpenIssueRequest(issueId = it, switchToWorkTab = true)
         }
 
         val cachedEmail = prefs.getString("email", "").orEmpty()
@@ -293,7 +293,7 @@ class MainActivity : ComponentActivity() {
             openSession.value = it to SystemClock.uptimeMillis()
         }
         intent.getStringExtra("open_issue")?.takeIf { it.isNotEmpty() }?.let {
-            AppState.openIssueReq.value = it to SystemClock.uptimeMillis()
+            AppState.openIssueReq.value = AppState.OpenIssueRequest(issueId = it, switchToWorkTab = true)
         }
         if (intent.getBooleanExtra("request_capture", false)) {
             window.decorView.post { reauthCapture?.invoke() }
@@ -534,7 +534,10 @@ fun ChatHome(
     var menuSession by remember { mutableStateOf<Session?>(null) }
     val mutedSessions = AppState.mutedSessions.value
     val haptic = LocalHapticFeedback.current
-    LaunchedEffect(Unit) { AppState.hydrateMuted(prefs) }
+    LaunchedEffect(scopeKey) {
+        AppState.hydrateMuted(prefs)
+        AppState.hydrateWorkspaceIssuePrefix(prefs, scopeKey)
+    }
     // 顶部「聊天 | 工作」切换（HorizontalPager 驱动，支持跟手左右滑动与平滑过渡动画）
     var tab by rememberSaveable { mutableStateOf("chat") }
     val pagerState = rememberPagerState(initialPage = if (tab == "work") 1 else 0, pageCount = { 2 })
@@ -1065,10 +1068,13 @@ fun ChatHome(
             launch {
                 io { api.runtimes() }.onSuccess { rts -> runtimes = rts }
             }
-            // 冷启动静默预加载工作区成员与小队，让聊天页 @提及首帧即有完整人员/小队候选
+            // 冷启动静默预加载工作区成员、任务前缀与小队，让聊天页 @提及与任务号识别首帧即完备
             launch {
                 io { api.members() }.onSuccess { m ->
                     if (m.isNotEmpty()) io { LocalStore.saveMembers(scopeKey, m) }
+                }
+                if (AppState.workspaceIssuePrefix.value.isEmpty()) {
+                    io { api.syncWorkspaceIssuePrefix() }
                 }
             }
             launch {
@@ -1314,13 +1320,19 @@ fun ChatHome(
     BackHandler(spaceOpen && !drawer.isOpen) { closeSpaceDeck() }
     BackHandler(tab == "work" && openIssue == null && !drawer.isOpen && !spaceOpen) { tab = "chat" }
 
-    // 点击「工作」类系统通知 → 切到工作页并打开对应任务
+    // 打开任务：系统通知切去工作页；聊天/正文内点击任务号则保留原 Tab，返回直回原聊天位置
     LaunchedEffect(AppState.openIssueReq.value) {
         val req = AppState.openIssueReq.value ?: return@LaunchedEffect
         if (spaceOpen || spaceProgress.value > 0.01f) closeSpaceDeck()
         scope.launch { drawer.close() }
-        tab = "work"
-        issueStack = listOf(Triple(req.first, "", ""))
+        if (req.switchToWorkTab) {
+            tab = "work"
+            issueStack = listOf(Triple(req.issueId, req.titleHint, req.identifierHint))
+        } else if (issueStack.isNotEmpty() && issueStack.last().first != req.issueId) {
+            issueStack = issueStack + Triple(req.issueId, req.titleHint, req.identifierHint)
+        } else {
+            issueStack = listOf(Triple(req.issueId, req.titleHint, req.identifierHint))
+        }
         AppState.openIssueReq.value = null
     }
 
@@ -3501,9 +3513,11 @@ private fun ChatQueueBar(
             ) {
                 Box(Modifier.size(5.dp).background(Brand.Lavender, CircleShape))
                 Spacer(Modifier.width(8.dp))
-                val queueDisplay = remember(task.content) {
+                val issuePrefix = AppState.workspaceIssuePrefix.value
+                val queueDisplay = remember(task.content, issuePrefix) {
                     val raw = task.content.trim()
-                    if (raw.isEmpty()) androidx.compose.ui.text.AnnotatedString("排队消息") else buildMentionStyledText(raw)
+                    if (raw.isEmpty()) androidx.compose.ui.text.AnnotatedString("排队消息")
+                    else buildMentionStyledText(raw, issuePrefix)
                 }
                 Text(
                     queueDisplay,
@@ -3668,7 +3682,8 @@ fun MessageRow(
             ) {
                 val text = m.content.replace(Regex("!\\[[^\\]]*]\\([^)]*\\)"), "").trim()
                 val displayText = remember(text) { stripMentionProtocolForDisplay(text) }
-                val styledText = remember(text) { buildMentionStyledText(text) }
+                val issuePrefix = AppState.workspaceIssuePrefix.value
+                val styledText = remember(text, issuePrefix) { buildMentionStyledText(text, issuePrefix) }
                 if (displayText.isNotEmpty() && displayText != "（见图片）") {
                     val isLongUser = displayText.length > 420 || displayText.count { it == '\n' } > 12
                     var userExpanded by remember(m.id) { mutableStateOf(false) }

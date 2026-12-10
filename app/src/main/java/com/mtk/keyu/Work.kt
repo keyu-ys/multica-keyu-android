@@ -1580,6 +1580,21 @@ object WorkCache {
         return LocalStore.loadIssue(scope, issueId)?.also { issues[k] = it }
     }
 
+    /** 按任务编号（如 `TASK-123`）从本地内存索引 0ms 查回 `(issueId, title, identifier)`。 */
+    fun findByIdentifier(scope: String, identifier: String): Triple<String, String, String>? {
+        val target = identifier.trim()
+        if (target.isEmpty()) return null
+        val scopePrefix = "$scope|"
+        issues.entries.firstOrNull { (k, v) ->
+            k.startsWith(scopePrefix) && v.identifier.equals(target, ignoreCase = true)
+        }?.value?.let { return Triple(it.id, it.title, it.identifier) }
+        topologyRefs.values.firstOrNull { it.identifier.equals(target, ignoreCase = true) }
+            ?.let { return Triple(it.id, it.title, it.identifier) }
+        items.firstOrNull { it.issueIdentifier.equals(target, ignoreCase = true) && it.issueId.isNotEmpty() }
+            ?.let { return Triple(it.issueId, it.title, it.issueIdentifier) }
+        return null
+    }
+
     fun setIssue(scope: String, iss: IssueBrief) {
         issues["$scope|${iss.id}"] = iss
         if (iss.id.isNotEmpty()) {
@@ -4872,8 +4887,8 @@ private fun IssueRightDrawer(
             Column(
                 Modifier
                     .fillMaxHeight()
-                    .fillMaxWidth(0.84f)
-                    .widthIn(max = 320.dp)
+                    .fillMaxWidth(0.82f)
+                    .widthIn(max = 332.dp)
                     .shadow(18.dp)
                     .background(Brand.CanvasWork)
                     .systemBarsPadding()

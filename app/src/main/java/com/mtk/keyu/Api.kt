@@ -1338,6 +1338,26 @@ class Api(private val prefs: SharedPreferences) {
     fun issue(id: String): IssueBrief = parseIssueBrief(JSONObject(call("/api/issues/$id")))
 
     /**
+     * 按任务编号（如 `TASK-123`）或 UUID 解析任务详情：
+     * 优先直查 `/api/issues/{ref}`，若服务端仅接受 UUID 则自动回退按编号检索匹配。
+     */
+    fun resolveIssueByIdentifier(identifierOrId: String): IssueBrief? {
+        val ref = identifierOrId.trim()
+        if (ref.isEmpty()) return null
+        runCatching { issue(ref) }.getOrNull()?.let { return it }
+        val encoded = java.net.URLEncoder.encode(ref, "UTF-8")
+        val candidates = runCatching {
+            val raw = call("/api/issues?search=$encoded&limit=20")
+            val arr = if (raw.trimStart().startsWith("[")) JSONArray(raw) else JSONObject(raw).optJSONArray("issues") ?: JSONArray()
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                if (o.str("identifier").equals(ref, ignoreCase = true)) parseIssueBrief(o) else null
+            }
+        }.getOrDefault(emptyList())
+        return candidates.firstOrNull()
+    }
+
+    /**
      * 修改任务状态（与官方 CLI `multica issue status <id> <status> [--no-start]` 对齐）。
      * 重新打开已完结任务或父单连带批量结清子单时传 [suppressRun] = true，避免误触发智能体空跑。
      */
@@ -1678,13 +1698,34 @@ class Api(private val prefs: SharedPreferences) {
 
     @Volatile private var cachedWorkspaceId: Pair<String, String>? = null
 
+    /** 当前工作区对象（按 slug 匹配，同时静默同步 `issue_prefix` 到全局状态与本地缓存）。 */
+    private fun fetchCurrentWorkspaceObj(): JSONObject? {
+        val wsRaw = call("/api/workspaces")
+        val wsArr = if (wsRaw.trimStart().startsWith("[")) JSONArray(wsRaw) else JSONObject(wsRaw).optJSONArray("workspaces") ?: JSONArray()
+        val ws = (0 until wsArr.length()).map { wsArr.getJSONObject(it) }
+            .firstOrNull { it.optString("slug") == slug }
+        if (ws != null) {
+            val prefix = ws.optString("issue_prefix").trim().uppercase()
+            if (prefix.isNotEmpty()) {
+                AppState.setWorkspaceIssuePrefix(prefs, "$server|$slug", prefix)
+            }
+        }
+        return ws
+    }
+
+    /** 主动同步当前工作区 `issue_prefix`（供冷启动快速生效）。 */
+    fun syncWorkspaceIssuePrefix(): String {
+        val ws = runCatching { fetchCurrentWorkspaceObj() }.getOrNull() ?: return AppState.workspaceIssuePrefix.value
+        val prefix = ws.optString("issue_prefix").trim().uppercase()
+        if (prefix.isNotEmpty()) AppState.setWorkspaceIssuePrefix(prefs, "$server|$slug", prefix)
+        return prefix
+    }
+
     /** 当前工作区 id（按 slug 匹配，进程内缓存）。 */
     fun workspaceId(): String {
         cachedWorkspaceId?.let { (s, id) -> if (s == "$server|$slug") return id }
-        val wsRaw = call("/api/workspaces")
-        val wsArr = if (wsRaw.trimStart().startsWith("[")) JSONArray(wsRaw) else JSONObject(wsRaw).optJSONArray("workspaces") ?: JSONArray()
-        val id = (0 until wsArr.length()).map { wsArr.getJSONObject(it) }
-            .firstOrNull { it.optString("slug") == slug }?.optString("id").orEmpty()
+        val ws = fetchCurrentWorkspaceObj()
+        val id = ws?.optString("id").orEmpty()
         require(id.isNotEmpty()) { "找不到当前工作区" }
         cachedWorkspaceId = "$server|$slug" to id
         return id
@@ -1717,9 +1758,7 @@ class Api(private val prefs: SharedPreferences) {
     /** 工作区成员（用于收件箱里显示同事姓名/头像），带进程内缓存。 */
     fun members(): Map<String, Member> {
         if (AppState.members.isNotEmpty()) return AppState.members
-        val wsRaw = call("/api/workspaces")
-        val wsArr = if (wsRaw.trimStart().startsWith("[")) JSONArray(wsRaw) else JSONObject(wsRaw).optJSONArray("workspaces") ?: JSONArray()
-        val ws = (0 until wsArr.length()).map { wsArr.getJSONObject(it) }.firstOrNull { it.optString("slug") == slug } ?: return emptyMap()
+        val ws = fetchCurrentWorkspaceObj() ?: return emptyMap()
         val raw = call("/api/workspaces/${ws.getString("id")}/members")
         val arr = if (raw.trimStart().startsWith("[")) JSONArray(raw) else JSONObject(raw).optJSONArray("members") ?: JSONArray()
         val map = (0 until arr.length()).map { arr.getJSONObject(it) }.associate {

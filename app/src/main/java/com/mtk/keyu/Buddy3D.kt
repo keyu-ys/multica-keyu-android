@@ -13,8 +13,12 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -31,7 +35,10 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -40,6 +47,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -294,6 +302,240 @@ fun SpringSegmentedTrack(
                 }
             }
         }
+    }
+}
+
+data class TrackSegmentItem(
+    val key: String,
+    val label: String,
+    val dotColor: Color? = null,
+)
+
+/**
+ * 自适应可横向滑动的弹簧分段轨道（用于运行环境服务商、思考深度等项数与字长变化大的场景）：
+ * - 项数少、总宽未超容器时：按内容自然宽度比例撑满轨道，均衡不空荡；
+ * - 项数多或名称较长时：每项保持完整自然宽度、绝不截断成省略号，支持丝滑横向滑动并自动居中选中项，
+ *   左右溢出边缘以同轨道冷雾色柔和渐隐提示可滑；滑动期间自动锁定外层抽屉横滑手势。
+ */
+@Composable
+fun ScrollableSpringTrack(
+    items: List<TrackSegmentItem>,
+    selectedKey: String,
+    enabled: Boolean,
+    onSelect: (String) -> Unit,
+    onHorizontalDragLock: (Boolean) -> Unit = {},
+) {
+    if (items.isEmpty()) return
+    val view = LocalView.current
+    val density = LocalDensity.current
+    val hScroll = rememberScrollState()
+    val selIndex = items.indexOfFirst { it.key == selectedKey }.coerceAtLeast(0)
+    val trackBg = Color(0xFFF1F2F6)
+    val itemHeight = 33.dp
+    val gapDp = 2.dp
+
+    var selectedBounds by remember(items) { mutableStateOf<Pair<Float, Float>?>(null) }
+    var viewportPx by remember { mutableIntStateOf(0) }
+    val thumbX = remember { Animatable(0f) }
+    val thumbW = remember { Animatable(0f) }
+    var snapped by remember(items) { mutableStateOf(false) }
+
+    LaunchedEffect(selectedBounds) {
+        val b = selectedBounds ?: return@LaunchedEffect
+        val (tx, tw) = b
+        if (!snapped) {
+            thumbX.snapTo(tx)
+            thumbW.snapTo(tw)
+            snapped = true
+        } else {
+            launch { thumbX.animateTo(tx, spring(dampingRatio = 0.82f, stiffness = 480f)) }
+            launch { thumbW.animateTo(tw, spring(dampingRatio = 0.82f, stiffness = 480f)) }
+        }
+        if (viewportPx > 0 && hScroll.maxValue > 0) {
+            val target = (tx + tw / 2f - viewportPx / 2f).roundToInt().coerceIn(0, hScroll.maxValue)
+            hScroll.animateScrollTo(target)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { onHorizontalDragLock(false) }
+    }
+
+    BoxWithConstraints(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(11.dp))
+            .background(trackBg)
+            .padding(3.dp)
+            .pointerInput(hScroll) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    val scrollable = hScroll.maxValue > 0
+                    if (scrollable) onHorizontalDragLock(true)
+                    try {
+                        do {
+                            val ev = awaitPointerEvent(PointerEventPass.Initial)
+                        } while (ev.changes.any { it.pressed })
+                    } finally {
+                        if (scrollable) onHorizontalDragLock(false)
+                    }
+                }
+            }
+    ) {
+        val availPx = with(density) { maxWidth.roundToPx() }.coerceAtLeast(1)
+        if (viewportPx != availPx) viewportPx = availPx
+        val heightPx = with(density) { itemHeight.roundToPx() }
+        val gapPx = with(density) { gapDp.roundToPx() }
+
+        Box(Modifier.fillMaxWidth()) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(hScroll)
+            ) {
+                SubcomposeLayout { _ ->
+                    val count = items.size
+                    // 1) 测量每一项的自然宽度（单行绝不截断）
+                    val naturalWidths = IntArray(count)
+                    items.forEachIndexed { idx, item ->
+                        val m = subcompose("probe_$idx") {
+                            SegmentItemContent(item = item, selected = idx == selIndex, enabled = enabled)
+                        }.first()
+                        naturalWidths[idx] = m.measure(Constraints(minHeight = heightPx, maxHeight = heightPx)).width
+                    }
+
+                    val totalGaps = gapPx * (count - 1).coerceAtLeast(0)
+                    val naturalTotal = naturalWidths.sum() + totalGaps
+                    val finalWidths = IntArray(count)
+                    if (naturalTotal < availPx && count > 0) {
+                        val extra = availPx - naturalTotal
+                        val baseAdd = extra / count
+                        val rem = extra % count
+                        for (i in 0 until count) {
+                            finalWidths[i] = naturalWidths[i] + baseAdd + if (i < rem) 1 else 0
+                        }
+                    } else {
+                        for (i in 0 until count) finalWidths[i] = naturalWidths[i]
+                    }
+
+                    val xs = IntArray(count)
+                    var curX = 0
+                    for (i in 0 until count) {
+                        xs[i] = curX
+                        curX += finalWidths[i] + gapPx
+                    }
+                    val totalW = (if (count > 0) xs[count - 1] + finalWidths[count - 1] else availPx).coerceAtLeast(availPx)
+
+                    val selX = xs[selIndex].toFloat()
+                    val selW = finalWidths[selIndex].toFloat()
+                    val nextBounds = selX to selW
+                    if (selectedBounds != nextBounds) selectedBounds = nextBounds
+
+                    val drawW = (if (snapped) thumbW.value else selW).roundToInt().coerceAtLeast(1)
+                    val drawX = (if (snapped) thumbX.value else selX).roundToInt()
+
+                    val thumbPlaceable = subcompose("thumb") {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .shadow(
+                                    elevation = 1.5.dp,
+                                    shape = RoundedCornerShape(8.5.dp),
+                                    ambientColor = Color(0x16000000),
+                                    spotColor = Color(0x24000000)
+                                )
+                                .clip(RoundedCornerShape(8.5.dp))
+                                .background(Color.White)
+                        )
+                    }.first().measure(Constraints.fixed(drawW, heightPx))
+
+                    val itemPlaceables = items.mapIndexed { idx, item ->
+                        val on = idx == selIndex
+                        subcompose("item_$idx") {
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .clip(RoundedCornerShape(8.5.dp))
+                                    .clickable(
+                                        enabled = enabled,
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null
+                                    ) {
+                                        if (!on) {
+                                            view.tickHaptic()
+                                            onSelect(item.key)
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                SegmentItemContent(item = item, selected = on, enabled = enabled)
+                            }
+                        }.first().measure(Constraints.fixed(finalWidths[idx], heightPx))
+                    }
+
+                    layout(totalW, heightPx) {
+                        thumbPlaceable.placeRelative(drawX, 0)
+                        itemPlaceables.forEachIndexed { idx, p ->
+                            p.placeRelative(xs[idx], 0)
+                        }
+                    }
+                }
+            }
+
+            // 左右溢出柔和渐隐，提示可横向滑动
+            if (hScroll.canScrollBackward) {
+                Box(
+                    Modifier
+                        .align(Alignment.CenterStart)
+                        .width(18.dp)
+                        .height(itemHeight)
+                        .background(Brush.horizontalGradient(listOf(trackBg, Color.Transparent)))
+                )
+            }
+            if (hScroll.canScrollForward) {
+                Box(
+                    Modifier
+                        .align(Alignment.CenterEnd)
+                        .width(18.dp)
+                        .height(itemHeight)
+                        .background(Brush.horizontalGradient(listOf(Color.Transparent, trackBg)))
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SegmentItemContent(
+    item: TrackSegmentItem,
+    selected: Boolean,
+    enabled: Boolean,
+) {
+    Row(
+        Modifier.padding(horizontal = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        if (item.dotColor != null) {
+            Box(
+                Modifier
+                    .size(5.5.dp)
+                    .clip(CircleShape)
+                    .background(item.dotColor)
+            )
+        }
+        Text(
+            item.label,
+            fontSize = 12.5.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = when {
+                selected -> Brand.Ink
+                enabled -> Brand.Muted
+                else -> Brand.Subtle
+            },
+            maxLines = 1,
+            softWrap = false
+        )
     }
 }
 

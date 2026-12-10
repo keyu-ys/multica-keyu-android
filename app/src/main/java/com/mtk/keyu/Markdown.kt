@@ -710,16 +710,75 @@ private fun inAppUrlLink(url: String, linkStyle: SpanStyle): LinkAnnotation.Url 
         linkInteractionListener = LinkInteractionListener { InAppLinkRouter.open(url) }
     )
 
-internal fun inline(src: String): AnnotatedString = buildAnnotatedString {
+private val issueRefRegexCache = java.util.concurrent.ConcurrentHashMap<String, Regex>()
+
+internal fun issueIdentifierRegex(prefix: String): Regex? {
+    val clean = prefix.trim().uppercase()
+    if (clean.isEmpty() || !clean.all { it.isLetterOrDigit() }) return null
+    return issueRefRegexCache.getOrPut(clean) {
+        Regex(
+            "(?<![A-Za-z0-9_/-])(${Regex.escape(clean)}-\\d{1,7})(?![A-Za-z0-9_-])",
+            if (clean.length >= 2) setOf(RegexOption.IGNORE_CASE) else emptySet()
+        )
+    }
+}
+
+internal val ISSUE_CHIP_STYLE = SpanStyle(
+    color = Brand.Navy,
+    background = Color(0xFFEEF2FC),
+    fontWeight = FontWeight.SemiBold,
+    fontFeatureSettings = "tnum",
+)
+
+internal fun AnnotatedString.Builder.appendPlainWithIssueRefs(
+    segment: String,
+    issuePrefix: String,
+    chipStyle: SpanStyle = ISSUE_CHIP_STYLE,
+) {
+    if (segment.isEmpty()) return
+    val re = issueIdentifierRegex(issuePrefix)
+    if (re == null || !segment.contains('-')) {
+        append(segment)
+        return
+    }
+    var last = 0
+    re.findAll(segment).forEach { m ->
+        if (m.range.first > last) append(segment.substring(last, m.range.first))
+        val normalized = m.groupValues[1].uppercase()
+        val url = "mention://issue/$normalized"
+        withLink(
+            LinkAnnotation.Clickable(
+                tag = url,
+                styles = TextLinkStyles(style = chipStyle),
+                linkInteractionListener = LinkInteractionListener { InAppLinkRouter.open(url, normalized) }
+            )
+        ) {
+            append("\u202F$normalized\u202F")
+        }
+        last = m.range.last + 1
+    }
+    if (last < segment.length) append(segment.substring(last))
+}
+
+internal fun inline(
+    src: String,
+    issuePrefix: String = AppState.workspaceIssuePrefix.value,
+    autoIssueRefs: Boolean = true,
+): AnnotatedString = buildAnnotatedString {
     val s = normalizeInlineHtml(src)
     val linkStyle = SpanStyle(color = Brand.Navy, textDecoration = TextDecoration.Underline)
+    val activePrefix = if (autoIssueRefs) issuePrefix else ""
     var i = 0
     INLINE_RE.findAll(s).forEach { m ->
-        append(s.substring(i, m.range.first))
+        appendPlainWithIssueRefs(s.substring(i, m.range.first), activePrefix)
         val g = m.groupValues
         when {
-            g[1].isNotEmpty() -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, fontStyle = FontStyle.Italic, color = Brand.Ink)) { append(g[1]) }
-            g[2].isNotEmpty() || g[3].isNotEmpty() -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = Brand.Ink)) { append(inline(g[2].ifEmpty { g[3] })) }
+            g[1].isNotEmpty() -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, fontStyle = FontStyle.Italic, color = Brand.Ink)) {
+                appendPlainWithIssueRefs(g[1], activePrefix)
+            }
+            g[2].isNotEmpty() || g[3].isNotEmpty() -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = Brand.Ink)) {
+                append(inline(g[2].ifEmpty { g[3] }, issuePrefix = issuePrefix, autoIssueRefs = autoIssueRefs))
+            }
             g[4].isNotEmpty() -> withStyle(SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 13.5.sp, background = Color(0xFFEDF0F7), color = Brand.Navy)) { append(" ${g[4]} ") }
             g[5].isNotEmpty() -> withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough, color = Brand.Muted)) { append(g[5]) }
             g[7].isNotEmpty() -> {
@@ -735,29 +794,37 @@ internal fun inline(src: String): AnnotatedString = buildAnnotatedString {
                         url.startsWith("mention://doc/", true) ||
                         url.startsWith("mention://project/", true)
                     val label = g[8].let { if (it.startsWith("@") || isEntityRef) it else "@$it" }
-                    val mentionStyle = SpanStyle(
-                        color = Color(0xFF2B5CE6),
-                        background = Color(0xFFEDF3FF),
-                        fontWeight = FontWeight.Medium
-                    )
+                    val mentionStyle = if (isIssueRef) {
+                        ISSUE_CHIP_STYLE
+                    } else {
+                        SpanStyle(
+                            color = Brand.AtPillFg,
+                            background = Brand.AtPillBg,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
                     if (isIssueRef) {
                         withLink(
                             LinkAnnotation.Clickable(
                                 tag = url,
                                 styles = TextLinkStyles(style = mentionStyle),
-                                linkInteractionListener = LinkInteractionListener { InAppLinkRouter.open(url) }
+                                linkInteractionListener = LinkInteractionListener { InAppLinkRouter.open(url, label) }
                             )
-                        ) { append(" $label ") }
+                        ) { append("\u202F$label\u202F") }
                     } else {
                         withStyle(mentionStyle) { append(" $label ") }
                     }
-                } else if (isWebUrl(url)) withLink(inAppUrlLink(url, linkStyle)) { append(inline(g[8])) }
+                } else if (isWebUrl(url)) withLink(inAppUrlLink(url, linkStyle)) {
+                    append(inline(g[8], issuePrefix = issuePrefix, autoIssueRefs = false))
+                }
                 else withStyle(linkStyle) { append(g[8]) }
             }
-            g[10].isNotEmpty() -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(g[10]) }
+            g[10].isNotEmpty() -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
+                appendPlainWithIssueRefs(g[10], activePrefix)
+            }
             g[11].isNotEmpty() -> withLink(inAppUrlLink(g[11], linkStyle)) { append(g[11]) }
         }
         i = m.range.last + 1
     }
-    append(s.substring(i))
+    appendPlainWithIssueRefs(s.substring(i), activePrefix)
 }
