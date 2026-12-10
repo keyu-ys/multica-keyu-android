@@ -670,6 +670,84 @@ fun Modifier.liquidGlassUserBubble(shape: Shape): Modifier = drawWithCache {
     }
 }
 
+/**
+ * 素纸微霜 · 同源轻微霜整卡（用于待决策单卡清单）：
+ * - 比我方喷砂气泡轻一档的同源中性微霜材质（#FAFAFC → #F7F8FA → #F4F5F8 + 0.5x 极细喷砂微粒）；
+ * - 统一 20dp 圆角 + 上半弧纯白倒角反光 + 极轻底厚暗带，消除 2D 线框表格与 3D 磨砂气泡的材质互斥，
+ *   形成「薄微霜单卡 → 中喷砂气泡 → 厚液态底栏」的连续物理厚度阶梯。
+ */
+fun Modifier.liquidGlassDecisionSheet(shape: Shape): Modifier = drawWithCache {
+    val w = size.width
+    val h = size.height
+    if (w <= 1f || h <= 1f) return@drawWithCache onDrawBehind {}
+
+    val outline = shape.createOutline(size, layoutDirection, this@drawWithCache)
+    val clipShapePath = Path().apply {
+        when (outline) {
+            is Outline.Generic -> addPath(outline.path)
+            is Outline.Rounded -> addRoundRect(outline.roundRect)
+            is Outline.Rectangle -> addRect(outline.rect)
+        }
+    }
+
+    val baseBrush = Brush.verticalGradient(
+        0.00f to Color(0xFFFAFAFC),
+        0.55f to Color(0xFFF7F8FA),
+        1.00f to Color(0xFFF3F4F8),
+        startY = 0f,
+        endY = h
+    )
+    val topMistHeight = 20.dp.toPx().coerceAtMost(h * 0.32f)
+    val topMistBrush = Brush.verticalGradient(
+        0.00f to Color.White.copy(alpha = 0.80f),
+        1.00f to Color.Transparent,
+        startY = 0f,
+        endY = topMistHeight
+    )
+    val botDepthHeight = 10.dp.toPx().coerceAtMost(h * 0.18f)
+    val botDepthBrush = Brush.verticalGradient(
+        0.00f to Color.Transparent,
+        1.00f to Color(0x07141822),
+        startY = (h - botDepthHeight).coerceAtLeast(0f),
+        endY = h
+    )
+
+    val outerStroke = 0.7.dp.toPx()
+    val outerPath = outlineStrokePath(outline, outerStroke * 0.5f)
+    val outerBrush = Brush.verticalGradient(
+        0.00f to Color(0x13141822),
+        0.60f to Color(0x17141822),
+        1.00f to Color(0x20141822),
+        startY = 0f,
+        endY = h
+    )
+    val bevelWidth = 1.0.dp.toPx()
+    val bevelPath = outlineStrokePath(outline, outerStroke + bevelWidth * 0.5f)
+    val bevelBrush = Brush.verticalGradient(
+        0.00f to Color.White.copy(alpha = 0.94f),
+        0.35f to Color.White.copy(alpha = 0.22f),
+        0.70f to Color.Transparent,
+        1.00f to Color.Transparent,
+        startY = 0f,
+        endY = h
+    )
+
+    onDrawBehind {
+        clipPath(clipShapePath) {
+            drawRect(brush = baseBrush)
+            drawRect(brush = topMistBrush, size = Size(w, topMistHeight))
+            drawRect(brush = frostedGlassGrainBrush, alpha = 0.52f)
+            drawRect(
+                brush = botDepthBrush,
+                topLeft = Offset(0f, (h - botDepthHeight).coerceAtLeast(0f)),
+                size = Size(w, botDepthHeight)
+            )
+            drawPath(path = outerPath, brush = outerBrush, style = Stroke(width = outerStroke))
+            drawPath(path = bevelPath, brush = bevelBrush, style = Stroke(width = bevelWidth))
+        }
+    }
+}
+
 private fun RoundRect.insetBy(inset: Float): RoundRect {
     val l = left + inset
     val t = top + inset

@@ -1390,9 +1390,9 @@ internal fun ReplyDigestView(
             }
         }
 
-        // 待决策区：素纸微霜单卡分割清单（零套娃、无蓝光托盘、推荐与选中边界清晰、垂直紧凑）
+        // 待决策区：素纸微霜同源轻微霜整卡（20dp 圆角 + 无灰顶栏横切 + 内缩发丝线 + 选中浮起素白亮片）
         if (digest.decisions.isNotEmpty()) {
-            val cardShape = RoundedCornerShape(18.dp)
+            val cardShape = RoundedCornerShape(20.dp)
             val chosenCount = digest.decisions.count { picked.containsKey(it.id) }
             val noFontPad = PlatformTextStyle(includeFontPadding = false)
             Column(
@@ -1400,22 +1400,22 @@ internal fun ReplyDigestView(
                     .fillMaxWidth()
                     .padding(top = 2.dp)
                     .shadow(
-                        elevation = 3.dp,
+                        elevation = 3.5.dp,
                         shape = cardShape,
                         clip = false,
                         ambientColor = Color(0x0E12141C),
                         spotColor = Color(0x1612141C)
                     )
+                    .liquidGlassDecisionSheet(cardShape)
                     .clip(cardShape)
-                    .background(Color.White, cardShape)
-                    .border(0.8.dp, Color(0xFFE5E8F0), cardShape)
+                    .padding(top = 12.dp, bottom = 7.dp)
             ) {
-                // 顶部极简素纸眉标栏
+                // 一体融入整卡顶部的极简眉标（不再横切独立灰条）
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .background(Color(0xFFF7F8FB))
-                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                        .padding(horizontal = 15.dp)
+                        .padding(bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -1426,12 +1426,12 @@ internal fun ReplyDigestView(
                                 .clip(CircleShape)
                                 .background(Brand.Navy)
                         )
-                        Spacer(Modifier.width(7.dp))
+                        Spacer(Modifier.width(6.5.dp))
                         Text(
                             "待决策",
-                            fontSize = 12.sp,
+                            fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = Brand.InkSoft,
+                            color = Brand.Muted,
                             style = TextStyle(platformStyle = noFontPad)
                         )
                     }
@@ -1439,7 +1439,7 @@ internal fun ReplyDigestView(
                         Text(
                             "$chosenCount / ${digest.decisions.size}",
                             style = TextStyle(
-                                fontSize = 11.5.sp,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (chosenCount == digest.decisions.size) Brand.Navy else Brand.Muted,
                                 fontFeatureSettings = "tnum",
@@ -1448,11 +1448,14 @@ internal fun ReplyDigestView(
                         )
                     }
                 }
-                HorizontalDivider(thickness = 0.65.dp, color = Brand.Border)
 
                 digest.decisions.forEachIndexed { idx, d ->
                     if (idx > 0) {
-                        HorizontalDivider(thickness = 0.8.dp, color = Brand.Border)
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = 15.dp, vertical = 6.dp),
+                            thickness = 0.65.dp,
+                            color = Color(0x14141822)
+                        )
                     }
                     if (d.question.isNotBlank()) {
                         Text(
@@ -1463,7 +1466,8 @@ internal fun ReplyDigestView(
                             lineHeight = 19.sp,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 14.dp, end = 14.dp, top = 11.dp, bottom = 6.dp)
+                                .padding(horizontal = 15.dp)
+                                .padding(top = if (idx > 0) 2.dp else 1.dp, bottom = 7.dp)
                         )
                     }
                     val sideBySide = d.options.size == 2 && d.options.all { it.detail.isEmpty() && it.label.length <= 5 && !it.recommended }
@@ -1482,21 +1486,14 @@ internal fun ReplyDigestView(
                         }
                     }
                     if (sideBySide) {
-                        HorizontalDivider(thickness = 0.55.dp, color = Color(0xFFF1F3F7))
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .height(IntrinsicSize.Min)
+                                .padding(horizontal = 7.dp)
+                                .height(IntrinsicSize.Min),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            d.options.forEachIndexed { optIdx, opt ->
-                                if (optIdx > 0) {
-                                    Box(
-                                        Modifier
-                                            .fillMaxHeight()
-                                            .width(0.6.dp)
-                                            .background(Color(0xFFF1F3F7))
-                                    )
-                                }
+                            d.options.forEach { opt ->
                                 DecisionOptionRow(
                                     opt = opt,
                                     selected = picked[d.id]?.key == opt.key,
@@ -1507,15 +1504,23 @@ internal fun ReplyDigestView(
                         }
                     } else {
                         d.options.forEachIndexed { optIdx, opt ->
-                            if (optIdx > 0 || d.question.isNotBlank()) {
-                                HorizontalDivider(thickness = 0.55.dp, color = Color(0xFFF1F3F7))
+                            val isSel = picked[d.id]?.key == opt.key
+                            val prevSel = optIdx > 0 && picked[d.id]?.key == d.options[optIdx - 1].key
+                            if (optIdx > 0 && !isSel && !prevSel) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(horizontal = 15.dp),
+                                    thickness = 0.55.dp,
+                                    color = Color(0x0F141822)
+                                )
                             }
-                            DecisionOptionRow(
-                                opt = opt,
-                                selected = picked[d.id]?.key == opt.key,
-                                onClick = { onPick(opt) },
-                                modifier = Modifier.fillMaxWidth()
-                            )
+                            Box(Modifier.fillMaxWidth().padding(horizontal = 7.dp)) {
+                                DecisionOptionRow(
+                                    opt = opt,
+                                    selected = isSel,
+                                    onClick = { onPick(opt) },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
                         }
                     }
                 }
@@ -1543,12 +1548,28 @@ private fun DecisionOptionRow(
     modifier: Modifier = Modifier,
 ) {
     val noFontPad = PlatformTextStyle(includeFontPadding = false)
-    val rowBg = if (selected) Color(0xFFF2F4FA) else Color.White
+    val rowShape = RoundedCornerShape(13.dp)
     Row(
         modifier
-            .background(rowBg)
+            .then(
+                if (selected) {
+                    Modifier
+                        .shadow(
+                            elevation = 2.dp,
+                            shape = rowShape,
+                            clip = false,
+                            ambientColor = Color(0x0E12141C),
+                            spotColor = Color(0x1612141C)
+                        )
+                        .clip(rowShape)
+                        .background(Color.White, rowShape)
+                        .border(0.6.dp, Color(0x141B2550), rowShape)
+                } else {
+                    Modifier.clip(rowShape)
+                }
+            )
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 11.dp),
+            .padding(horizontal = 9.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
