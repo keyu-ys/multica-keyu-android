@@ -388,11 +388,22 @@ internal fun MdBlockView(block: MdBlock, api: Api, atts: List<Att>) {
             }
         }
         is MdBlock.Quote -> Row(
-            Modifier.fillMaxWidth().height(IntrinsicSize.Min).clip(RoundedCornerShape(8.dp)).background(Brand.SurfaceAlt).padding(end = 10.dp)
+            Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min)
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color(0xFFF6F7FA))
+                .padding(horizontal = 11.dp, vertical = 8.dp)
         ) {
-            Box(Modifier.width(3.5.dp).fillMaxHeight().background(Brand.Lavender))
-            Column(Modifier.padding(start = 10.dp, top = 7.dp, bottom = 7.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                block.lines.forEach { ql -> PillText(inline(ql), color = Color(0xFF555C6B), fontSize = 14.5.sp, lineHeight = 21.sp) }
+            Box(
+                Modifier
+                    .width(2.5.dp)
+                    .fillMaxHeight()
+                    .clip(CircleShape)
+                    .background(Brand.Navy.copy(alpha = 0.28f))
+            )
+            Column(Modifier.padding(start = 10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                block.lines.forEach { ql -> PillText(inline(ql), color = Color(0xFF4C5364), fontSize = 14.5.sp, lineHeight = 21.sp) }
             }
         }
         is MdBlock.Heading -> PillText(
@@ -450,14 +461,14 @@ private fun CodeBlock(block: MdBlock.Code) {
     Column(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(Color(0xFFF6F7FA))
-            .border(0.7.dp, Brand.Border, RoundedCornerShape(12.dp))
+            .border(0.6.dp, Color(0x0E141822), RoundedCornerShape(14.dp))
     ) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = 6.dp, top = 6.dp),
+                .padding(start = 12.dp, end = 6.dp, top = 5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
@@ -469,13 +480,12 @@ private fun CodeBlock(block: MdBlock.Code) {
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-            val tint = if (codeCopied) Brand.Navy else Brand.InkSoft
+            val tint = if (codeCopied) Brand.Navy else Color(0xFF8E96A8)
             Box(
                 Modifier
                     .size(28.dp)
                     .clip(RoundedCornerShape(8.dp))
-                    .background(Color(0xF0FFFFFF))
-                    .border(0.6.dp, Brand.Border, RoundedCornerShape(8.dp))
+                    .background(if (codeCopied) Brand.LavenderSoft else Color.Transparent)
                     .clickable {
                         view.tickHaptic()
                         (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("code", block.text))
@@ -484,7 +494,7 @@ private fun CodeBlock(block: MdBlock.Code) {
                     },
                 contentAlignment = Alignment.Center
             ) {
-                if (codeCopied) AppIcons.Check(tint, 13.dp) else AppIcons.CopyDoc(tint, 14.dp)
+                if (codeCopied) AppIcons.Check(tint, 14.dp) else AppIcons.CopyDoc(tint, 14.5.dp)
             }
         }
         val codeHScroll = rememberScrollState()
@@ -515,7 +525,7 @@ private fun MdTable(t: MdBlock.Table) {
     var full by remember(t.source) { mutableStateOf(false) }
     var copied by remember(t.source) { mutableStateOf(false) }
     LaunchedEffect(copied) { if (copied) { delay(1400); copied = false } }
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(14.dp)
     val colCount = maxOf(t.headers.size, t.rows.maxOfOrNull { it.size } ?: 0)
 
     Box(Modifier.fillMaxWidth()) {
@@ -523,7 +533,7 @@ private fun MdTable(t: MdBlock.Table) {
             Modifier
                 .fillMaxWidth()
                 .clip(shape)
-                .border(0.8.dp, Brand.Border, shape)
+                .border(0.7.dp, Color(0xFFEAECEF), shape)
         ) {
             val avail = maxWidth
             val tableHScroll = rememberScrollState()

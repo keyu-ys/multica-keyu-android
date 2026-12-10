@@ -1693,7 +1693,7 @@ fun ChatHome(
                                         .background(Color.White)
                                         .padding(1.2.dp)
                                         .clip(CircleShape)
-                                        .background(if (hasUpdate) Brand.Navy else Color(0xFFF5A524))
+                                        .background(if (hasUpdate) Brand.Navy else Brand.Subtle)
                                 )
                             }
                         }
@@ -3842,9 +3842,9 @@ fun FileAttachmentCard(api: Api, att: Att) {
         Modifier
             .padding(top = 8.dp)
             .widthIn(max = 310.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(Brand.SurfaceAlt)
-            .border(0.7.dp, Brand.Border, RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xFFF6F7FA))
+            .border(0.65.dp, Color(0x0F141822), RoundedCornerShape(14.dp))
             .clickable(enabled = !downloading) {
                 downloading = true
                 scope.launch {
@@ -3875,14 +3875,16 @@ fun FileAttachmentCard(api: Api, att: Att) {
             val (badgeBg, badgeFg) = fileBadgeColors(kind)
             Box(
                 Modifier
-                    .size(34.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(badgeBg),
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(badgeBg)
+                    .border(0.6.dp, Color(0x12141822), RoundedCornerShape(9.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     fileBadgeText(att.name, kind),
-                    fontSize = 10.sp,
+                    fontSize = 9.5.sp,
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
                     color = badgeFg,
                     maxLines = 1
@@ -3892,7 +3894,7 @@ fun FileAttachmentCard(api: Api, att: Att) {
             Column(Modifier.weight(1f)) {
                 Text(att.name, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = Brand.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val sizeStr = Installer.formatSize(att.size)
-                val actionHint = if (canPreview) "点击预览" else "点击打开"
+                val actionHint = if (canPreview) "预览" else "打开"
                 val sub = when {
                     downloading -> "下载中…"
                     sizeStr.isNotEmpty() -> "$sizeStr · $actionHint"
@@ -3900,13 +3902,15 @@ fun FileAttachmentCard(api: Api, att: Att) {
                 }
                 Text(sub, fontSize = 11.5.sp, color = Brand.Muted, maxLines = 1)
             }
+            Spacer(Modifier.width(6.dp))
+            AppIcons.ChevronRight(Brand.Subtle, 15.dp)
         }
         if (downloading && progress >= 0f) {
             LinearProgressIndicator(
                 progress = { progress },
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp).height(3.dp).clip(RoundedCornerShape(2.dp)),
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp).height(2.5.dp).clip(RoundedCornerShape(2.dp)),
                 color = Brand.Navy,
-                trackColor = Brand.Border
+                trackColor = Color(0xFFE4E7F0)
             )
         }
     }
@@ -3932,26 +3936,26 @@ fun ApkCard(api: Api, att: Att) {
             .widthIn(max = 316.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(Color.White)
-            .border(0.8.dp, Brand.Border, RoundedCornerShape(14.dp))
-            .padding(12.dp)
+            .border(0.7.dp, Color(0xFFEAECEF), RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
-                Modifier.size(38.dp).clip(RoundedCornerShape(10.dp)).background(Brand.Surface),
+                Modifier.size(34.dp).clip(RoundedCornerShape(9.dp)).background(Color(0xFFEEF1F8)),
                 contentAlignment = Alignment.Center
             ) {
-                AppIcons.PackageBox(Brand.Ink, 19.dp)
+                AppIcons.PackageBox(Brand.Navy, 17.dp)
             }
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                Text(st.label.ifEmpty { att.name }, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Brand.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(st.label.ifEmpty { att.name }, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = Brand.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val meta = buildList {
                     if (st.version.isNotEmpty()) add(verLabel(st.version))
                     val sz = Installer.formatSize(if (st.sizeBytes > 0) st.sizeBytes else att.size)
                     if (sz.isNotEmpty()) add(sz)
                     if (isEmpty()) add("APK")
                 }.joinToString(" · ")
-                Text(meta, fontSize = 12.sp, color = Brand.Muted, maxLines = 1)
+                Text(meta, fontSize = 11.5.sp, color = Brand.Muted, maxLines = 1)
             }
 
             when (st.phase) {
@@ -3961,9 +3965,10 @@ fun ApkCard(api: Api, att: Att) {
                 ) {
                     Text(
                         if (st.progress >= 0) "${(st.progress * 100).toInt()}%" else "…",
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = Brand.Navy
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Brand.Navy,
+                        style = TextStyle(fontFeatureSettings = "tnum")
                     )
                     Icon(
                         Icons.Default.Close,
@@ -3978,28 +3983,33 @@ fun ApkCard(api: Api, att: Att) {
                 }
                 AppState.InstallPhase.VERIFYING -> Text("校验中", fontSize = 12.sp, color = Brand.Muted)
                 AppState.InstallPhase.AWAITING_CONFIRM -> Button(
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
-                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Brand.Navy, contentColor = Color.White),
+                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    shape = CircleShape,
                     onClick = {
                         if (!Installer.launchPendingConfirm(ctx, st.confirmIntent)) {
                             ApkDownloadManager.start(ctx, api, att.id, apkUrl)
                         }
                     },
-                    modifier = Modifier.height(32.dp)
-                ) { Text("去确认", fontSize = 12.5.sp) }
+                    modifier = Modifier.height(29.dp)
+                ) { Text("去确认", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
                 AppState.InstallPhase.INSTALLING -> MiniIndigoSpinner(15.dp)
                 AppState.InstallPhase.INSTALLED -> OutlinedButton(
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
-                    shape = RoundedCornerShape(16.dp),
+                    border = androidx.compose.foundation.BorderStroke(0.7.dp, Color(0xFFDCE1EE)),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    shape = CircleShape,
                     onClick = { if (st.pkg.isEmpty() || !Installer.launchApp(ctx, st.pkg)) AppState.showToast("已安装") },
-                    modifier = Modifier.height(32.dp)
-                ) { Text("打开", fontSize = 12.5.sp, color = Brand.Ink) }
+                    modifier = Modifier.height(29.dp)
+                ) { Text("打开", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Brand.Navy) }
                 AppState.InstallPhase.IDLE, AppState.InstallPhase.ERROR -> Button(
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
-                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Brand.Navy, contentColor = Color.White),
+                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp),
+                    contentPadding = PaddingValues(horizontal = 13.dp, vertical = 0.dp),
+                    shape = CircleShape,
                     onClick = { ApkDownloadManager.start(ctx, api, att.id, apkUrl) },
-                    modifier = Modifier.height(32.dp)
-                ) { Text(if (st.phase == AppState.InstallPhase.ERROR) "重试" else "安装", fontSize = 12.5.sp) }
+                    modifier = Modifier.height(29.dp)
+                ) { Text(if (st.phase == AppState.InstallPhase.ERROR) "重试" else "安装", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
             }
         }
 
@@ -4007,15 +4017,15 @@ fun ApkCard(api: Api, att: Att) {
             if (st.progress >= 0f) {
                 LinearProgressIndicator(
                     progress = { st.progress },
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp).height(3.dp).clip(RoundedCornerShape(2.dp)),
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp).height(2.5.dp).clip(RoundedCornerShape(2.dp)),
                     color = Brand.Navy,
-                    trackColor = Brand.Surface
+                    trackColor = Color(0xFFE4E7F0)
                 )
             } else {
                 LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp).height(3.dp).clip(RoundedCornerShape(2.dp)),
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp).height(2.5.dp).clip(RoundedCornerShape(2.dp)),
                     color = Brand.Navy,
-                    trackColor = Brand.Surface
+                    trackColor = Color(0xFFE4E7F0)
                 )
             }
         }
@@ -4031,24 +4041,24 @@ fun ApkCard(api: Api, att: Att) {
 }
 
 
-/** 聊天里的分享留痕卡片：说明分享给了谁，点击进入对应工作（群聊）。 */
+/** 聊天里的分享留痕卡片：轻平贴纸，点击进入对应工作（群聊）。 */
 @Composable
 private fun ShareTraceCard(sh: ChatShare, onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xFFFAFBFD))
-            .border(0.8.dp, Color(0xFFE3E6EE), RoundedCornerShape(14.dp))
+            .background(Color(0xFFF6F7FA))
+            .border(0.65.dp, Color(0x0F141822), RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
-            Modifier.size(32.dp).clip(RoundedCornerShape(10.dp)).background(Brand.Ink),
+            Modifier.size(32.dp).clip(RoundedCornerShape(9.dp)).background(Color(0xFFEEF1F8)),
             contentAlignment = Alignment.Center
         ) {
-            AppIcons.ShareOut(Color.White, 16.dp)
+            AppIcons.ShareOut(Brand.Navy, 15.dp)
         }
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {

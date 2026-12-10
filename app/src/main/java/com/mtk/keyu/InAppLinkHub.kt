@@ -493,21 +493,21 @@ fun UrlApkCard(
             .widthIn(max = 316.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(Color.White)
-            .border(0.8.dp, Brand.Border, RoundedCornerShape(14.dp))
-            .padding(12.dp)
+            .border(0.7.dp, Color(0xFFEAECEF), RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
-                Modifier.size(38.dp).clip(RoundedCornerShape(10.dp)).background(Brand.Surface),
+                Modifier.size(34.dp).clip(RoundedCornerShape(9.dp)).background(Color(0xFFEEF1F8)),
                 contentAlignment = Alignment.Center
             ) {
-                AppIcons.PackageBox(Brand.Ink, 19.dp)
+                AppIcons.PackageBox(Brand.Navy, 17.dp)
             }
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f).padding(end = 8.dp)) {
                 Text(
                     st.label.ifEmpty { label.ifBlank { fileNameHint } },
-                    fontSize = 14.sp,
+                    fontSize = 13.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = Brand.Ink,
                     maxLines = 1,
@@ -530,8 +530,8 @@ fun UrlApkCard(
                 ) {
                     Text(
                         if (st.progress >= 0) "${(st.progress * 100).toInt()}%" else "…",
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Medium,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
                         color = Brand.Navy
                     )
                     Icon(
@@ -547,28 +547,33 @@ fun UrlApkCard(
                 }
                 AppState.InstallPhase.VERIFYING -> Text("校验中", fontSize = 12.sp, color = Brand.Muted)
                 AppState.InstallPhase.AWAITING_CONFIRM -> Button(
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
-                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Brand.Navy, contentColor = Color.White),
+                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    shape = CircleShape,
                     onClick = {
                         if (!Installer.launchPendingConfirm(ctx, st.confirmIntent)) {
                             ApkDownloadManager.start(ctx, api, installKey, url, extraHeaders)
                         }
                     },
-                    modifier = Modifier.height(32.dp)
-                ) { Text("去确认", fontSize = 12.5.sp) }
+                    modifier = Modifier.height(29.dp)
+                ) { Text("去确认", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
                 AppState.InstallPhase.INSTALLING -> MiniIndigoSpinner(15.dp)
                 AppState.InstallPhase.INSTALLED -> OutlinedButton(
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
-                    shape = RoundedCornerShape(16.dp),
+                    border = androidx.compose.foundation.BorderStroke(0.7.dp, Color(0xFFDCE1EE)),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    shape = CircleShape,
                     onClick = { if (st.pkg.isEmpty() || !Installer.launchApp(ctx, st.pkg)) AppState.showToast("已安装") },
-                    modifier = Modifier.height(32.dp)
-                ) { Text("打开", fontSize = 12.5.sp, color = Brand.Ink) }
+                    modifier = Modifier.height(29.dp)
+                ) { Text("打开", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Brand.Navy) }
                 AppState.InstallPhase.IDLE, AppState.InstallPhase.ERROR -> Button(
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
-                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Brand.Navy, contentColor = Color.White),
+                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp),
+                    contentPadding = PaddingValues(horizontal = 13.dp, vertical = 0.dp),
+                    shape = CircleShape,
                     onClick = { ApkDownloadManager.start(ctx, api, installKey, url, extraHeaders) },
-                    modifier = Modifier.height(32.dp)
-                ) { Text(if (st.phase == AppState.InstallPhase.ERROR) "重试" else "安装", fontSize = 12.5.sp) }
+                    modifier = Modifier.height(29.dp)
+                ) { Text(if (st.phase == AppState.InstallPhase.ERROR) "重试" else "安装", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
             }
         }
 
@@ -576,15 +581,15 @@ fun UrlApkCard(
             if (st.progress >= 0f) {
                 LinearProgressIndicator(
                     progress = { st.progress },
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp).height(3.dp).clip(RoundedCornerShape(2.dp)),
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp).height(2.5.dp).clip(RoundedCornerShape(2.dp)),
                     color = Brand.Navy,
-                    trackColor = Brand.Surface
+                    trackColor = Color(0xFFE4E7F0)
                 )
             } else {
                 LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp).height(3.dp).clip(RoundedCornerShape(2.dp)),
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp).height(2.5.dp).clip(RoundedCornerShape(2.dp)),
                     color = Brand.Navy,
-                    trackColor = Brand.Surface
+                    trackColor = Color(0xFFE4E7F0)
                 )
             }
         }
@@ -725,18 +730,18 @@ fun AudioCard(
         modifier
             .padding(top = 6.dp)
             .widthIn(max = 304.dp)
-            .clip(RoundedCornerShape(13.dp))
-            .background(Brand.SurfaceAlt)
-            .border(0.7.dp, Brand.Border, RoundedCornerShape(13.dp))
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xFFF6F7FA))
+            .border(0.65.dp, Color(0x0F141822), RoundedCornerShape(14.dp))
             .clickable { togglePlay() }
-            .padding(horizontal = 11.dp, vertical = 9.dp)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier
-                    .size(34.dp)
+                    .size(32.dp)
                     .clip(CircleShape)
-                    .background(Brand.Ink),
+                    .background(Brand.Navy),
                 contentAlignment = Alignment.Center
             ) {
                 when {
@@ -818,9 +823,9 @@ fun UrlFileCard(
         modifier
             .padding(top = 6.dp)
             .widthIn(max = 312.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(Brand.SurfaceAlt)
-            .border(0.7.dp, Brand.Border, RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xFFF6F7FA))
+            .border(0.65.dp, Color(0x0F141822), RoundedCornerShape(14.dp))
             .clickable(enabled = !downloading) {
                 downloading = true
                 progress = 0f
@@ -851,14 +856,16 @@ fun UrlFileCard(
             val (badgeBg, badgeFg) = fileBadgeColors(previewKind)
             Box(
                 Modifier
-                    .size(34.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(badgeBg),
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(badgeBg)
+                    .border(0.6.dp, Color(0x12141822), RoundedCornerShape(9.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     fileBadgeText(displayName, previewKind),
-                    fontSize = 10.sp,
+                    fontSize = 9.5.sp,
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
                     color = badgeFg,
                     maxLines = 1
@@ -875,7 +882,7 @@ fun UrlFileCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 val sz = Installer.formatSize(sizeBytes)
-                val hint = if (canPreview) "应用内预览" else "点击下载"
+                val hint = if (canPreview) "预览" else "下载"
                 val sub = when {
                     downloading -> if (progress >= 0f) "下载中 ${(progress * 100).toInt()}%" else "下载中…"
                     sz.isNotEmpty() -> "$sz · $hint"
@@ -884,20 +891,22 @@ fun UrlFileCard(
                 }
                 Text(sub, fontSize = 11.5.sp, color = Brand.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            Spacer(Modifier.width(6.dp))
+            AppIcons.ChevronRight(Brand.Subtle, 15.dp)
         }
         if (downloading) {
             if (progress >= 0f) {
                 LinearProgressIndicator(
                     progress = { progress },
-                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp).height(3.dp).clip(RoundedCornerShape(2.dp)),
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp).height(2.5.dp).clip(RoundedCornerShape(2.dp)),
                     color = Brand.Navy,
-                    trackColor = Brand.Border
+                    trackColor = Color(0xFFE4E7F0)
                 )
             } else {
                 LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp).height(3.dp).clip(RoundedCornerShape(2.dp)),
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp).height(2.5.dp).clip(RoundedCornerShape(2.dp)),
                     color = Brand.Navy,
-                    trackColor = Brand.Border
+                    trackColor = Color(0xFFE4E7F0)
                 )
             }
         }

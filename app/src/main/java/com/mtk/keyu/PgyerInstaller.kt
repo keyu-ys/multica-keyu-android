@@ -716,16 +716,16 @@ fun PgyerApkCard(
             .widthIn(max = 316.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(Color.White)
-            .border(0.8.dp, Brand.Border, RoundedCornerShape(14.dp))
-            .padding(12.dp)
+            .border(0.7.dp, Color(0xFFEAECEF), RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Brand.Surface)
-                    .border(0.5.dp, Brand.Border, RoundedCornerShape(10.dp)),
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(Color(0xFFEEF1F8))
+                    .border(0.5.dp, Color(0x0E141822), RoundedCornerShape(9.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 val bmp = iconBmp
@@ -737,14 +737,14 @@ fun PgyerApkCard(
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
-                    AppIcons.PackageBox(Brand.Ink, 19.dp)
+                    AppIcons.PackageBox(Brand.Navy, 17.dp)
                 }
             }
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f).padding(end = 8.dp)) {
                 Text(
                     title,
-                    fontSize = 14.sp,
+                    fontSize = 13.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = Brand.Ink,
                     maxLines = 1,
@@ -761,11 +761,12 @@ fun PgyerApkCard(
 
             when {
                 isNonAndroid -> OutlinedButton(
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
-                    shape = RoundedCornerShape(16.dp),
+                    border = androidx.compose.foundation.BorderStroke(0.7.dp, Color(0xFFDCE1EE)),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    shape = CircleShape,
                     onClick = { openInAppWeb() },
-                    modifier = Modifier.height(32.dp)
-                ) { Text("网页", fontSize = 12.5.sp, color = Brand.Ink) }
+                    modifier = Modifier.height(29.dp)
+                ) { Text("网页", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Brand.Navy) }
 
                 resolving -> Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -799,32 +800,38 @@ fun PgyerApkCard(
 
                 st.phase == AppState.InstallPhase.VERIFYING -> Text("校验中", fontSize = 12.sp, color = Brand.Muted)
                 st.phase == AppState.InstallPhase.AWAITING_CONFIRM -> Button(
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
-                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Brand.Navy, contentColor = Color.White),
+                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    shape = CircleShape,
                     onClick = {
                         if (!Installer.launchPendingConfirm(ctx, st.confirmIntent)) {
                             triggerResolveAndInstall()
                         }
                     },
-                    modifier = Modifier.height(32.dp)
-                ) { Text("去确认", fontSize = 12.5.sp) }
+                    modifier = Modifier.height(29.dp)
+                ) { Text("去确认", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
                 st.phase == AppState.InstallPhase.INSTALLING -> MiniIndigoSpinner(15.dp)
                 st.phase == AppState.InstallPhase.INSTALLED -> OutlinedButton(
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
-                    shape = RoundedCornerShape(16.dp),
+                    border = androidx.compose.foundation.BorderStroke(0.7.dp, Color(0xFFDCE1EE)),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    shape = CircleShape,
                     onClick = { if (st.pkg.isEmpty() || !Installer.launchApp(ctx, st.pkg)) AppState.showToast("已安装") },
-                    modifier = Modifier.height(32.dp)
-                ) { Text("打开", fontSize = 12.5.sp, color = Brand.Ink) }
+                    modifier = Modifier.height(29.dp)
+                ) { Text("打开", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Brand.Navy) }
 
                 else -> Button(
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
-                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Brand.Navy, contentColor = Color.White),
+                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp),
+                    contentPadding = PaddingValues(horizontal = 13.dp, vertical = 0.dp),
+                    shape = CircleShape,
                     onClick = { triggerResolveAndInstall() },
-                    modifier = Modifier.height(32.dp)
+                    modifier = Modifier.height(29.dp)
                 ) {
                     Text(
                         if (st.phase == AppState.InstallPhase.ERROR || resolveError.isNotEmpty()) "重试" else "安装",
-                        fontSize = 12.5.sp
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
             }
@@ -835,15 +842,15 @@ fun PgyerApkCard(
             if (st.progress >= 0f) {
                 LinearProgressIndicator(
                     progress = { st.progress },
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp).height(3.dp).clip(RoundedCornerShape(2.dp)),
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp).height(2.5.dp).clip(RoundedCornerShape(2.dp)),
                     color = Brand.Navy,
-                    trackColor = Brand.Surface
+                    trackColor = Color(0xFFE4E7F0)
                 )
             } else {
                 LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp).height(3.dp).clip(RoundedCornerShape(2.dp)),
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp).height(2.5.dp).clip(RoundedCornerShape(2.dp)),
                     color = Brand.Navy,
-                    trackColor = Brand.Surface
+                    trackColor = Color(0xFFE4E7F0)
                 )
             }
         }

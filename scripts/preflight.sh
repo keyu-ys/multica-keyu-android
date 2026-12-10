@@ -43,12 +43,12 @@ else
   pass "CollapsibleContentBox 保持自然宽度（无 fillMaxWidth）"
 fi
 
-# 1b. 运行态与气泡全面禁绿：禁止旧版绿色运行点/绿底与薄荷绿同事气泡色值，禁止在活跃会话浮层引入 Brand.Success
-if grep -rnE '0xFF12A150|0xFFF4FBF7|0xFFEEF6F2|0xFFDCEEE5|0xFF1E5640|0x0C1E5640' "$SRC_DIR" >/dev/null 2>&1; then
-  grep -rnE '0xFF12A150|0xFFF4FBF7|0xFFEEF6F2|0xFFDCEEE5|0xFF1E5640|0x0C1E5640' "$SRC_DIR" >&2
-  fail "源码出现已废弃的绿色运行态或薄荷绿同事气泡色值"
+# 1b. 运行态与气泡/附件全面禁杂色：禁止旧版绿色运行点、薄荷绿同事气泡、四色彩虹文件徽标及明黄更新点
+if grep -rnE '0xFF12A150|0xFFF4FBF7|0xFFEEF6F2|0xFFDCEEE5|0xFF1E5640|0x0C1E5640|0xFFFFF4E5|0xFFB26A00|0xFFFDECEA|0xFF3355CC|0xFFF5A524' "$SRC_DIR" >/dev/null 2>&1; then
+  grep -rnE '0xFF12A150|0xFFF4FBF7|0xFFEEF6F2|0xFFDCEEE5|0xFF1E5640|0x0C1E5640|0xFFFFF4E5|0xFFB26A00|0xFFFDECEA|0xFF3355CC|0xFFF5A524' "$SRC_DIR" >&2
+  fail "源码出现已废弃的绿色运行态、薄荷绿气泡、彩虹文件徽标或明黄点色值"
 else
-  pass "源码无旧版绿色运行态与薄荷绿气泡色值"
+  pass "源码无旧版杂色与彩虹徽标色值"
 fi
 
 if grep -rn 'Brand\.Success' "$SRC_DIR/SpatialSessionDeck.kt" "$SRC_DIR/ThinkingProgress.kt" "$SRC_DIR/WorkRoundtable.kt" >/dev/null 2>&1; then

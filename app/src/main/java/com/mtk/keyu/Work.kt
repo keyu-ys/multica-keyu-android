@@ -7117,7 +7117,7 @@ private fun TaskOriginStreamCard(
             "${foldDisplayName(WorkText.actorName(iss.creatorType, iss.creatorId), 10)} 发起"
         } else ""
     }
-    val cardShape = RoundedCornerShape(18.dp)
+    val cardShape = RoundedCornerShape(14.dp)
     val openSheet = {
         view.tickHaptic()
         onBeforeOpenSheet()
@@ -7127,18 +7127,17 @@ private fun TaskOriginStreamCard(
     Column(
         Modifier
             .fillMaxWidth()
-            .shadow(3.dp, cardShape, ambientColor = Brand.CardAmbient, spotColor = Brand.CardSpot)
             .clip(cardShape)
-            .background(Color.White)
-            .border(0.5.dp, Color(0x0A181E3E), cardShape)
+            .background(Color(0xFFF7F8FB))
+            .border(0.65.dp, Color(0x0F141822), cardShape)
             .then(
                 if (long) Modifier.clickable(onClick = openSheet) else Modifier
             )
             .padding(
-                start = 15.dp,
-                end = 15.dp,
-                top = 13.dp,
-                bottom = if (long) 8.dp else 13.dp
+                start = 14.dp,
+                end = 14.dp,
+                top = 12.dp,
+                bottom = if (long) 8.dp else 12.dp
             )
     ) {
         Row(
@@ -7203,9 +7202,9 @@ private fun TaskOriginStreamCard(
                         .height(52.dp)
                         .background(
                             Brush.verticalGradient(
-                                0f to Color.White.copy(alpha = 0f),
-                                0.68f to Color.White.copy(alpha = 0.94f),
-                                1f to Color.White
+                                0f to Color(0x00F7F8FB),
+                                0.68f to Color(0xF0F7F8FB),
+                                1f to Color(0xFFF7F8FB)
                             )
                         )
                 )

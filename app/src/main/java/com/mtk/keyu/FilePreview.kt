@@ -87,14 +87,15 @@ internal fun fileBadgeText(name: String, kind: PreviewKind): String {
     }
 }
 
+/** 素纸微霜统一文件徽标：去掉红/绿/橘/亮蓝彩虹方块，统一为素白平贴小块 + 精密等宽字色。 */
 internal fun fileBadgeColors(kind: PreviewKind): Pair<Color, Color> = when (kind) {
-    PreviewKind.MARKDOWN -> Brand.LavenderSoft to Brand.Navy
-    PreviewKind.HTML -> Color(0xFFFFF4E5) to Color(0xFFB26A00)
-    PreviewKind.PDF -> Color(0xFFFDECEA) to Brand.Danger
-    PreviewKind.CSV -> Brand.SuccessSoft to Brand.Success
-    PreviewKind.JSON -> Color(0xFFEFF3FF) to Color(0xFF3355CC)
-    PreviewKind.CODE_OR_TEXT -> Color(0xFFF1F3F7) to Brand.InkSoft
-    PreviewKind.EXTERNAL -> Color(0xFFF1F3F7) to Brand.Muted
+    PreviewKind.MARKDOWN,
+    PreviewKind.HTML,
+    PreviewKind.PDF,
+    PreviewKind.CSV,
+    PreviewKind.JSON -> Color.White to Brand.Navy
+    PreviewKind.CODE_OR_TEXT -> Color.White to Brand.InkSoft
+    PreviewKind.EXTERNAL -> Color.White to Brand.Muted
 }
 
 /**

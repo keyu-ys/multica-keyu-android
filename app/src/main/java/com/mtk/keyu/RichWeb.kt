@@ -193,12 +193,12 @@ fun RichFenceCard(kind: String, body: String, title: String?) {
         label = "richWebAlpha"
     )
     LaunchedEffect(copied) { if (copied) { delay(1400); copied = false } }
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(14.dp)
     val cardTitle = title?.takeIf { it.isNotBlank() } ?: if (isMermaid) "流程图" else "交互预览"
 
-    Column(Modifier.fillMaxWidth().clip(shape).border(0.8.dp, Brand.Border, shape).background(Color.White)) {
+    Column(Modifier.fillMaxWidth().clip(shape).border(0.7.dp, Color(0xFFEAECEF), shape).background(Color.White)) {
         Row(
-            Modifier.fillMaxWidth().background(Color.White).padding(start = 12.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
+            Modifier.fillMaxWidth().background(Color.White).padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
@@ -206,13 +206,14 @@ fun RichFenceCard(kind: String, body: String, title: String?) {
                 fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = Brand.InkSoft,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
             )
+            val restIconTint = Color(0xFF8E96A8)
             if (showSource) {
-                val copyTint = if (copied) Brand.Navy else Brand.InkSoft
+                val copyTint = if (copied) Brand.Navy else restIconTint
                 Box(
                     Modifier
                         .size(28.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .background(Brand.Surface)
+                        .background(if (copied) Brand.LavenderSoft else Color.Transparent)
                         .clickable {
                             view.tickHaptic()
                             (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText(kind, body))
@@ -221,36 +222,35 @@ fun RichFenceCard(kind: String, body: String, title: String?) {
                         },
                     contentAlignment = Alignment.Center
                 ) {
-                    if (copied) AppIcons.Check(copyTint, 13.dp) else AppIcons.CopyDoc(copyTint, 14.dp)
+                    if (copied) AppIcons.Check(copyTint, 14.dp) else AppIcons.CopyDoc(copyTint, 14.5.dp)
                 }
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(2.dp))
             }
             Box(
                 Modifier
                     .size(28.dp)
                     .clip(RoundedCornerShape(8.dp))
-                    .background(if (showSource) Brand.LavenderSoft else Brand.Surface)
+                    .background(if (showSource) Brand.LavenderSoft else Color.Transparent)
                     .clickable {
                         view.tickHaptic()
                         showSource = !showSource
                     },
                 contentAlignment = Alignment.Center
             ) {
-                AppIcons.CodeBrackets(if (showSource) Brand.Navy else Brand.InkSoft, 14.dp)
+                AppIcons.CodeBrackets(if (showSource) Brand.Navy else restIconTint, 14.5.dp)
             }
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(2.dp))
             Box(
                 Modifier
                     .size(28.dp)
                     .clip(RoundedCornerShape(8.dp))
-                    .background(Brand.Surface)
                     .clickable {
                         view.tickHaptic()
                         full = true
                     },
                 contentAlignment = Alignment.Center
             ) {
-                AppIcons.Expand(Brand.InkSoft, 14.dp)
+                AppIcons.Expand(restIconTint, 14.5.dp)
             }
         }
         HorizontalDivider(color = Brand.Border, thickness = 0.5.dp)
