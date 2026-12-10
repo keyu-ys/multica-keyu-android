@@ -6014,11 +6014,11 @@ private fun CommentItem(
                 }
             }
         }
-        // 同事或系统消息气泡（左对齐，真人同事用低饱和雾青底与智能体全宽白卡分层）
+        // 同事或系统消息气泡（左对齐，真人同事用同源冷雾浅灰瓷底与智能体全宽白卡分层）
         else -> {
             val isHuman = e.actorType == "member"
             val colBg = if (isHuman) Brand.BubbleHumanBg else Color(0xFFFAFAFC)
-            val colBorder = if (isHuman) Color(0x0C1E5640) else Color(0x0E181E3E)
+            val colBorder = if (isHuman) Color(0x12181E3E) else Color(0x0E181E3E)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
                 Box(Modifier.clip(CircleShape).clickable(enabled = isHuman) { onQuickMention(MentionTarget("member", e.actorId, name, avatarUrl)) }) {
                     Avatar(name, avatarUrl, size = 32.dp)
