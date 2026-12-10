@@ -47,11 +47,16 @@ import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.ImageShader
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -549,6 +554,111 @@ fun Modifier.liquidGlassDecisionTile(
             }
 
             drawPath(path = borderPath, brush = borderBrush, style = Stroke(width = strokeW))
+        }
+    }
+}
+
+/** 64×64 全局单例极细冷雾磨砂颗粒贴图（仅分配一次约 16KB，零帧开销，全 Android 版本一致呈现柔和缎面磨砂肌理）。 */
+private val frostedGlassGrainBrush: ShaderBrush by lazy {
+    val size = 64
+    val bmp = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888)
+    val pixels = IntArray(size * size)
+    var seed = 0x5A17C93Du.toInt()
+    for (i in pixels.indices) {
+        // 确定性哈希生成细腻柔和的单色微颗粒（交替微白高光与极浅冷靛暗点）
+        seed = seed * 1664525 + 1013904223
+        val v = (seed ushr 24) and 0xFF
+        pixels[i] = when {
+            v > 190 -> android.graphics.Color.argb(14, 255, 255, 255)
+            v < 72 -> android.graphics.Color.argb(10, 27, 37, 80)
+            else -> 0
+        }
+    }
+    bmp.setPixels(pixels, 0, size, 0, 0, size, size)
+    ShaderBrush(ImageShader(bmp.asImageBitmap(), TileMode.Repeated, TileMode.Repeated))
+}
+
+/**
+ * 方案 A · 冷雾磨砂冰晶我方消息气泡：
+ * - 极浅冷雾透底（较旧版减半蓝味），叠加左上瓷白高光 + 右下冷靛焦散折射柔光；
+ * - 64×64 轻量磨砂微粒层营造与底部液态玻璃胶囊同源的缎面磨砂质感（零 GPU 离屏模糊开销）；
+ * - 去双层硬框，改为轮廓内缩派生的单层冷靛透边 + 上半弧柔亮玻璃肩光。
+ */
+fun Modifier.liquidGlassUserBubble(shape: Shape): Modifier = drawWithCache {
+    val w = size.width
+    val h = size.height
+    if (w <= 1f || h <= 1f) return@drawWithCache onDrawBehind {}
+
+    val outline = shape.createOutline(size, layoutDirection, this@drawWithCache)
+    val clipShapePath = Path().apply {
+        when (outline) {
+            is Outline.Generic -> addPath(outline.path)
+            is Outline.Rounded -> addRoundRect(outline.roundRect)
+            is Outline.Rectangle -> addRect(outline.rect)
+        }
+    }
+
+    val baseBrush = Brush.linearGradient(
+        0.00f to Color(0xFFF6F8FE),
+        0.54f to Color(0xFFEEF3FE),
+        1.00f to Color(0xFFE7EEFD),
+        start = Offset.Zero,
+        end = Offset(w, h)
+    )
+    val topSpecularCenter = Offset(w * 0.14f, h * 0.04f)
+    val topSpecularRadius = maxOf(w, h) * 0.72f
+    val topSpecularBrush = Brush.radialGradient(
+        0.00f to Color(0xECFFFFFF),
+        0.52f to Color(0x66FFFFFF),
+        1.00f to Color.Transparent,
+        center = topSpecularCenter,
+        radius = topSpecularRadius
+    )
+    val botCausticCenter = Offset(w * 0.90f, h * 0.96f)
+    val botCausticRadius = maxOf(w, h) * 0.68f
+    val botCausticBrush = Brush.radialGradient(
+        0.00f to Color(0x285A80EE),
+        0.48f to Color(0x129EB8FF),
+        1.00f to Color.Transparent,
+        center = botCausticCenter,
+        radius = botCausticRadius
+    )
+    val topVeilHeight = 16.dp.toPx().coerceAtMost(h * 0.42f)
+    val topVeilBrush = Brush.verticalGradient(
+        0.00f to Color.White.copy(alpha = 0.64f),
+        1.00f to Color.Transparent,
+        startY = 0f,
+        endY = topVeilHeight
+    )
+
+    val outerStroke = 0.7.dp.toPx()
+    val outerPath = outlineStrokePath(outline, outerStroke * 0.5f)
+    val outerBrush = Brush.verticalGradient(
+        0.00f to Color(0x161B2550),
+        0.55f to Color(0x1E1B2550),
+        1.00f to Color(0x281B2550),
+        startY = 0f,
+        endY = h
+    )
+    val rimWidth = 0.9.dp.toPx()
+    val rimPath = outlineStrokePath(outline, outerStroke + rimWidth * 0.5f)
+    val rimBrush = Brush.verticalGradient(
+        0.00f to Color.White.copy(alpha = 0.90f),
+        0.46f to Color.White.copy(alpha = 0.16f),
+        1.00f to Color.Transparent,
+        startY = 0f,
+        endY = h
+    )
+
+    onDrawBehind {
+        clipPath(clipShapePath) {
+            drawRect(brush = baseBrush)
+            drawCircle(brush = topSpecularBrush, radius = topSpecularRadius, center = topSpecularCenter)
+            drawCircle(brush = botCausticBrush, radius = botCausticRadius, center = botCausticCenter)
+            drawRect(brush = topVeilBrush, size = Size(w, topVeilHeight))
+            drawRect(brush = frostedGlassGrainBrush)
+            drawPath(path = outerPath, brush = outerBrush, style = Stroke(width = outerStroke))
+            drawPath(path = rimPath, brush = rimBrush, style = Stroke(width = rimWidth))
         }
     }
 }

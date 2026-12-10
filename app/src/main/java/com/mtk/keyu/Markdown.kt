@@ -793,7 +793,7 @@ internal fun PillText(
                 val (bgColor, radiusDp) = when (ann.item) {
                     "mention" -> Brand.AtPillBg to 7.dp
                     "issue" -> Color(0xFFEAEFFD) to 6.dp
-                    "issue_bubble" -> Color(0xCCFFFFFF) to 6.dp
+                    "issue_bubble" -> Color(0xFFE0EAFF) to 6.dp
                     "code" -> Color(0xFFEDF0F7) to 5.dp
                     else -> Brand.AtPillBg to 6.dp
                 }

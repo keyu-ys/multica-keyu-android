@@ -5870,25 +5870,22 @@ private fun CommentItem(
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
                 Box(Modifier.widthIn(max = 280.dp)) { quote() }
                 val bubbleShape = RoundedCornerShape(19.dp, 19.dp, 6.dp, 19.dp)
-                val innerShape = RoundedCornerShape(18.25.dp, 18.25.dp, 5.25.dp, 18.25.dp)
                 Column(
                     Modifier.widthIn(max = 300.dp)
                         .shadow(
-                            elevation = 2.dp,
+                            elevation = 5.5.dp,
                             shape = bubbleShape,
+                            clip = false,
                             ambientColor = Brand.BubbleMeShadowAmbient,
                             spotColor = Brand.BubbleMeShadowSpot
                         )
+                        .liquidGlassUserBubble(bubbleShape)
                         .clip(bubbleShape)
-                        .background(Brand.BubbleMeBrush, bubbleShape)
-                        .border(0.75.dp, Brand.BubbleMeBorder, bubbleShape)
                         .combinedClickable(
                             onClick = onTapContent,
                             onLongClick = triggerLongPress
                         )
-                        .padding(0.75.dp)
-                        .border(0.8.dp, Brand.BubbleMeHighlight, innerShape)
-                        .padding(horizontal = 13.25.dp, vertical = 9.25.dp)
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
                 ) {
                     if (text.isNotEmpty() && text != "（见图片）") {
                         val isLongMine = text.length > 420 || text.count { it == '\n' } > 12

@@ -3665,20 +3665,19 @@ fun MessageRow(
     if (m.role == "user") {
         val bubbleView = LocalView.current
         val bubbleShape = RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp)
-        val innerShape = RoundedCornerShape(19.25.dp, 19.25.dp, 5.25.dp, 19.25.dp)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             Column(
                 Modifier
                     .widthIn(max = 304.dp)
                     .shadow(
-                        elevation = 2.dp,
+                        elevation = 5.5.dp,
                         shape = bubbleShape,
+                        clip = false,
                         ambientColor = Brand.BubbleMeShadowAmbient,
                         spotColor = Brand.BubbleMeShadowSpot
                     )
+                    .liquidGlassUserBubble(bubbleShape)
                     .clip(bubbleShape)
-                    .background(Brand.BubbleMeBrush, bubbleShape)
-                    .border(0.75.dp, Brand.BubbleMeBorder, bubbleShape)
                     .then(
                         // 长按自己的消息：弹出 App 自己的操作菜单（复制 / 重新编辑 / 引用 / 分享），不再落到系统选字
                         if (onLongPress != null) Modifier.combinedClickable(
@@ -3686,9 +3685,7 @@ fun MessageRow(
                             onLongClick = { bubbleView.tickHaptic(strong = true); onLongPress() }
                         ) else Modifier
                     )
-                    .padding(0.75.dp)
-                    .border(0.8.dp, Brand.BubbleMeHighlight, innerShape)
-                    .padding(horizontal = 13.25.dp, vertical = 9.25.dp)
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
             ) {
                 val text = m.content.replace(Regex("!\\[[^\\]]*]\\([^)]*\\)"), "").trim()
                 val displayText = remember(text) { stripMentionProtocolForDisplay(text) }
