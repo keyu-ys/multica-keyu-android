@@ -26,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -256,12 +257,17 @@ fun buildWorkChapters(allEntries: List<TimelineEntry>, myId: String): List<Radar
     }
 }
 
+/** 素纸微霜单色阶语义点：取消红/绿/橘/亮蓝彩虹色，仅在真失败时保留极小朱砂红微点。 */
 private fun toneColor(tone: RadarTone): Color = when (tone) {
-    RadarTone.HUMAN -> Color(0xFF2B5CE6)
-    RadarTone.ARTIFACT -> Color(0xFF168A53)
-    RadarTone.ERROR -> Color(0xFFD63B30)
-    RadarTone.MENTION -> Color(0xFFC46B00)
-    RadarTone.NORMAL -> Color(0xFF9EA7B8)
+    RadarTone.ERROR -> Brand.Danger
+    RadarTone.MENTION, RadarTone.ARTIFACT -> Brand.Navy
+    RadarTone.HUMAN -> Color(0xFF4C5672)
+    RadarTone.NORMAL -> Color(0xFFB6BDCB)
+}
+
+private fun badgeColors(tone: RadarTone): Pair<Color, Color> = when (tone) {
+    RadarTone.ERROR -> Color(0xFFFCECEB) to Brand.Danger
+    else -> Color(0xFFEEF1FA) to Brand.Navy
 }
 
 /**
@@ -342,29 +348,38 @@ fun BoxScope.TimelineRadarOverlay(
             Box(
                 Modifier
                     .matchParentSize()
-                    .background(Color(0x5C141821))
+                    .background(Color(0xCCF6F7FA))
                     .padding(top = 12.dp, bottom = 14.dp, start = 12.dp, end = 8.dp)
             ) {
                 Box(
                     Modifier
                         .align(Alignment.TopStart)
+                        .shadow(
+                            elevation = 4.dp,
+                            shape = RoundedCornerShape(99.dp),
+                            clip = false,
+                            ambientColor = Color(0x1412141C),
+                            spotColor = Color(0x1C12141C)
+                        )
                         .then(
                             if (cancelling) Modifier
                                 .clip(RoundedCornerShape(99.dp))
-                                .background(Color(0xE8D63B30))
+                                .background(Color(0xFFFCECEB))
+                                .border(0.7.dp, Brand.Danger.copy(alpha = 0.25f), RoundedCornerShape(99.dp))
                             else Modifier
                                 .clip(RoundedCornerShape(99.dp))
-                                .background(Color(0xFF181B24))
-                                .border(0.6.dp, Color(0x1FFFFFFF), RoundedCornerShape(99.dp))
+                                .background(Color.White)
+                                .border(0.7.dp, Color(0x1C1B2550), RoundedCornerShape(99.dp))
                         )
                         .padding(horizontal = 11.dp, vertical = 5.dp)
                 ) {
                     val label = if (isRoundMode) "第 ${safeFocus + 1}/${safeItems.size} 轮" else "${safeFocus + 1} / ${safeItems.size}"
                     Text(
                         if (cancelling) "松手取消跳转" else "$label · 左滑取消",
-                        color = Color.White,
+                        color = if (cancelling) Brand.Danger else Brand.Navy,
                         fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.SemiBold,
+                        style = TextStyle(fontFeatureSettings = "tnum")
                     )
                 }
 
@@ -433,21 +448,32 @@ fun BoxScope.TimelineRadarOverlay(
                             horizontalArrangement = Arrangement.End
                         ) {
                             if (isFocus) {
+                                val (bBg, bFg) = badgeColors(item.tone)
+                                val focusShape = RoundedCornerShape(14.dp)
                                 Column(
                                     Modifier
-                                        .widthIn(min = 190.dp, max = 266.dp)
-                                        .shadow(10.dp, RoundedCornerShape(12.dp))
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(Color(0xF5141821))
-                                        .border(0.8.dp, Color(0x38FFFFFF), RoundedCornerShape(12.dp))
-                                        .padding(horizontal = 11.dp, vertical = 7.dp)
+                                        .widthIn(min = 196.dp, max = 268.dp)
+                                        .shadow(
+                                            elevation = 8.dp,
+                                            shape = focusShape,
+                                            clip = false,
+                                            ambientColor = Color(0x1612141C),
+                                            spotColor = Color(0x2212141C)
+                                        )
+                                        .clip(focusShape)
+                                        .background(
+                                            Brush.verticalGradient(listOf(Color.White, Color(0xFFF6F7FA))),
+                                            focusShape
+                                        )
+                                        .border(0.85.dp, Color(0x241B2550), focusShape)
+                                        .padding(horizontal = 11.dp, vertical = 8.dp)
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Avatar(name = item.author.ifEmpty { "M" }, avatarUrl = item.avatarUrl, size = 18.dp)
                                         Spacer(Modifier.width(6.dp))
                                         Text(
                                             item.author.ifEmpty { "消息" },
-                                            color = Color.White,
+                                            color = Brand.Ink,
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             maxLines = 1,
@@ -458,24 +484,29 @@ fun BoxScope.TimelineRadarOverlay(
                                             Spacer(Modifier.width(5.dp))
                                             Text(
                                                 item.badge,
-                                                color = Color.White,
+                                                color = bFg,
                                                 fontSize = 9.5.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                                 modifier = Modifier
                                                     .clip(RoundedCornerShape(99.dp))
-                                                    .background(toneColor(item.tone))
-                                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                                                    .background(bBg)
+                                                    .padding(horizontal = 5.5.dp, vertical = 1.dp)
                                             )
                                         }
                                         if (item.time.isNotEmpty()) {
                                             Spacer(Modifier.width(6.dp))
-                                            Text(item.time, color = Color(0xFFB4BCCB), fontSize = 10.sp)
+                                            Text(
+                                                item.time,
+                                                color = Brand.Subtle,
+                                                fontSize = 10.sp,
+                                                style = TextStyle(fontFeatureSettings = "tnum")
+                                            )
                                         }
                                     }
-                                    Spacer(Modifier.height(3.dp))
+                                    Spacer(Modifier.height(3.5.dp))
                                     Text(
                                         item.preview,
-                                        color = Color(0xFFE8ECF5),
+                                        color = Brand.InkSoft,
                                         fontSize = 11.5.sp,
                                         lineHeight = 16.sp,
                                         maxLines = 2,
@@ -486,15 +517,22 @@ fun BoxScope.TimelineRadarOverlay(
                                 Row(
                                     Modifier
                                         .widthIn(max = if (isNear) 236.dp else 198.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(Color(0xFAFFFFFF))
-                                        .border(0.5.dp, Color(0x28141821), RoundedCornerShape(8.dp))
-                                        .padding(horizontal = 8.dp, vertical = if (isNear) 3.5.dp else 2.5.dp),
+                                        .shadow(
+                                            elevation = 2.dp,
+                                            shape = RoundedCornerShape(9.dp),
+                                            clip = false,
+                                            ambientColor = Color(0x0E12141C),
+                                            spotColor = Color(0x1412141C)
+                                        )
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(Color.White)
+                                        .border(0.6.dp, Color(0x18141822), RoundedCornerShape(9.dp))
+                                        .padding(horizontal = 8.5.dp, vertical = if (isNear) 4.dp else 3.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
                                         "$prefix ${item.author}：${item.preview}",
-                                        color = Brand.InkSoft,
+                                        color = Brand.Muted,
                                         fontSize = if (isNear) 10.5.sp else 9.5.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -504,11 +542,11 @@ fun BoxScope.TimelineRadarOverlay(
                             Spacer(Modifier.width(6.dp))
                             Box(
                                 Modifier
-                                    .size(if (isFocus) 10.dp else 6.5.dp)
+                                    .size(if (isFocus) 9.dp else 6.dp)
                                     .clip(CircleShape)
-                                    .background(toneColor(item.tone))
+                                    .background(if (isFocus && item.tone != RadarTone.ERROR) Brand.Navy else toneColor(item.tone))
                                     .then(
-                                        if (isFocus) Modifier.border(2.dp, Color.White, CircleShape)
+                                        if (isFocus) Modifier.border(1.8.dp, Color.White, CircleShape)
                                         else Modifier
                                     )
                             )
@@ -666,11 +704,11 @@ fun BoxScope.TimelineRadarOverlay(
             Box(
                 Modifier
                     .padding(end = 4.dp)
-                    .width(4.dp)
-                    .height(48.dp)
+                    .width(3.dp)
+                    .height(42.dp)
                     .graphicsLayer { alpha = if (showVisualPill) pillAlpha else 0f }
                     .clip(RoundedCornerShape(99.dp))
-                    .background(Color(0xFF2B5CE6))
+                    .background(if (isScrolling) Brand.Navy else Color(0xFF98A0B0))
             )
         }
     }
@@ -747,7 +785,8 @@ private fun RadarChaptersSheet(
             ) {
                 itemsIndexed(filtered, key = { _, pair -> pair.second.id }) { idx, (origIdx, chap) ->
                     val isCurrent = origIdx == currentChapterIndex
-                    val showToneDot = chap.tone == RadarTone.ARTIFACT || chap.tone == RadarTone.MENTION || chap.tone == RadarTone.ERROR
+                    val showSemanticTag = chap.badge.isNotEmpty() &&
+                        (chap.tone == RadarTone.ARTIFACT || chap.tone == RadarTone.MENTION || chap.tone == RadarTone.ERROR)
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -771,9 +810,19 @@ private fun RadarChaptersSheet(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
-                        if (showToneDot) {
+                        if (showSemanticTag) {
+                            val (tBg, tFg) = badgeColors(chap.tone)
                             Spacer(Modifier.width(8.dp))
-                            Box(Modifier.size(6.dp).clip(CircleShape).background(toneColor(chap.tone)))
+                            Text(
+                                chap.badge,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = tFg,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .background(tBg)
+                                    .padding(horizontal = 6.dp, vertical = 1.5.dp)
+                            )
                         }
                         if (chap.time.isNotEmpty()) {
                             Spacer(Modifier.width(8.dp))

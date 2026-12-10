@@ -258,7 +258,7 @@ internal class MentionHighlightTransformation(
             return TransformedText(text, OffsetMapping.Identity)
         }
         val highlightStyle = SpanStyle(
-            color = Color(0xFF2B5CE6),
+            color = Color(0xFF2A3D7A),
             fontWeight = FontWeight.Medium
         )
         val styled = buildAnnotatedString {
@@ -546,7 +546,7 @@ private fun MentionCandidateRow(
                     .background(Color(0xFFEDF3FF)),
                 contentAlignment = Alignment.Center
             ) {
-                Text("@", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF2B5CE6))
+                Text("@", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Brand.Navy)
             }
             "agent" -> Box(Modifier.alpha(if (target.offline) 0.55f else 1f)) {
                 if (target.offline) {

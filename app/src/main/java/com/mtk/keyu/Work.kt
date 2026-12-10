@@ -4056,7 +4056,7 @@ fun IssueScreen(
                                     Box(
                                         Modifier.border(
                                             width = 1.6.dp,
-                                            color = if (roundtableLive && idx == 0) Color(0xFF3B5BFF).copy(alpha = livePulse) else Color.White,
+                                            color = if (roundtableLive && idx == 0) Brand.Navy.copy(alpha = livePulse) else Color.White,
                                             shape = CircleShape
                                         )
                                     ) {
@@ -4513,7 +4513,7 @@ fun IssueScreen(
                                     foldDisplayName(ag.name, 10),
                                     fontSize = 11.sp,
                                     fontWeight = if (skipped) FontWeight.Normal else FontWeight.Medium,
-                                    color = if (skipped) Brand.Subtle else Color(0xFF2B5CE6),
+                                    color = if (skipped) Brand.Subtle else Brand.Navy,
                                     textDecoration = if (skipped) TextDecoration.LineThrough else TextDecoration.None,
                                     maxLines = 1,
                                     softWrap = false,
@@ -4523,7 +4523,7 @@ fun IssueScreen(
                                 Text(
                                     if (skipped) "↺" else "×",
                                     fontSize = 11.sp,
-                                    color = if (skipped) Brand.Muted else Color(0xFF5B82EA),
+                                    color = if (skipped) Brand.Muted else Color(0xFF4B5B8A),
                                     style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
                                 )
                             }
@@ -5241,7 +5241,7 @@ private fun IssueRightDrawer(
                         fun statusDotColor(st: String): Color = when (st) {
                             "todo", "backlog" -> Color(0xFF9AA1B2)
                             "in_progress" -> Brand.Navy
-                            "in_review" -> Color(0xFF3B5BFF)
+                            "in_review" -> Color(0xFF2D438A)
                             "blocked" -> Color(0xFFD97706)
                             "done" -> Brand.Success
                             "cancelled" -> Color(0xFFB4B9C6)
@@ -6230,7 +6230,7 @@ private fun InAppShareSheet(
                             Text(
                                 m.name,
                                 fontSize = 11.sp,
-                                color = if (sel) Color(0xFF2B5CE6) else Brand.InkSoft,
+                                color = if (sel) Brand.Navy else Brand.InkSoft,
                                 fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -6493,7 +6493,7 @@ fun ShareCollabSheet(
                         .padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
                     SelectionContainer {
-                        Text(url, fontSize = 12.5.sp, color = Color(0xFF2B5CE6), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(url, fontSize = 12.5.sp, color = Brand.Navy, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 Spacer(Modifier.height(14.dp))
@@ -6568,7 +6568,7 @@ fun ShareCollabSheet(
                                 Text(
                                     m.name,
                                     fontSize = 10.5.sp,
-                                    color = if (sel) Color(0xFF2B5CE6) else Brand.InkSoft,
+                                    color = if (sel) Brand.Navy else Brand.InkSoft,
                                     fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -7048,7 +7048,7 @@ private fun EmojiPickerSheet(
 
 /** 未读数徽标：固定最小尺寸的胶囊，单个数字时为正圆，不随系统字号变形。 */
 @Composable
-fun CountBadge(n: Int, modifier: Modifier = Modifier, bg: Color = Brand.Danger) {
+fun CountBadge(n: Int, modifier: Modifier = Modifier, bg: Color = Brand.Navy) {
     val density = androidx.compose.ui.platform.LocalDensity.current
     val fixed = with(density) { (10f / fontScale).sp }
     Box(
@@ -7106,7 +7106,7 @@ private fun TaskOriginStreamCard(
     val dotColor = when (curSt) {
         "todo", "backlog" -> Color(0xFF9AA1B2)
         "in_progress" -> Brand.Navy
-        "in_review" -> Color(0xFF3B5BFF)
+        "in_review" -> Color(0xFF2D438A)
         "blocked" -> Color(0xFFD97706)
         "done" -> Brand.Success
         "cancelled" -> Color(0xFFB4B9C6)
@@ -7163,7 +7163,7 @@ private fun TaskOriginStreamCard(
                 " · ${WorkText.statusLabel(curSt, iss.statusName)}",
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
-                color = if (curSt == "in_review") Color(0xFF3B5BFF) else Brand.Muted,
+                color = if (curSt == "in_review") Color(0xFF2D438A) else Brand.Muted,
                 style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
             )
             Spacer(Modifier.weight(1f))

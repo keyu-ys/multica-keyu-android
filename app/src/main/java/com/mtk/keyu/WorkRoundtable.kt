@@ -325,8 +325,8 @@ internal object MissionDirectFlowBridge {
 // 双列并发泳道 + 一体子协同托舱 + 联动焦点镜 领域模型与引擎
 // ============================================================
 
-private val OpticalCobalt = Color(0xFF3B5BFF)
-private val OpticalCobaltSoft = Color(0xFFEEF2FF)
+private val OpticalCobalt = Color(0xFF283A78)
+private val OpticalCobaltSoft = Color(0xFFEEF1FA)
 
 private val FLOW_MENTION_RE = Regex("\\[([^\\]]+)]\\(mention://(agent|squad|member|all)/([0-9a-fA-F-]+|all)\\)")
 private val FLOW_MD_IMG_RE = Regex("!(?:file)?\\[[^\\]]*]\\([^)]*\\)")

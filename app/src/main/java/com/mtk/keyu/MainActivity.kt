@@ -1518,7 +1518,7 @@ fun ChatHome(
                                             Text(
                                                 "正在输入…",
                                                 fontSize = 12.sp,
-                                                color = Color(0xFF3B5BFF),
+                                                color = Brand.Navy,
                                                 fontWeight = FontWeight.Medium,
                                                 maxLines = 1
                                             )
@@ -1966,6 +1966,7 @@ fun ChatHome(
                                 }
                             }
                         }
+                        val lastAssistantId = visibleMsgs.lastOrNull { it.role != "user" && !it.isWakeupRow }?.id
                         items(visibleMsgs, key = { it.id }) { m ->
                             val isFlash = flashMsgId == m.id
                             Box(
@@ -1973,8 +1974,8 @@ fun ChatHome(
                                     .fillMaxWidth()
                                     .then(
                                         if (isFlash) Modifier
-                                            .background(Color(0x162B5CE6), RoundedCornerShape(14.dp))
-                                            .border(1.2.dp, Color(0x662B5CE6), RoundedCornerShape(14.dp))
+                                            .background(Color(0x141B2550), RoundedCornerShape(14.dp))
+                                            .border(1.1.dp, Color(0x441B2550), RoundedCornerShape(14.dp))
                                             .padding(4.dp)
                                         else Modifier
                                     )
@@ -1983,6 +1984,7 @@ fun ChatHome(
                                     MessageRow(
                                         api = api,
                                         m = m,
+                                        isLatestAssistant = m.id == lastAssistantId,
                                         onShare = if (m.role != "user" && !m.isWakeupRow) { { dismissKeyboard(); shareCollabReq = true to m } } else null,
                                         onLongPress = if (m.role == "user" && !m.isWakeupRow) { { dismissKeyboard(); msgMenu = m } } else null,
                                         smartDigest = AppState.smartDigestEnabled.value,
@@ -2827,7 +2829,7 @@ fun ChatHome(
                                         val wu = AppState.workUnread.intValue
                                         if (wu > 0) {
                                             Spacer(Modifier.width(5.dp))
-                                            CountBadge(wu)
+                                            CountBadge(wu, bg = Brand.Navy)
                                         }
                                     }
                                 }
@@ -3638,6 +3640,7 @@ fun PickedImageThumb(uri: Uri, onRemove: () -> Unit) {
 fun MessageRow(
     api: Api,
     m: Msg,
+    isLatestAssistant: Boolean = true,
     onShare: (() -> Unit)? = null,
     onLongPress: (() -> Unit)? = null,
     smartDigest: Boolean = false,
@@ -3773,40 +3776,45 @@ fun MessageRow(
             }
 
             if (cleaned.isNotEmpty()) {
+                val msgView = LocalView.current
+                val barAlpha = if (isLatestAssistant || copied) 1f else 0.42f
+                val iconRestTint = Color(0xFF8E96A8)
+                val copyTint = if (copied) Brand.Navy else iconRestTint
                 Row(
-                    Modifier.padding(top = 8.dp),
+                    Modifier
+                        .padding(top = 6.dp)
+                        .graphicsLayer { alpha = barAlpha },
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(18.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    val msgView = LocalView.current
-                    val copyTint = if (copied) Brand.Navy else Brand.Subtle
-                    Row(
-                        Modifier.pressOutset(6.dp, 4.dp, RoundedCornerShape(6.dp)) {
-                            msgView.tickHaptic()
-                            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cm.setPrimaryClip(ClipData.newPlainText("reply", stripMentionProtocolForDisplay(cleaned)))
-                            copied = true
-                            AppState.showToast("已复制")
-                        },
-                        verticalAlignment = Alignment.CenterVertically
+                    Box(
+                        Modifier
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (copied) Brand.LavenderSoft else Color.Transparent)
+                            .clickable {
+                                msgView.tickHaptic()
+                                val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("reply", stripMentionProtocolForDisplay(cleaned)))
+                                copied = true
+                                AppState.showToast("已复制")
+                            },
+                        contentAlignment = Alignment.Center
                     ) {
-                        if (copied) AppIcons.Check(copyTint, 13.dp) else AppIcons.CopyDoc(copyTint, 13.dp)
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            if (copied) "已复制" else "复制",
-                            fontSize = 11.5.sp,
-                            fontWeight = if (copied) FontWeight.Medium else FontWeight.Normal,
-                            color = copyTint
-                        )
+                        if (copied) AppIcons.Check(copyTint, 15.dp) else AppIcons.CopyDoc(copyTint, 15.dp)
                     }
                     if (onShare != null) {
-                        Row(
-                            Modifier.pressOutset(6.dp, 4.dp, RoundedCornerShape(6.dp), onClick = onShare),
-                            verticalAlignment = Alignment.CenterVertically
+                        Box(
+                            Modifier
+                                .size(28.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = {
+                                    msgView.tickHaptic()
+                                    onShare()
+                                }),
+                            contentAlignment = Alignment.Center
                         ) {
-                            AppIcons.ShareOut(Brand.Subtle, 13.dp)
-                            Spacer(Modifier.width(4.dp))
-                            Text("分享", fontSize = 11.5.sp, color = Brand.Subtle)
+                            AppIcons.ShareOut(iconRestTint, 15.dp)
                         }
                     }
                 }

@@ -1963,7 +1963,7 @@ internal fun TaskOriginDetailSheet(
     val dotColor = when (curSt) {
         "todo", "backlog" -> Color(0xFF9AA1B2)
         "in_progress" -> Brand.Navy
-        "in_review" -> Color(0xFF3B5BFF)
+        "in_review" -> Color(0xFF2D438A)
         "blocked" -> Color(0xFFD97706)
         "done" -> Brand.Success
         "cancelled" -> Color(0xFFB4B9C6)
@@ -2135,7 +2135,7 @@ internal fun TaskOriginDetailSheet(
                                 " · ${WorkText.statusLabel(curSt, iss.statusName)}",
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Medium,
-                                color = if (curSt == "in_review") Color(0xFF3B5BFF) else Brand.Muted,
+                                color = if (curSt == "in_review") Color(0xFF2D438A) else Brand.Muted,
                             )
                             Spacer(Modifier.weight(1f))
                             if (creatorLabel.isNotEmpty()) {
