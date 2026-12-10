@@ -361,7 +361,7 @@ object ApkDownloadManager {
         cancelledKeys.remove(installKey)
 
         AppState.updateInstall(installKey) {
-            it.copy(phase = AppState.InstallPhase.DOWNLOADING, progress = 0f, message = "准备下载…")
+            it.copy(phase = AppState.InstallPhase.DOWNLOADING, progress = 0f, confirmIntent = null, message = "准备下载…")
         }
 
         val job = scope.launch {
@@ -546,7 +546,16 @@ fun UrlApkCard(
                     )
                 }
                 AppState.InstallPhase.VERIFYING -> Text("校验中", fontSize = 12.sp, color = Brand.Muted)
-                AppState.InstallPhase.AWAITING_CONFIRM -> Text("待确认", fontSize = 12.sp, color = Brand.Navy, fontWeight = FontWeight.Medium)
+                AppState.InstallPhase.AWAITING_CONFIRM -> Button(
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    onClick = {
+                        if (!Installer.launchPendingConfirm(ctx, st.confirmIntent)) {
+                            ApkDownloadManager.start(ctx, api, installKey, url, extraHeaders)
+                        }
+                    },
+                    modifier = Modifier.height(32.dp)
+                ) { Text("去确认", fontSize = 12.5.sp) }
                 AppState.InstallPhase.INSTALLING -> MiniIndigoSpinner(15.dp)
                 AppState.InstallPhase.INSTALLED -> OutlinedButton(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),

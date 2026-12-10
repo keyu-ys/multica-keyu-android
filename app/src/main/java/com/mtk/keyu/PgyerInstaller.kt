@@ -798,7 +798,16 @@ fun PgyerApkCard(
                 }
 
                 st.phase == AppState.InstallPhase.VERIFYING -> Text("校验中", fontSize = 12.sp, color = Brand.Muted)
-                st.phase == AppState.InstallPhase.AWAITING_CONFIRM -> Text("待确认", fontSize = 12.sp, color = Brand.Navy, fontWeight = FontWeight.Medium)
+                st.phase == AppState.InstallPhase.AWAITING_CONFIRM -> Button(
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    onClick = {
+                        if (!Installer.launchPendingConfirm(ctx, st.confirmIntent)) {
+                            triggerResolveAndInstall()
+                        }
+                    },
+                    modifier = Modifier.height(32.dp)
+                ) { Text("去确认", fontSize = 12.5.sp) }
                 st.phase == AppState.InstallPhase.INSTALLING -> MiniIndigoSpinner(15.dp)
                 st.phase == AppState.InstallPhase.INSTALLED -> OutlinedButton(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),

@@ -19,25 +19,37 @@ class InstallReceiver : BroadcastReceiver() {
 
         when (status) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
-                if (attId.isNotEmpty()) {
-                    AppState.updateInstall(attId) {
-                        it.copy(phase = AppState.InstallPhase.AWAITING_CONFIRM, message = "请在系统弹窗中点「安装」确认")
-                    }
-                }
                 val confirm: Intent? = if (Build.VERSION.SDK_INT >= 33) {
                     intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
                 } else {
                     @Suppress("DEPRECATION") intent.getParcelableExtra(Intent.EXTRA_INTENT)
                 }
                 confirm?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                confirm?.let { runCatching { ctx.startActivity(it) } }
+                val launched = if (AppState.appInForeground && confirm != null) {
+                    runCatching { ctx.startActivity(confirm); true }.getOrDefault(false)
+                } else false
+                if (attId.isNotEmpty()) {
+                    AppState.updateInstall(attId) {
+                        it.copy(
+                            phase = AppState.InstallPhase.AWAITING_CONFIRM,
+                            confirmIntent = confirm,
+                            message = if (launched) "请在系统弹窗中点「安装」确认" else "点击「去确认」弹出系统安装框"
+                        )
+                    }
+                }
             }
 
             PackageInstaller.STATUS_SUCCESS -> {
                 if (attId.isNotEmpty()) {
                     Installer.deleteCachedApkAsync(ctx.applicationContext, attId)
                     AppState.updateInstall(attId) {
-                        it.copy(phase = AppState.InstallPhase.INSTALLED, pkg = pkg, label = label, message = "安装完成")
+                        it.copy(
+                            phase = AppState.InstallPhase.INSTALLED,
+                            pkg = pkg,
+                            label = label,
+                            confirmIntent = null,
+                            message = "安装完成"
+                        )
                     }
                 }
                 Toast.makeText(ctx, "$label 已安装完成", Toast.LENGTH_SHORT).show()
@@ -62,7 +74,7 @@ class InstallReceiver : BroadcastReceiver() {
             PackageInstaller.STATUS_FAILURE_ABORTED -> {
                 if (attId.isNotEmpty()) {
                     AppState.updateInstall(attId) {
-                        it.copy(phase = AppState.InstallPhase.ERROR, message = "已取消安装，可点击重试")
+                        it.copy(phase = AppState.InstallPhase.ERROR, confirmIntent = null, message = "已取消安装，可点击重试")
                     }
                 }
             }
@@ -78,7 +90,7 @@ class InstallReceiver : BroadcastReceiver() {
                 }
                 if (attId.isNotEmpty()) {
                     AppState.updateInstall(attId) {
-                        it.copy(phase = AppState.InstallPhase.ERROR, message = friendly)
+                        it.copy(phase = AppState.InstallPhase.ERROR, confirmIntent = null, message = friendly)
                     }
                 }
                 Toast.makeText(ctx, "安装未完成：$friendly", Toast.LENGTH_LONG).show()

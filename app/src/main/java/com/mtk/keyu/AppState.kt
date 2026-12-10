@@ -221,6 +221,7 @@ object AppState {
         val label: String = "",
         val version: String = "",
         val sizeBytes: Long = 0L,
+        val confirmIntent: android.content.Intent? = null,
     )
     val installs = mutableStateMapOf<String, InstallStatus>()
     val thinkingNodes = mutableStateMapOf<String, List<ThinkingNode>>()

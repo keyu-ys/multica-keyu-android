@@ -134,6 +134,17 @@ object Installer {
         }
     }
 
+    /** 前台拉起挂起的系统安装确认弹窗；若系统会话已过期或未保存 Intent 返回 false，由调用方即时重提交安装。 */
+    fun launchPendingConfirm(ctx: Context, confirmIntent: Intent?): Boolean {
+        if (confirmIntent == null) return false
+        return runCatching {
+            val i = Intent(confirmIntent)
+            if (ctx !is android.app.Activity) i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ctx.startActivity(i)
+            true
+        }.getOrDefault(false)
+    }
+
     fun launchApp(ctx: Context, pkg: String): Boolean {
         val intent = ctx.packageManager.getLaunchIntentForPackage(pkg) ?: return false
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
