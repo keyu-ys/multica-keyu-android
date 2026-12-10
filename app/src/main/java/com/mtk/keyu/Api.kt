@@ -1268,7 +1268,33 @@ class Api(private val prefs: SharedPreferences) {
     }
 
     fun markAllInboxRead() { call("/api/inbox/mark-all-read", "POST") }
+    fun markInboxUnread(id: String) { call("/api/inbox/$id/unread", "POST") }
     fun archiveInbox(id: String) { call("/api/inbox/$id/archive", "POST") }
+    fun snoozeInbox(id: String, untilIso: String) {
+        call("/api/inbox/$id/snooze", "POST", JSONObject().put("until", untilIso))
+    }
+    fun unsnoozeInbox(id: String, markRead: Boolean = false) {
+        call("/api/inbox/$id/unsnooze", "POST", JSONObject().put("read", markRead))
+    }
+    fun snoozedInbox(): List<SnoozedInboxItem> {
+        val raw = call("/api/inbox/snoozed")
+        val arr = if (raw.trimStart().startsWith("[")) JSONArray(raw) else JSONObject(raw).optJSONArray("items") ?: JSONArray()
+        return (0 until arr.length()).mapNotNull { idx ->
+            val o = arr.optJSONObject(idx) ?: return@mapNotNull null
+            val issueId = o.str("issue_id")
+            val itemId = o.str("item_id")
+            if (issueId.isEmpty() && itemId.isEmpty()) null else SnoozedInboxItem(
+                issueId = issueId,
+                issueIdentifier = o.str("issue_identifier"),
+                issueTitle = o.str("issue_title"),
+                issueStatus = o.str("issue_status"),
+                itemId = itemId,
+                snoozedUntil = o.str("snoozed_until"),
+                snoozedAt = o.str("snoozed_at"),
+                updates = o.optInt("updates", 0),
+            )
+        }
+    }
 
     private fun webBaseUrl(): String =
         if (server.equals("https://api.multica.ai", ignoreCase = true)) "https://multica.ai" else server
@@ -1774,6 +1800,16 @@ data class InboxItem(
     val title: String, val body: String, val read: Boolean, val archived: Boolean,
     val createdAt: String, val issueStatus: String, val actorType: String, val actorId: String,
     val details: String,
+)
+data class SnoozedInboxItem(
+    val issueId: String,
+    val issueIdentifier: String,
+    val issueTitle: String,
+    val issueStatus: String,
+    val itemId: String,
+    val snoozedUntil: String,
+    val snoozedAt: String,
+    val updates: Int = 0,
 )
 data class Reaction(
     val id: String,

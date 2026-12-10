@@ -350,6 +350,19 @@ object AppIcons {
     }
 
     @Composable
+    fun Clock(tint: Color = Brand.InkSoft, size: Dp = 18.dp) {
+        Canvas(Modifier.size(size)) {
+            val sw = 1.6.dp.toPx()
+            val w = this.size.width; val h = this.size.height
+            val r = minOf(w, h) * 0.38f
+            val c = Offset(w * 0.5f, h * 0.5f)
+            drawCircle(tint, radius = r, center = c, style = Stroke(sw))
+            drawLine(tint, c, Offset(c.x, c.y - r * 0.54f), sw, StrokeCap.Round)
+            drawLine(tint, c, Offset(c.x + r * 0.42f, c.y + r * 0.24f), sw, StrokeCap.Round)
+        }
+    }
+
+    @Composable
     fun PackageBox(tint: Color = Brand.InkSoft, size: Dp = 19.dp) {
         Canvas(Modifier.size(size)) {
             val sw = 1.6.dp.toPx()

@@ -582,14 +582,16 @@ internal fun buildActiveWorkDeckGroups(
 @Composable
 fun WorkInbox(
     api: Api,
-    relevantOnly: Boolean,
-    onRelevantChange: (Boolean) -> Unit,
+    filterMode: WorkFilterMode,
+    onFilterModeChange: (WorkFilterMode) -> Unit,
     refreshKey: Int,
     onOpen: (InboxGroup) -> Unit,
+    onOpenDirect: (issueId: String, title: String, identifier: String) -> Unit,
     onAuthExpired: () -> Unit,
     topOverlayPadding: Dp = 0.dp,
     listState: LazyListState = rememberLazyListState(),
 ) {
+    val relevantOnly = filterMode == WorkFilterMode.RELEVANT
     val ctx = LocalContext.current
     val prefs = remember { ctx.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE) }
     val scopeKey = remember(api.server, api.slug) { LocalStore.scopeOf(api, prefs) }
@@ -599,6 +601,8 @@ fun WorkInbox(
         val initial = WorkCache.getInbox(scopeKey)
         mutableStateOf(initial)
     }
+    var snoozedItems by remember(scopeKey) { mutableStateOf(WorkCache.snoozedItems) }
+    var snoozedExpanded by remember(scopeKey) { mutableStateOf(false) }
     var inProgressIds by remember(scopeKey) { mutableStateOf(WorkCache.inProgressIssueIds) }
     var activeTasks by remember(scopeKey) { mutableStateOf(WorkCache.activeTasks) }
     var childActiveTasks by remember(scopeKey) { mutableStateOf(WorkCache.childActiveTasks) }
@@ -606,6 +610,8 @@ fun WorkInbox(
     var probeGen by remember(scopeKey) { mutableIntStateOf(0) }
     var previewGen by remember(scopeKey) { mutableIntStateOf(0) }
     var menuGroup by remember { mutableStateOf<InboxGroup?>(null) }
+    var menuUnread by remember { mutableStateOf<UnreadInboxEntry?>(null) }
+    var snoozeTarget by remember { mutableStateOf<Triple<String, String, String>?>(null) } // (itemId, issueId, title)
     var shareGroup by remember { mutableStateOf<InboxGroup?>(null) }
     val myUserId = remember { prefs.getString("user_id", "").orEmpty() }
     val effectiveMyUserId = myUserId.ifEmpty { AppState.myUserId }
@@ -673,6 +679,7 @@ fun WorkInbox(
                 }
             }
             val inboxDef = async(Dispatchers.IO) { runCatching { api.inbox() } }
+            val snoozedDef = async(Dispatchers.IO) { runCatching { api.snoozedInbox() }.getOrNull() }
             val sharesDef = async(Dispatchers.IO) { runCatching { api.myChatShares() }.getOrNull() }
             val inProgDef = async(Dispatchers.IO) { runCatching { api.inProgressIssues() }.getOrDefault(emptyList()) }
             val inRevDef = async(Dispatchers.IO) { runCatching { api.issuesByStatus("in_review") }.getOrDefault(emptyList()) }
@@ -680,6 +687,10 @@ fun WorkInbox(
             val blockedDef = async(Dispatchers.IO) { runCatching { api.issuesByStatus("blocked") }.getOrDefault(emptyList()) }
             val recentTopoDef = async(Dispatchers.IO) { runCatching { api.recentIssueRefs(100) }.getOrDefault(emptyList()) }
             prep.await()
+            snoozedDef.await()?.let { sList ->
+                WorkCache.snoozedItems = sList
+                snoozedItems = sList
+            }
             val shares = sharesDef.await()?.also { WorkCache.myShares = it } ?: WorkCache.myShares
             myShareIds = shares.map { it.issueId }.toSet()
             val activeWorkspaceRefs = (inProgDef.await() + inRevDef.await() + todoDef.await() + blockedDef.await())
@@ -849,18 +860,19 @@ fun WorkInbox(
         loading = false
     }
 
-    val latestRelevantOnly by rememberUpdatedState(relevantOnly)
+    val latestFilterMode by rememberUpdatedState(filterMode)
     // 收到 WebSocket 实时事件时按需唤醒刷新（忽略高频流式事件与无关任务事件，且不取消在途请求）
     LaunchedEffect(scopeKey) {
         RealtimeClient.events.collect { ev ->
             if (ev.type == "task:message" || ev.type == "task:progress" || ev.type == "task:usage") return@collect
+            val isAllMode = latestFilterMode == WorkFilterMode.ALL
             val shouldRefresh = when {
                 ev.type.startsWith("inbox:") -> true
-                ev.type == "issue:created" -> !latestRelevantOnly
+                ev.type == "issue:created" -> isAllMode
                 ev.type.startsWith("comment:") || ev.type.startsWith("issue:") ||
                     ev.type.startsWith("task:") || ev.type.startsWith("reaction:") ||
                     ev.type.startsWith("issue_reaction:") -> {
-                    !latestRelevantOnly || ev.issueId.isEmpty() || ev.issueId in watchedIssueIds
+                    isAllMode || ev.issueId.isEmpty() || ev.issueId in watchedIssueIds
                 }
                 else -> false
             }
@@ -868,7 +880,7 @@ fun WorkInbox(
         }
     }
 
-    LaunchedEffect(refreshKey, relevantOnly, AppState.resumeTick.intValue) {
+    LaunchedEffect(refreshKey, filterMode, AppState.resumeTick.intValue) {
         while (true) {
             load()
             val delayMs = when {
@@ -885,11 +897,38 @@ fun WorkInbox(
     val topoVer = WorkCache.topologyVersion.intValue
     val agentsVer = AppState.agentsVersion.intValue
     val membersVer = AppState.membersVersion.intValue
-    val groups = remember(items, relevantOnly, topoVer, agentsVer, effectiveMyUserId) {
-        groupInbox(items, relevantOnly, effectiveMyUserId)
+    val unreadEntries = remember(items, mutedIssues, topoVer, agentsVer) {
+        buildUnreadEntries(items, mutedIssues)
     }
-    val ownerSections = remember(groups, relevantOnly, membersVer, agentsVer, effectiveMyUserId) {
-        if (relevantOnly) emptyList() else groupAllByOwner(groups, effectiveMyUserId)
+    val actionUnreadEntries = remember(unreadEntries) { unreadEntries.filter { it.actionRequired } }
+    val fyiUnreadEntries = remember(unreadEntries) { unreadEntries.filterNot { it.actionRequired } }
+    val groups = remember(items, filterMode, topoVer, agentsVer, effectiveMyUserId) {
+        if (filterMode == WorkFilterMode.UNREAD) emptyList()
+        else groupInbox(items, relevantOnly = filterMode == WorkFilterMode.RELEVANT, effectiveMyUserId)
+    }
+    val ownerSections = remember(groups, filterMode, membersVer, agentsVer, effectiveMyUserId) {
+        if (filterMode == WorkFilterMode.ALL) groupAllByOwner(groups, effectiveMyUserId) else emptyList()
+    }
+
+    // 为未读条目中正文为空者后台补拉最新评论摘要
+    LaunchedEffect(unreadEntries, filterMode) {
+        if (filterMode != WorkFilterMode.UNREAD) return@LaunchedEffect
+        val missing = unreadEntries.take(12).filter { e ->
+            e.issueId.isNotEmpty() &&
+                e.latest.body.isBlank() &&
+                WorkCache.latestCommentPreview[e.issueId] == null
+        }
+        if (missing.isEmpty()) return@LaunchedEffect
+        coroutineScope {
+            missing.map { e ->
+                async(Dispatchers.IO) {
+                    val c = api.latestIssueComment(e.issueId)
+                    if (c != null) {
+                        WorkCache.putLatestCommentPreview(e.issueId, e.latest.createdAt, c)
+                    }
+                }
+            }.awaitAll()
+        }
     }
 
     fun fetchPreviewsForSection(sec: WorkOwnerSection) {
@@ -942,18 +981,69 @@ fun WorkInbox(
         }
     }
 
+    fun markUnreadEntryRead(entry: UnreadInboxEntry) {
+        val ids = entry.items.map { it.id }
+        items = WorkCache.markReadLocally(scopeKey, entry.issueId, ids, items)
+        scope.launch {
+            io { api.markIssueInboxRead(entry.issueId, ids) }
+        }
+    }
+
+    fun markEntriesReadBatch(entries: List<UnreadInboxEntry>, toastMsg: String) {
+        if (entries.isEmpty()) return
+        val issueIds = entries.mapNotNull { it.issueId.takeIf { id -> id.isNotEmpty() } }.toSet()
+        val itemIds = entries.flatMap { e -> e.items.map { it.id } }
+        items = WorkCache.markFamilyReadLocally(scopeKey, issueIds, itemIds, items)
+        AppState.showToast(toastMsg)
+        scope.launch {
+            io {
+                entries.forEach { e ->
+                    api.markIssueInboxRead(e.issueId, e.items.map { it.id })
+                }
+            }
+        }
+    }
+
+    fun performSnooze(itemId: String, issueId: String, label: String, untilIso: String) {
+        val nextItems = items.filterNot { it.id == itemId || (issueId.isNotEmpty() && it.issueId == issueId && !it.isSynthWorkspace() && !it.isSynthShare()) }
+        items = nextItems
+        WorkCache.setInbox(scopeKey, nextItems)
+        AppState.workUnread.intValue = workUnreadOf(nextItems)
+        AppState.showToast("已延后至 $label")
+        scope.launch {
+            io {
+                api.snoozeInbox(itemId, untilIso)
+                api.snoozedInbox()
+            }.onSuccess { updatedSnoozed ->
+                WorkCache.snoozedItems = updatedSnoozed
+                snoozedItems = updatedSnoozed
+            }.onFailure {
+                AppState.showToast("延后失败，请重试", MicroToastIcon.INFO, danger = true)
+                inboxRefreshSignal.tryEmit(Unit)
+            }
+        }
+    }
+
+    fun performUnsnooze(s: SnoozedInboxItem) {
+        val nextSnoozed = snoozedItems.filterNot { it.itemId == s.itemId || (s.issueId.isNotEmpty() && it.issueId == s.issueId) }
+        snoozedItems = nextSnoozed
+        WorkCache.snoozedItems = nextSnoozed
+        AppState.showToast("已恢复到未读")
+        scope.launch {
+            io { api.unsnoozeInbox(s.itemId, markRead = false) }.onSuccess {
+                inboxRefreshSignal.tryEmit(Unit)
+            }.onFailure {
+                AppState.showToast("恢复失败，请重试", MicroToastIcon.INFO, danger = true)
+                inboxRefreshSignal.tryEmit(Unit)
+            }
+        }
+    }
+
     Box(Modifier.fillMaxSize().background(Color.White)) {
         val filterDensity = LocalDensity.current
         val filterView = LocalView.current
         var filterBarPx by remember { mutableIntStateOf(with(filterDensity) { 44.dp.roundToPx() }) }
         val filterBarDp = with(filterDensity) { filterBarPx.toDp() }
-        val workListTick = { listState.firstVisibleItemIndex * 10000 + listState.firstVisibleItemScrollOffset }
-        val workListVer = groups.size * 17 + (if (relevantOnly) 1 else 2)
-        val filterProgress by animateFloatAsState(
-            targetValue = if (relevantOnly) 0f else 1f,
-            animationSpec = spring(dampingRatio = 0.80f, stiffness = 480f),
-            label = "workFilter"
-        )
 
         PullToRefreshBox(
             isRefreshing = refreshing,
@@ -962,9 +1052,14 @@ fun WorkInbox(
                 .fillMaxSize()
                 .background(Color.White)
         ) {
-            val showInboxSkeleton = rememberSmoothLoadingVisible(loading && groups.isEmpty())
+            val isEmptyForCurrentMode = if (filterMode == WorkFilterMode.UNREAD) {
+                unreadEntries.isEmpty() && snoozedItems.isEmpty()
+            } else {
+                groups.isEmpty()
+            }
+            val showInboxSkeleton = rememberSmoothLoadingVisible(loading && isEmptyForCurrentMode)
             when {
-                loading && groups.isEmpty() -> {
+                loading && isEmptyForCurrentMode -> {
                     androidx.compose.animation.AnimatedVisibility(
                         visible = showInboxSkeleton,
                         enter = fadeIn(tween(120)),
@@ -972,6 +1067,115 @@ fun WorkInbox(
                         modifier = Modifier.fillMaxSize().padding(top = topOverlayPadding + filterBarDp)
                     ) {
                         ChatSyncSkeleton()
+                    }
+                }
+                filterMode == WorkFilterMode.UNREAD -> LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(top = topOverlayPadding + filterBarDp + 2.dp, bottom = 28.dp)
+                ) {
+                    if (unreadEntries.isEmpty()) {
+                        item(key = "unread_zero") {
+                            UnreadZeroEmptyState(hasSnoozed = snoozedItems.isNotEmpty())
+                        }
+                    } else {
+                        if (actionUnreadEntries.isNotEmpty()) {
+                            item(key = "sec_unread_action") {
+                                UnreadSectionHeader("需我处理", actionUnreadEntries.size)
+                            }
+                            itemsIndexed(actionUnreadEntries, key = { _, e -> "ua_${e.key}" }) { _, entry ->
+                                SwipeUnreadTriageRow(
+                                    canSnooze = entry.issueId.isNotEmpty(),
+                                    onMarkRead = {
+                                        markUnreadEntryRead(entry)
+                                        AppState.showToast("已标为已读")
+                                    },
+                                    onSnooze = {
+                                        snoozeTarget = Triple(entry.latest.id, entry.issueId, entry.title)
+                                    }
+                                ) {
+                                    UnreadInboxRow(
+                                        entry = entry,
+                                        onLongPress = { menuUnread = entry },
+                                        onClick = {
+                                            markUnreadEntryRead(entry)
+                                            if (entry.issueId.isNotEmpty()) {
+                                                onOpenDirect(entry.issueId, entry.title, entry.identifier)
+                                            } else {
+                                                AppState.showToast("该动态请在电脑端查看", MicroToastIcon.INFO)
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                        if (fyiUnreadEntries.isNotEmpty()) {
+                            item(key = "sec_unread_fyi") {
+                                UnreadSectionHeader(
+                                    title = "动态与完成",
+                                    count = fyiUnreadEntries.size,
+                                    trailingLabel = "清掉动态",
+                                    onTrailingClick = {
+                                        filterView.tickHaptic()
+                                        markEntriesReadBatch(fyiUnreadEntries, "已清掉 ${fyiUnreadEntries.size} 条动态")
+                                    }
+                                )
+                            }
+                            itemsIndexed(fyiUnreadEntries, key = { _, e -> "uf_${e.key}" }) { _, entry ->
+                                SwipeUnreadTriageRow(
+                                    canSnooze = entry.issueId.isNotEmpty(),
+                                    onMarkRead = {
+                                        markUnreadEntryRead(entry)
+                                        AppState.showToast("已标为已读")
+                                    },
+                                    onSnooze = {
+                                        snoozeTarget = Triple(entry.latest.id, entry.issueId, entry.title)
+                                    }
+                                ) {
+                                    UnreadInboxRow(
+                                        entry = entry,
+                                        onLongPress = { menuUnread = entry },
+                                        onClick = {
+                                            markUnreadEntryRead(entry)
+                                            if (entry.issueId.isNotEmpty()) {
+                                                onOpenDirect(entry.issueId, entry.title, entry.identifier)
+                                            } else {
+                                                AppState.showToast("该动态请在电脑端查看", MicroToastIcon.INFO)
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (snoozedItems.isNotEmpty()) {
+                        item(key = "sec_snoozed_hdr") {
+                            SnoozedSectionHeader(
+                                count = snoozedItems.size,
+                                expanded = snoozedExpanded,
+                                onClick = {
+                                    filterView.tickHaptic()
+                                    snoozedExpanded = !snoozedExpanded
+                                }
+                            )
+                        }
+                        if (snoozedExpanded) {
+                            itemsIndexed(snoozedItems, key = { _, s -> "sn_${s.itemId}_${s.issueId}" }) { _, s ->
+                                SnoozedInboxRow(
+                                    item = s,
+                                    onOpen = {
+                                        if (s.issueId.isNotEmpty()) {
+                                            onOpenDirect(s.issueId, s.issueTitle, s.issueIdentifier)
+                                        }
+                                    },
+                                    onUnsnooze = {
+                                        filterView.tickHaptic()
+                                        performUnsnooze(s)
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
                 groups.isEmpty() -> BoxWithConstraints(Modifier.fillMaxSize().padding(top = topOverlayPadding + filterBarDp)) {
@@ -1152,60 +1356,32 @@ fun WorkInbox(
                 .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            SpringDualPill(
-                progress = filterProgress,
-                cornerRadius = 17.dp,
-                pad = 2.5.dp,
-                left = {
-                    Text(
-                        "与我相关",
-                        fontSize = 12.5.sp,
-                        fontWeight = if (relevantOnly) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (relevantOnly) Brand.Ink else Brand.Muted,
-                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) {
-                                if (!relevantOnly) {
-                                    filterView.tickHaptic()
-                                    onRelevantChange(true)
-                                }
-                            }
-                            .padding(horizontal = 13.dp, vertical = 5.5.dp)
-                    )
-                },
-                right = {
-                    Text(
-                        "全部",
-                        fontSize = 12.5.sp,
-                        fontWeight = if (!relevantOnly) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (!relevantOnly) Brand.Ink else Brand.Muted,
-                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) {
-                                if (relevantOnly) {
-                                    filterView.tickHaptic()
-                                    onRelevantChange(false)
-                                }
-                            }
-                            .padding(horizontal = 13.dp, vertical = 5.5.dp)
-                    )
-                }
+            WorkFilterTriPill(
+                selected = filterMode,
+                unreadCount = unreadEntries.size,
+                onSelect = onFilterModeChange,
             )
             Spacer(Modifier.weight(1f))
-            val hasExpandedColleague = !relevantOnly && ownerSections.any { !it.isMe && it.ownerKey in expandedOwners }
+            val hasExpandedColleague = filterMode == WorkFilterMode.ALL && ownerSections.any { !it.isMe && it.ownerKey in expandedOwners }
             when {
                 error.isNotEmpty() -> Text(
                     if (items.isNotEmpty()) "离线" else "网络异常",
                     fontSize = 11.sp,
                     color = if (items.isNotEmpty()) Brand.Muted else Brand.Danger
+                )
+                filterMode == WorkFilterMode.UNREAD && fyiUnreadEntries.isNotEmpty() -> Text(
+                    "清掉动态",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Brand.Navy,
+                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable {
+                            filterView.tickHaptic()
+                            markEntriesReadBatch(fyiUnreadEntries, "已清掉 ${fyiUnreadEntries.size} 条动态")
+                        }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
                 )
                 hasExpandedColleague -> Text(
                     "收起",
@@ -1228,10 +1404,13 @@ fun WorkInbox(
     menuGroup?.let { g ->
         val muteKey = g.rootIssueId.ifEmpty { g.key }
         val isMuted = muteKey in mutedIssues
+        val latestReal = g.items.firstOrNull { !it.isSynthShare() && !it.isSynthWorkspace() }
         InboxGroupActionSheet(
             title = g.rootTitle.ifEmpty { g.latest.title.ifEmpty { "（无标题）" } },
             muted = isMuted,
             hasUnread = g.unread > 0,
+            canMarkUnread = g.unread == 0 && latestReal != null,
+            canSnooze = latestReal != null && latestReal.issueId.isNotEmpty(),
             canShare = g.rootIssueId.isNotEmpty(),
             onShare = {
                 menuGroup = null
@@ -1249,6 +1428,25 @@ fun WorkInbox(
                 markGroupFamilyRead(g)
                 menuGroup = null
             },
+            onMarkUnread = {
+                latestReal?.let { real ->
+                    items = WorkCache.markUnreadLocally(scopeKey, real.id, real.issueId, items)
+                    AppState.showToast("已标为未读")
+                    scope.launch {
+                        io { api.markInboxUnread(real.id) }.onFailure {
+                            AppState.showToast("标记未读失败", MicroToastIcon.INFO, danger = true)
+                            inboxRefreshSignal.tryEmit(Unit)
+                        }
+                    }
+                }
+                menuGroup = null
+            },
+            onSnooze = {
+                latestReal?.let { real ->
+                    snoozeTarget = Triple(real.id, real.issueId, g.rootTitle.ifEmpty { real.title })
+                }
+                menuGroup = null
+            },
             onArchive = {
                 val famIds = g.memberIssueIds
                 val ids = if (famIds.isNotEmpty()) {
@@ -1263,6 +1461,54 @@ fun WorkInbox(
                 menuGroup = null
             },
             onDismiss = { menuGroup = null }
+        )
+    }
+
+    menuUnread?.let { entry ->
+        val muteKey = entry.rootIssueId.ifEmpty { entry.key }
+        val isMuted = muteKey in mutedIssues
+        UnreadItemActionSheet(
+            title = entry.title,
+            muted = isMuted,
+            canSnooze = entry.issueId.isNotEmpty(),
+            onMarkRead = {
+                markUnreadEntryRead(entry)
+                AppState.showToast("已标为已读")
+                menuUnread = null
+            },
+            onSnooze = {
+                snoozeTarget = Triple(entry.latest.id, entry.issueId, entry.title)
+                menuUnread = null
+            },
+            onToggleMute = {
+                val nowMuted = AppState.toggleIssueMuted(prefs, muteKey)
+                AppState.showToast(
+                    if (nowMuted) "已开启免打扰" else "已取消免打扰",
+                    if (nowMuted) MicroToastIcon.MUTE else MicroToastIcon.UNMUTE
+                )
+                menuUnread = null
+            },
+            onArchive = {
+                val ids = entry.items.map { it.id }.toSet()
+                items = items.filterNot { it.id in ids }
+                WorkCache.setInbox(scopeKey, items)
+                AppState.workUnread.intValue = workUnreadOf(items)
+                archiveIds(ids, setOfNotNull(entry.issueId.takeIf { it.isNotEmpty() }))
+                AppState.showToast("已归档")
+                menuUnread = null
+            },
+            onDismiss = { menuUnread = null }
+        )
+    }
+
+    snoozeTarget?.let { (itemId, issueId, title) ->
+        SnoozePickerSheet(
+            title = title,
+            onSelect = { label, untilIso ->
+                snoozeTarget = null
+                performSnooze(itemId, issueId, label, untilIso)
+            },
+            onDismiss = { snoozeTarget = null }
         )
     }
 
@@ -1289,17 +1535,21 @@ fun WorkInbox(
     }
 }
 
-/** 工作列表长按底部操作卡：分享 / 消息免打扰 / 标为已读 / 归档。 */
+/** 工作列表长按底部操作卡：分享 / 消息免打扰 / 标为已读或未读 / 稍后提醒 / 归档。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun InboxGroupActionSheet(
     title: String,
     muted: Boolean,
     hasUnread: Boolean,
+    canMarkUnread: Boolean = false,
+    canSnooze: Boolean = false,
     canShare: Boolean,
     onShare: () -> Unit,
     onToggleMute: () -> Unit,
     onMarkRead: () -> Unit,
+    onMarkUnread: () -> Unit = {},
+    onSnooze: () -> Unit = {},
     onArchive: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1318,6 +1568,11 @@ private fun InboxGroupActionSheet(
             }
             if (hasUnread) {
                 ActionRow("标为已读", onClick = onMarkRead) { AppIcons.CheckCircle(it, ROW_ICON) }
+            } else if (canMarkUnread) {
+                ActionRow("标为未读", onClick = onMarkUnread) { AppIcons.Bell(it, ROW_ICON) }
+            }
+            if (canSnooze) {
+                ActionRow("稍后提醒", onClick = onSnooze) { AppIcons.Clock(it, ROW_ICON) }
             }
             ActionRow("归档", danger = true, onClick = onArchive) { AppIcons.ArchiveBox(it, ROW_ICON) }
         }
@@ -1327,6 +1582,7 @@ private fun InboxGroupActionSheet(
 /** 二级工作缓存（进程内存 + SQLite 磁盘持久化 + 热任务静默预取）。 */
 object WorkCache {
     @Volatile var items: List<InboxItem> = emptyList()
+    @Volatile var snoozedItems: List<SnoozedInboxItem> = emptyList()
     /** 我从聊天发起的分享（工作 id 集合用于「我发起」标签；列表用于拉取失败时沿用）。 */
     @Volatile var myShares: List<ChatShare> = emptyList()
     @Volatile var inProgressIssueIds: Set<String> = emptySet()
@@ -1413,6 +1669,22 @@ object WorkCache {
         val idSet = itemIds.toSet()
         val updated = base.map {
             if (it.id in idSet || (it.issueId.isNotEmpty() && it.issueId in issueIds)) it.copy(read = true) else it
+        }
+        setInbox(scope, updated)
+        AppState.workUnread.intValue = workUnreadOf(updated)
+        return updated
+    }
+
+    fun markUnreadLocally(
+        scope: String,
+        itemId: String,
+        issueId: String,
+        base: List<InboxItem> = items,
+    ): List<InboxItem> {
+        recentlyReadAt.remove(itemId)
+        if (issueId.isNotEmpty()) recentlyReadAt.remove("issue:$issueId")
+        val updated = base.map {
+            if (it.id == itemId) it.copy(read = false) else it
         }
         setInbox(scope, updated)
         AppState.workUnread.intValue = workUnreadOf(updated)
@@ -1710,6 +1982,7 @@ object WorkCache {
 
     fun clear() {
         items = emptyList()
+        snoozedItems = emptyList()
         inProgressIssueIds = emptySet()
         activeTasks = emptyMap()
         activeTasksByIssue = emptyMap()

@@ -557,7 +557,7 @@ fun ChatHome(
             )
         }
     }
-    var workRelevantOnly by remember { mutableStateOf(prefs.getBoolean("work_relevant_only", true)) }
+    var workFilterMode by remember { mutableStateOf(WorkFilterMode.fromPrefs(prefs)) }
     var workRefreshKey by remember { mutableIntStateOf(0) }
     var issueStack by remember { mutableStateOf(listOf<Triple<String, String, String>>()) }
     val openIssue = issueStack.lastOrNull()
@@ -1786,8 +1786,11 @@ fun ChatHome(
                 Box(Modifier.fillMaxSize()) {
                     WorkInbox(
                         api = api,
-                        relevantOnly = workRelevantOnly,
-                        onRelevantChange = { workRelevantOnly = it; prefs.edit().putBoolean("work_relevant_only", it).apply() },
+                        filterMode = workFilterMode,
+                        onFilterModeChange = { next ->
+                            workFilterMode = next
+                            prefs.edit().putString("work_filter_mode", next.prefKey).apply()
+                        },
                         refreshKey = workRefreshKey,
                         onOpen = { g ->
                             val openId = g.rootIssueId.ifEmpty { g.latest.issueId }
@@ -1799,6 +1802,13 @@ fun ChatHome(
                                         g.rootIdentifier.ifEmpty { g.latest.issueIdentifier }
                                     )
                                 )
+                            } else {
+                                AppState.showToast("该动态请在电脑端查看", MicroToastIcon.INFO)
+                            }
+                        },
+                        onOpenDirect = { issueId, title, identifier ->
+                            if (issueId.isNotEmpty()) {
+                                issueStack = listOf(Triple(issueId, title, identifier))
                             } else {
                                 AppState.showToast("该动态请在电脑端查看", MicroToastIcon.INFO)
                             }
