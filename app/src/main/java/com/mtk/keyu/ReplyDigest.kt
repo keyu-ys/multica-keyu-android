@@ -2301,7 +2301,7 @@ private fun EditorialBlockView(block: MdBlock, api: Api, atts: List<Att>, compac
     val bodySize = if (compact) 13.5.sp else 14.sp
     val bodyLine = if (compact) 22.5.sp else 24.sp
     when (block) {
-        is MdBlock.Heading -> Text(
+        is MdBlock.Heading -> PillText(
             inline(block.text),
             fontWeight = FontWeight.Bold,
             color = Brand.Ink,
@@ -2315,7 +2315,7 @@ private fun EditorialBlockView(block: MdBlock, api: Api, atts: List<Att>, compac
         is MdBlock.Paragraph -> {
             val pgyerUrls = remember(block.text) { extractPgyerUrlsInText(block.text) }
             if (pgyerUrls.isEmpty()) {
-                Text(
+                PillText(
                     inline(block.text),
                     fontSize = bodySize,
                     lineHeight = bodyLine,
@@ -2323,7 +2323,7 @@ private fun EditorialBlockView(block: MdBlock, api: Api, atts: List<Att>, compac
                 )
             } else {
                 Column {
-                    Text(
+                    PillText(
                         inline(block.text),
                         fontSize = bodySize,
                         lineHeight = bodyLine,
@@ -2374,7 +2374,7 @@ private fun EditorialBlockView(block: MdBlock, api: Api, atts: List<Att>, compac
                             if (block.checked) AppIcons.Check(Color.White, 9.dp)
                         }
                     }
-                    Text(
+                    PillText(
                         inline(block.text),
                         fontSize = bodySize,
                         lineHeight = bodyLine,
@@ -2395,7 +2395,7 @@ private fun EditorialBlockView(block: MdBlock, api: Api, atts: List<Att>, compac
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             block.lines.forEach { ql ->
-                Text(inline(ql), color = Color(0xFF4C5364), fontSize = 13.5.sp, lineHeight = 22.sp)
+                PillText(inline(ql), color = Color(0xFF4C5364), fontSize = 13.5.sp, lineHeight = 22.sp)
             }
         }
         is MdBlock.Divider -> HorizontalDivider(color = Color(0xFFEEF0F5), thickness = 0.6.dp)

@@ -87,8 +87,8 @@ object Brand {
     val Hairline = Color(0x0E14182C)
     val CardAmbient = Color(0x16181E3E)
     val CardSpot = Color(0x1E181E3E)
-    val AtPillBg = Color(0x121E2854)
-    val AtPillFg = Color(0xFF2C3768)
+    val AtPillBg = Color(0xFFE7EEFE)
+    val AtPillFg = Color(0xFF1B2550)
     val BubbleMeBrush: Brush = Brush.linearGradient(
         0f to BubbleMeStart,
         0.58f to BubbleMeMid,

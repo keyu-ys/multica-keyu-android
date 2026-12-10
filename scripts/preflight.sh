@@ -43,12 +43,12 @@ else
   pass "CollapsibleContentBox 保持自然宽度（无 fillMaxWidth）"
 fi
 
-# 1b. 运行态全面禁绿：禁止旧版绿色运行点/绿底色值，禁止在活跃会话浮层引入 Brand.Success
-if grep -rnE '0xFF12A150|0xFFF4FBF7' "$SRC_DIR" >/dev/null 2>&1; then
-  grep -rnE '0xFF12A150|0xFFF4FBF7' "$SRC_DIR" >&2
-  fail "源码出现已废弃的绿色运行态色值（0xFF12A150 / 0xFFF4FBF7）"
+# 1b. 运行态与气泡全面禁绿：禁止旧版绿色运行点/绿底与薄荷绿同事气泡色值，禁止在活跃会话浮层引入 Brand.Success
+if grep -rnE '0xFF12A150|0xFFF4FBF7|0xFFEEF6F2|0xFFDCEEE5|0xFF1E5640|0x0C1E5640' "$SRC_DIR" >/dev/null 2>&1; then
+  grep -rnE '0xFF12A150|0xFFF4FBF7|0xFFEEF6F2|0xFFDCEEE5|0xFF1E5640|0x0C1E5640' "$SRC_DIR" >&2
+  fail "源码出现已废弃的绿色运行态或薄荷绿同事气泡色值"
 else
-  pass "源码无旧版绿色运行态色值"
+  pass "源码无旧版绿色运行态与薄荷绿气泡色值"
 fi
 
 if grep -rn 'Brand\.Success' "$SRC_DIR/SpatialSessionDeck.kt" "$SRC_DIR/ThinkingProgress.kt" "$SRC_DIR/WorkRoundtable.kt" >/dev/null 2>&1; then

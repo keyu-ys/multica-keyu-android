@@ -3529,7 +3529,7 @@ private fun ChatQueueBar(
                     if (raw.isEmpty()) androidx.compose.ui.text.AnnotatedString("排队消息")
                     else buildMentionStyledText(raw, issuePrefix)
                 }
-                Text(
+                PillText(
                     queueDisplay,
                     fontSize = 13.sp,
                     color = Brand.InkSoft,
@@ -3705,10 +3705,10 @@ fun MessageRow(
                         collapsedMaxHeight = 220.dp
                     ) {
                         if (onLongPress != null) {
-                            Text(styledText, fontSize = 15.sp, lineHeight = 22.5.sp, color = Brand.BubbleMeInk)
+                            PillText(styledText, fontSize = 15.sp, lineHeight = 22.5.sp, color = Brand.BubbleMeInk)
                         } else {
                             SelectionContainer {
-                                Text(styledText, fontSize = 15.sp, lineHeight = 22.5.sp, color = Brand.BubbleMeInk)
+                                PillText(styledText, fontSize = 15.sp, lineHeight = 22.5.sp, color = Brand.BubbleMeInk)
                             }
                         }
                     }

@@ -186,7 +186,6 @@ internal fun buildMentionStyledText(
     )
     val bubbleIssueStyle = SpanStyle(
         color = Brand.Navy,
-        background = Color(0x99FFFFFF),
         fontWeight = FontWeight.SemiBold,
         fontFeatureSettings = "tnum",
     )
@@ -195,7 +194,7 @@ internal fun buildMentionStyledText(
         if (hasProtocol) {
             ANY_MENTION_LINK_RE.findAll(rawText).forEach { m ->
                 if (m.range.first > idx) {
-                    appendPlainWithIssueRefs(rawText.substring(idx, m.range.first), issuePrefix, bubbleIssueStyle)
+                    appendPlainWithIssueRefs(rawText.substring(idx, m.range.first), issuePrefix, bubbleIssueStyle, pillKind = "issue_bubble")
                 }
                 val rawLabel = m.groupValues[1]
                 val type = m.groupValues[2].lowercase()
@@ -205,6 +204,7 @@ internal fun buildMentionStyledText(
                 val display = if (isEntityRef || rawLabel.startsWith("@")) rawLabel else "@$rawLabel"
                 if (isIssueRef) {
                     val url = "mention://issue/$id"
+                    val startIdx = length
                     withLink(
                         LinkAnnotation.Clickable(
                             tag = url,
@@ -212,6 +212,7 @@ internal fun buildMentionStyledText(
                             linkInteractionListener = LinkInteractionListener { InAppLinkRouter.open(url, display) }
                         )
                     ) { append("\u202F$display\u202F") }
+                    addStringAnnotation(PILL_BG_TAG, "issue_bubble", startIdx, length)
                 } else {
                     withStyle(mentionStyle) { append(display) }
                 }
@@ -219,7 +220,7 @@ internal fun buildMentionStyledText(
             }
         }
         if (idx < rawText.length) {
-            appendPlainWithIssueRefs(rawText.substring(idx), issuePrefix, bubbleIssueStyle)
+            appendPlainWithIssueRefs(rawText.substring(idx), issuePrefix, bubbleIssueStyle, pillKind = "issue_bubble")
         }
     }
 }

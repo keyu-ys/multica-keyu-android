@@ -25,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -35,6 +36,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.LinkInteractionListener
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
@@ -48,6 +50,7 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -389,10 +392,10 @@ internal fun MdBlockView(block: MdBlock, api: Api, atts: List<Att>) {
         ) {
             Box(Modifier.width(3.5.dp).fillMaxHeight().background(Brand.Lavender))
             Column(Modifier.padding(start = 10.dp, top = 7.dp, bottom = 7.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                block.lines.forEach { ql -> Text(inline(ql), color = Color(0xFF555C6B), fontSize = 14.5.sp, lineHeight = 21.sp) }
+                block.lines.forEach { ql -> PillText(inline(ql), color = Color(0xFF555C6B), fontSize = 14.5.sp, lineHeight = 21.sp) }
             }
         }
-        is MdBlock.Heading -> Text(
+        is MdBlock.Heading -> PillText(
             inline(block.text), fontWeight = FontWeight.Bold, color = Brand.Ink,
             fontSize = when (block.level) { 1 -> 19.sp; 2 -> 17.sp; else -> 15.5.sp },
             lineHeight = 24.sp, modifier = Modifier.padding(top = 6.dp)
@@ -413,7 +416,7 @@ internal fun MdBlockView(block: MdBlock, api: Api, atts: List<Att>) {
                             contentAlignment = Alignment.Center
                         ) { if (block.checked) Icon(Icons.Default.Check, null, tint = Color.White, modifier = Modifier.size(11.dp)) }
                     }
-                    Text(
+                    PillText(
                         inline(block.text), fontSize = 15.sp, lineHeight = 23.sp,
                         color = if (block.checked == true) Brand.Muted else Brand.InkSoft,
                         textDecoration = if (block.checked == true) TextDecoration.LineThrough else null
@@ -426,10 +429,10 @@ internal fun MdBlockView(block: MdBlock, api: Api, atts: List<Att>) {
         is MdBlock.Paragraph -> {
             val pgyerUrls = remember(block.text) { extractPgyerUrlsInText(block.text) }
             if (pgyerUrls.isEmpty()) {
-                Text(inline(block.text), fontSize = 15.sp, lineHeight = 23.sp, color = Brand.InkSoft)
+                PillText(inline(block.text), fontSize = 15.sp, lineHeight = 23.sp, color = Brand.InkSoft)
             } else {
                 Column {
-                    Text(inline(block.text), fontSize = 15.sp, lineHeight = 23.sp, color = Brand.InkSoft)
+                    PillText(inline(block.text), fontSize = 15.sp, lineHeight = 23.sp, color = Brand.InkSoft)
                     pgyerUrls.forEach { pUrl -> PgyerApkCard(api = api, url = pUrl) }
                 }
             }
@@ -613,7 +616,7 @@ private fun TableGrid(t: MdBlock.Table, maxCell: Dp, minTotal: Dp, overflowTrail
         content = {
             all.forEachIndexed { r, row ->
                 for (c in 0 until colCount) {
-                    Text(
+                    PillText(
                         inline(row.getOrElse(c) { "" }),
                         fontSize = 13.sp, lineHeight = 19.sp,
                         fontWeight = if (r == 0) FontWeight.SemiBold else FontWeight.Normal,
@@ -723,17 +726,110 @@ internal fun issueIdentifierRegex(prefix: String): Regex? {
     }
 }
 
+internal const val PILL_BG_TAG = "pill_bg"
+
 internal val ISSUE_CHIP_STYLE = SpanStyle(
     color = Brand.Navy,
-    background = Color(0xFFEEF2FC),
     fontWeight = FontWeight.SemiBold,
     fontFeatureSettings = "tnum",
 )
+
+/**
+ * 带真正圆角胶囊底色的富文本渲染器：
+ * 通过 [PILL_BG_TAG] 字符串注解在 `drawBehind` 阶段按行段精准绘制圆角胶囊，
+ * 彻底消除 `SpanStyle(background = ...)` 产生的直角矩形块，同时完整保留文字选择、点击链接与自然宽度。
+ */
+@Composable
+internal fun PillText(
+    text: AnnotatedString,
+    modifier: Modifier = Modifier,
+    color: Color = Color.Unspecified,
+    fontSize: TextUnit = TextUnit.Unspecified,
+    fontWeight: FontWeight? = null,
+    lineHeight: TextUnit = TextUnit.Unspecified,
+    textDecoration: TextDecoration? = null,
+    textAlign: TextAlign? = null,
+    overflow: TextOverflow = TextOverflow.Clip,
+    maxLines: Int = Int.MAX_VALUE,
+) {
+    val hasPills = remember(text) { text.getStringAnnotations(PILL_BG_TAG, 0, text.length).isNotEmpty() }
+    if (!hasPills) {
+        Text(
+            text = text,
+            modifier = modifier,
+            color = color,
+            fontSize = fontSize,
+            fontWeight = fontWeight,
+            lineHeight = lineHeight,
+            textDecoration = textDecoration,
+            textAlign = textAlign,
+            overflow = overflow,
+            maxLines = maxLines,
+        )
+        return
+    }
+    var layoutResult by remember(text) { mutableStateOf<TextLayoutResult?>(null) }
+    Text(
+        text = text,
+        color = color,
+        fontSize = fontSize,
+        fontWeight = fontWeight,
+        lineHeight = lineHeight,
+        textDecoration = textDecoration,
+        textAlign = textAlign,
+        overflow = overflow,
+        maxLines = maxLines,
+        onTextLayout = { layoutResult = it },
+        modifier = modifier.drawBehind {
+            val lr = layoutResult ?: return@drawBehind
+            val totalLen = text.length
+            if (totalLen == 0) return@drawBehind
+            val pills = text.getStringAnnotations(PILL_BG_TAG, 0, totalLen)
+            if (pills.isEmpty()) return@drawBehind
+            val vInset = 1.6.dp.toPx()
+            for (ann in pills) {
+                val s = ann.start.coerceIn(0, totalLen - 1)
+                val e = (ann.end - 1).coerceIn(s, totalLen - 1)
+                val (bgColor, radiusDp) = when (ann.item) {
+                    "mention" -> Brand.AtPillBg to 7.dp
+                    "issue" -> Color(0xFFEAEFFD) to 6.dp
+                    "issue_bubble" -> Color(0xCCFFFFFF) to 6.dp
+                    "code" -> Color(0xFFEDF0F7) to 5.dp
+                    else -> Brand.AtPillBg to 6.dp
+                }
+                val radiusPx = radiusDp.toPx()
+                val firstLine = lr.getLineForOffset(s)
+                val lastLine = lr.getLineForOffset(e)
+                for (line in firstLine..lastLine) {
+                    if (line >= lr.lineCount) break
+                    val segStart = if (line == firstLine) s else lr.getLineStart(line)
+                    val segEnd = if (line == lastLine) e else (lr.getLineEnd(line, visibleEnd = true) - 1).coerceAtLeast(segStart)
+                    if (segStart > segEnd || segStart >= totalLen || segEnd >= totalLen) continue
+                    val bStart = lr.getBoundingBox(segStart)
+                    val bEnd = lr.getBoundingBox(segEnd)
+                    val left = minOf(bStart.left, bEnd.left)
+                    val right = maxOf(bStart.right, bEnd.right)
+                    val top = lr.getLineTop(line) + vInset
+                    val bottom = (lr.getLineBottom(line) - vInset).coerceAtLeast(top + 4f)
+                    if (right > left) {
+                        drawRoundRect(
+                            color = bgColor,
+                            topLeft = Offset(left, top),
+                            size = Size(right - left, bottom - top),
+                            cornerRadius = CornerRadius(radiusPx, radiusPx)
+                        )
+                    }
+                }
+            }
+        }
+    )
+}
 
 internal fun AnnotatedString.Builder.appendPlainWithIssueRefs(
     segment: String,
     issuePrefix: String,
     chipStyle: SpanStyle = ISSUE_CHIP_STYLE,
+    pillKind: String = "issue",
 ) {
     if (segment.isEmpty()) return
     val re = issueIdentifierRegex(issuePrefix)
@@ -746,6 +842,7 @@ internal fun AnnotatedString.Builder.appendPlainWithIssueRefs(
         if (m.range.first > last) append(segment.substring(last, m.range.first))
         val normalized = m.groupValues[1].uppercase()
         val url = "mention://issue/$normalized"
+        val startIdx = length
         withLink(
             LinkAnnotation.Clickable(
                 tag = url,
@@ -755,6 +852,7 @@ internal fun AnnotatedString.Builder.appendPlainWithIssueRefs(
         ) {
             append("\u202F$normalized\u202F")
         }
+        addStringAnnotation(PILL_BG_TAG, pillKind, startIdx, length)
         last = m.range.last + 1
     }
     if (last < segment.length) append(segment.substring(last))
@@ -779,7 +877,13 @@ internal fun inline(
             g[2].isNotEmpty() || g[3].isNotEmpty() -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = Brand.Ink)) {
                 append(inline(g[2].ifEmpty { g[3] }, issuePrefix = issuePrefix, autoIssueRefs = autoIssueRefs))
             }
-            g[4].isNotEmpty() -> withStyle(SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 13.5.sp, background = Color(0xFFEDF0F7), color = Brand.Navy)) { append(" ${g[4]} ") }
+            g[4].isNotEmpty() -> {
+                val startIdx = length
+                withStyle(SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 13.5.sp, color = Brand.Navy)) {
+                    append("\u202F${g[4]}\u202F")
+                }
+                addStringAnnotation(PILL_BG_TAG, "code", startIdx, length)
+            }
             g[5].isNotEmpty() -> withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough, color = Brand.Muted)) { append(g[5]) }
             g[7].isNotEmpty() -> {
                 val label = "［图片${if (g[6].isNotEmpty()) "：" + g[6] else ""}］"
@@ -799,10 +903,10 @@ internal fun inline(
                     } else {
                         SpanStyle(
                             color = Brand.AtPillFg,
-                            background = Brand.AtPillBg,
                             fontWeight = FontWeight.Medium
                         )
                     }
+                    val startIdx = length
                     if (isIssueRef) {
                         withLink(
                             LinkAnnotation.Clickable(
@@ -811,8 +915,10 @@ internal fun inline(
                                 linkInteractionListener = LinkInteractionListener { InAppLinkRouter.open(url, label) }
                             )
                         ) { append("\u202F$label\u202F") }
+                        addStringAnnotation(PILL_BG_TAG, "issue", startIdx, length)
                     } else {
-                        withStyle(mentionStyle) { append(" $label ") }
+                        withStyle(mentionStyle) { append("\u202F$label\u202F") }
+                        addStringAnnotation(PILL_BG_TAG, "mention", startIdx, length)
                     }
                 } else if (isWebUrl(url)) withLink(inAppUrlLink(url, linkStyle)) {
                     append(inline(g[8], issuePrefix = issuePrefix, autoIssueRefs = false))
