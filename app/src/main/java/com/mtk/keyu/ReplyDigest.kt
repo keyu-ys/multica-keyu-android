@@ -1390,140 +1390,132 @@ internal fun ReplyDigestView(
             }
         }
 
-        // 待决策区：内透光液态玻璃卡（柔和焦散底光 + 通透玻璃覆盖 + 顶缘弧光 + 双层亮银折棱，零操作解释文案）
+        // 待决策区：素纸微霜单卡分割清单（零套娃、无蓝光托盘、推荐与选中边界清晰、垂直紧凑）
         if (digest.decisions.isNotEmpty()) {
-            val trayShape = RoundedCornerShape(24.dp)
+            val cardShape = RoundedCornerShape(18.dp)
             val chosenCount = digest.decisions.count { picked.containsKey(it.id) }
-            Box(
+            val noFontPad = PlatformTextStyle(includeFontPadding = false)
+            Column(
                 Modifier
                     .fillMaxWidth()
                     .padding(top = 2.dp)
                     .shadow(
-                        elevation = 10.dp,
-                        shape = trayShape,
+                        elevation = 3.dp,
+                        shape = cardShape,
                         clip = false,
-                        ambientColor = Color(0x1A1B2550),
-                        spotColor = Color(0x241B2550)
+                        ambientColor = Color(0x0E12141C),
+                        spotColor = Color(0x1612141C)
                     )
-                    .liquidGlassCausticTray(trayShape, 24.dp)
-                    .clip(trayShape)
+                    .clip(cardShape)
+                    .background(Color.White, cardShape)
+                    .border(0.8.dp, Color(0xFFE5E8F0), cardShape)
             ) {
-                Column(
+                // 顶部极简素纸眉标栏
+                Row(
                     Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 13.dp)
+                        .background(Color(0xFFF7F8FB))
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            FourPointSpark(color = Brand.Navy, size = 11.dp)
-                            Spacer(Modifier.width(5.dp))
-                            Text(
-                                "待决策",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Brand.Navy,
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier
+                                .size(5.5.dp)
+                                .clip(CircleShape)
+                                .background(Brand.Navy)
+                        )
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            "待决策",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Brand.InkSoft,
+                            style = TextStyle(platformStyle = noFontPad)
+                        )
+                    }
+                    if (digest.decisions.size > 1) {
+                        Text(
+                            "$chosenCount / ${digest.decisions.size}",
+                            style = TextStyle(
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (chosenCount == digest.decisions.size) Brand.Navy else Brand.Muted,
+                                fontFeatureSettings = "tnum",
+                                platformStyle = noFontPad
                             )
-                        }
-                        if (digest.decisions.size > 1) {
-                            Text(
-                                "$chosenCount / ${digest.decisions.size}",
-                                style = TextStyle(
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (chosenCount == digest.decisions.size) Brand.Navy else Color(0xFF6B7387),
-                                    fontFeatureSettings = "tnum",
-                                    platformStyle = PlatformTextStyle(includeFontPadding = false)
-                                ),
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(Color(0xA8FFFFFF))
-                                    .border(0.75.dp, Color(0xE0FFFFFF), CircleShape)
-                                    .border(0.5.dp, Color(0x181B2550), CircleShape)
-                                    .padding(horizontal = 8.dp, vertical = 2.dp)
-                            )
+                        )
+                    }
+                }
+                HorizontalDivider(thickness = 0.65.dp, color = Brand.Border)
+
+                digest.decisions.forEachIndexed { idx, d ->
+                    if (idx > 0) {
+                        HorizontalDivider(thickness = 0.8.dp, color = Brand.Border)
+                    }
+                    if (d.question.isNotBlank()) {
+                        Text(
+                            d.question,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Brand.Ink,
+                            lineHeight = 19.sp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 14.dp, top = 11.dp, bottom = 6.dp)
+                        )
+                    }
+                    val sideBySide = d.options.size == 2 && d.options.all { it.detail.isEmpty() && it.label.length <= 5 && !it.recommended }
+                    val onPick: (DigestOption) -> Unit = { opt ->
+                        val sel = picked[d.id]?.key == opt.key
+                        view.tickHaptic()
+                        if (sel) picked.remove(d.id) else picked[d.id] = opt
+                        if (onFillInput != null) {
+                            val chosen = digest.decisions.mapNotNull { dec -> picked[dec.id] }
+                            val text = if (chosen.size <= 1) {
+                                chosen.firstOrNull()?.replyText.orEmpty()
+                            } else {
+                                chosen.mapIndexed { i, o -> "${i + 1}. ${o.replyText}" }.joinToString("\n")
+                            }
+                            onFillInput(text)
                         }
                     }
-
-                    digest.decisions.forEachIndexed { idx, d ->
-                        if (idx > 0) {
-                            Box(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 11.dp)
-                                    .height(1.dp)
-                                    .background(
-                                        Brush.horizontalGradient(
-                                            0f to Color.Transparent,
-                                            0.5f to Color(0xF2FFFFFF),
-                                            1f to Color.Transparent
-                                        )
+                    if (sideBySide) {
+                        HorizontalDivider(thickness = 0.55.dp, color = Color(0xFFF1F3F7))
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Min)
+                        ) {
+                            d.options.forEachIndexed { optIdx, opt ->
+                                if (optIdx > 0) {
+                                    Box(
+                                        Modifier
+                                            .fillMaxHeight()
+                                            .width(0.6.dp)
+                                            .background(Color(0xFFF1F3F7))
                                     )
+                                }
+                                DecisionOptionRow(
+                                    opt = opt,
+                                    selected = picked[d.id]?.key == opt.key,
+                                    onClick = { onPick(opt) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    } else {
+                        d.options.forEachIndexed { optIdx, opt ->
+                            if (optIdx > 0 || d.question.isNotBlank()) {
+                                HorizontalDivider(thickness = 0.55.dp, color = Color(0xFFF1F3F7))
+                            }
+                            DecisionOptionRow(
+                                opt = opt,
+                                selected = picked[d.id]?.key == opt.key,
+                                onClick = { onPick(opt) },
+                                modifier = Modifier.fillMaxWidth()
                             )
-                        } else {
-                            Spacer(Modifier.height(10.dp))
-                        }
-                        if (d.question.isNotBlank()) {
-                            Text(
-                                d.question,
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color(0xFF141824),
-                                lineHeight = 19.5.sp,
-                                modifier = Modifier.padding(horizontal = 3.dp)
-                            )
-                            Spacer(Modifier.height(8.dp))
-                        }
-                        val sideBySide = d.options.size == 2 && d.options.all { it.detail.isEmpty() && it.label.length <= 5 && !it.recommended }
-                        val onPick: (DigestOption) -> Unit = { opt ->
-                            val sel = picked[d.id]?.key == opt.key
-                            view.tickHaptic()
-                            if (sel) picked.remove(d.id) else picked[d.id] = opt
-                            if (onFillInput != null) {
-                                val chosen = digest.decisions.mapNotNull { dec -> picked[dec.id] }
-                                val text = if (chosen.size <= 1) {
-                                    chosen.firstOrNull()?.replyText.orEmpty()
-                                } else {
-                                    chosen.mapIndexed { i, o -> "${i + 1}. ${o.replyText}" }.joinToString("\n")
-                                }
-                                onFillInput(text)
-                            }
-                        }
-                        if (sideBySide) {
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                d.options.forEachIndexed { optIdx, opt ->
-                                    DecisionOptionCard(
-                                        opt = opt,
-                                        index = optIdx,
-                                        selected = picked[d.id]?.key == opt.key,
-                                        onClick = { onPick(opt) },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                            }
-                        } else {
-                            Column(
-                                Modifier.fillMaxWidth(),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                d.options.forEachIndexed { optIdx, opt ->
-                                    DecisionOptionCard(
-                                        opt = opt,
-                                        index = optIdx,
-                                        selected = picked[d.id]?.key == opt.key,
-                                        onClick = { onPick(opt) },
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
-                            }
                         }
                     }
                 }
@@ -1544,190 +1536,81 @@ internal fun ReplyDigestView(
 }
 
 @Composable
-private fun FourPointSpark(
-    color: Color,
-    size: Dp,
-    modifier: Modifier = Modifier,
-) {
-    Canvas(modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val cx = w / 2f
-        val cy = h / 2f
-        val r = w * 0.48f
-        val k = w * 0.11f
-        val star = Path().apply {
-            moveTo(cx, cy - r)
-            quadraticTo(cx + k, cy - k, cx + r, cy)
-            quadraticTo(cx + k, cy + k, cx, cy + r)
-            quadraticTo(cx - k, cy + k, cx - r, cy)
-            quadraticTo(cx - k, cy - k, cx, cy - r)
-            close()
-        }
-        drawPath(star, color)
-    }
-}
-
-@Composable
-private fun DecisionOptionCard(
+private fun DecisionOptionRow(
     opt: DigestOption,
-    index: Int,
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val isRec = opt.recommended
-    val tileShape = RoundedCornerShape(16.dp)
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.985f else 1f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 620f),
-        label = "decisionTileScale"
-    )
-    val sweep = remember { Animatable(0f) }
-    var prevSelected by remember { mutableStateOf(selected) }
-    LaunchedEffect(selected) {
-        if (selected && !prevSelected) {
-            sweep.snapTo(0f)
-            sweep.animateTo(1f, tween(520, easing = FastOutSlowInEasing))
-        } else if (!selected) {
-            sweep.snapTo(0f)
-        }
-        prevSelected = selected
-    }
-
-    val shadowElev = when {
-        selected -> 8.dp
-        isRec -> 4.5.dp
-        else -> 3.dp
-    }
-    val ambientTint = when {
-        selected -> Color(0x301A2347)
-        isRec -> Color(0x1C2B4BE6)
-        else -> Color(0x121B2550)
-    }
-    val spotTint = when {
-        selected -> Color(0x401A2347)
-        isRec -> Color(0x282B4BE6)
-        else -> Color(0x1A1B2550)
-    }
-
-    Box(
+    val noFontPad = PlatformTextStyle(includeFontPadding = false)
+    val rowBg = if (selected) Color(0xFFF2F4FA) else Color.White
+    Row(
         modifier
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .shadow(
-                elevation = shadowElev,
-                shape = tileShape,
-                clip = false,
-                ambientColor = ambientTint,
-                spotColor = spotTint
-            )
-            .liquidGlassDecisionTile(
-                shape = tileShape,
-                cornerRadiusDp = 16.dp,
-                selected = selected,
-                recommended = isRec,
-                sweepProgress = { sweep.value },
-            )
-            .clip(tileShape)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick
-            )
+            .background(rowBg)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Row(
+        // 左侧 19dp 精密单选圆钮：未选纯白空心圈（推荐项不冒充已选），选中深靛实心白勾
+        Box(
             Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 62.dp)
-                .padding(horizontal = 12.dp, vertical = 10.5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(11.dp)
+                .size(19.dp)
+                .clip(CircleShape)
+                .background(if (selected) Brand.Navy else Color.White)
+                .border(
+                    width = if (selected) 0.dp else 1.35.dp,
+                    color = if (selected) Color.Transparent else Color(0xFFC2C8D6),
+                    shape = CircleShape
+                ),
+            contentAlignment = Alignment.Center
         ) {
-            // 左侧 26dp 立体陶瓷圆形微标（选中白底深勾 / 推荐冷靛星盘 / 常规 01·02 陶瓷数字）
-            Box(
-                Modifier
-                    .size(26.dp)
-                    .then(
-                        when {
-                            selected -> Modifier.shadow(2.dp, CircleShape, ambientColor = Color(0x28000000), spotColor = Color(0x28000000))
-                            isRec -> Modifier.shadow(3.dp, CircleShape, ambientColor = Color(0x451B2550), spotColor = Color(0x451B2550))
-                            else -> Modifier
-                        }
-                    )
-                    .clip(CircleShape)
-                    .then(
-                        when {
-                            selected -> Modifier.background(Color.White)
-                            isRec -> Modifier.background(Brush.linearGradient(listOf(Color(0xFF324899), Color(0xFF1B2550))))
-                            else -> Modifier
-                                .background(Brush.linearGradient(listOf(Color(0xFFF3F5FA), Color(0xFFE6EAF4))))
-                                .border(0.8.dp, Color(0xEBFFFFFF), CircleShape)
-                        }
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                when {
-                    selected -> AppIcons.Check(Color(0xFF1A2347), 12.dp)
-                    isRec -> FourPointSpark(color = Color.White, size = 11.dp)
-                    else -> Text(
-                        String.format("%02d", index + 1),
-                        style = TextStyle(
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFF5E6780),
-                            fontFeatureSettings = "tnum",
-                            platformStyle = PlatformTextStyle(includeFontPadding = false)
-                        )
-                    )
-                }
+            if (selected) {
+                AppIcons.Check(Color.White, 11.dp)
             }
+        }
 
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                opt.label,
+                fontSize = 13.5.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                lineHeight = 18.5.sp,
+                color = if (selected) Brand.Navy else Brand.Ink,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                style = TextStyle(platformStyle = noFontPad)
+            )
+            if (opt.detail.isNotEmpty()) {
                 Text(
-                    opt.label,
-                    fontSize = 13.5.sp,
-                    fontWeight = if (selected || isRec || opt.detail.isNotEmpty()) FontWeight.SemiBold else FontWeight.Medium,
-                    lineHeight = 18.5.sp,
-                    color = if (selected) Color.White else Color(0xFF121520),
+                    opt.detail,
+                    fontSize = 11.8.sp,
+                    fontWeight = FontWeight.Normal,
+                    lineHeight = 16.5.sp,
+                    color = Brand.Muted,
                     maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    style = TextStyle(platformStyle = noFontPad)
                 )
-                if (opt.detail.isNotEmpty()) {
-                    Text(
-                        opt.detail,
-                        fontSize = 11.8.sp,
-                        fontWeight = FontWeight.Normal,
-                        lineHeight = 16.5.sp,
-                        color = if (selected) Color.White.copy(alpha = 0.80f) else Color(0xFF6C7488),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
             }
+        }
 
-            if (isRec) {
-                Text(
-                    "推荐",
-                    style = TextStyle(
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (selected) Color.White else Color(0xFF263B99),
-                        platformStyle = PlatformTextStyle(includeFontPadding = false)
-                    ),
-                    maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(if (selected) Color(0x2EFFFFFF) else Color(0xC2FFFFFF))
-                        .border(0.75.dp, if (selected) Color(0x4DFFFFFF) else Color(0x382B4BE6), CircleShape)
-                        .padding(horizontal = 7.5.dp, vertical = 3.dp)
-                )
-            }
+        if (opt.recommended) {
+            Text(
+                "推荐",
+                style = TextStyle(
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Brand.Navy,
+                    platformStyle = noFontPad
+                ),
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(if (selected) Color(0xFFE4E9F8) else Color(0xFFEEF1FA))
+                    .padding(horizontal = 7.dp, vertical = 2.5.dp)
+            )
         }
     }
 }
