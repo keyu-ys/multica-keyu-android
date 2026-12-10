@@ -1726,214 +1726,41 @@ private fun DecisionOptionRow(
 
 private const val DIGEST_FULL_TAB = "__full__"
 
-// ───────────────────────── 原生单手可达纯白底部全文抽屉 ─────────────────────────
+// ───────────────────────── 原生两段式渐进全屏全文抽屉（75% 轻览 ↔ 100% 全屏 + 右滑关闭） ─────────────────────────
 
 @Composable
 private fun ReplyDigestSheet(
     digest: ReplyDigest,
     raw: String,
-    initialTabId: String,
+    @Suppress("UNUSED_PARAMETER") initialTabId: String,
     api: Api,
     atts: List<Att>,
     onDismiss: () -> Unit,
 ) {
-    val view = LocalView.current
-    val density = LocalDensity.current
-    val scope = rememberCoroutineScope()
-    val bodyScroll = rememberScrollState()
-
-    val enterAnim = remember { Animatable(0f) }
-    var dragOffsetPx by remember { mutableFloatStateOf(0f) }
-    var dismissing by remember { mutableStateOf(false) }
-    val dismissThresholdPx = with(density) { 96.dp.toPx() }
-    val maxSlidePx = with(density) { 460.dp.toPx() }
-
-    fun dismissSmooth() {
-        if (dismissing) return
-        dismissing = true
-        scope.launch {
-            enterAnim.animateTo(0f, tween(165))
-            onDismiss()
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    ProgressiveDetailSheet(
+        title = "回复详情",
+        onDismiss = onDismiss,
+        onCopyAll = {
+            val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("reply", stripMentionProtocolForDisplay(raw.trim())))
+            AppState.showToast("已复制全文")
         }
-    }
-
-    fun settleDrag(velocityY: Float) {
-        if (dragOffsetPx > dismissThresholdPx || (dragOffsetPx > 12f && velocityY > 900f)) {
-            view.tickHaptic()
-            dismissSmooth()
-        } else if (dragOffsetPx > 0f) {
-            scope.launch {
-                val start = dragOffsetPx
-                androidx.compose.animation.core.animate(
-                    initialValue = start,
-                    targetValue = 0f,
-                    animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMedium)
-                ) { v, _ -> dragOffsetPx = v }
-            }
-        }
-    }
-
-    // 单手顺滑接管：正文滑到顶后继续下拉，无缝转为整个抽屉跟手下滑关闭
-    val sheetNestedScroll = remember {
-        object : NestedScrollConnection {
-            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (source == NestedScrollSource.UserInput && dragOffsetPx > 0f) {
-                    val prev = dragOffsetPx
-                    val next = (prev + available.y).coerceAtLeast(0f)
-                    dragOffsetPx = next
-                    return Offset(0f, next - prev)
-                }
-                return Offset.Zero
-            }
-
-            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-                if (source == NestedScrollSource.UserInput && available.y > 0f && bodyScroll.value == 0) {
-                    dragOffsetPx = (dragOffsetPx + available.y).coerceAtLeast(0f)
-                    return Offset(0f, available.y)
-                }
-                return Offset.Zero
-            }
-
-            override suspend fun onPreFling(available: Velocity): Velocity {
-                if (dragOffsetPx > 0f) {
-                    settleDrag(available.y)
-                    return available
-                }
-                return Velocity.Zero
-            }
-
-            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-                if (dragOffsetPx > 0f) {
-                    settleDrag(available.y)
-                }
-                return Velocity.Zero
-            }
-        }
-    }
-
-    LaunchedEffect(Unit) {
-        enterAnim.animateTo(1f, spring(dampingRatio = 0.88f, stiffness = 460f))
-    }
-    LaunchedEffect(AppState.openIssueReq.value) {
-        if (AppState.openIssueReq.value != null) onDismiss()
-    }
-
-    Dialog(
-        onDismissRequest = { dismissSmooth() },
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
-        LightDialogSystemBars()
-        val dragRatio = (dragOffsetPx / maxSlidePx).coerceIn(0f, 1f)
-        val scrimAlpha = (0.28f * enterAnim.value * (1f - dragRatio)).coerceIn(0f, 0.30f)
-        val sheetTranslateY = ((1f - enterAnim.value) * maxSlidePx + dragOffsetPx).coerceAtLeast(0f)
-
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(Color(0xFF0C0D10).copy(alpha = scrimAlpha))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = { dismissSmooth() }
-                )
-        ) {
-            // 75% 屏高：规整贴底通栏纯白抽屉，留出充足细节精读视野兼顾杂志留白阅读
-            Column(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .fillMaxHeight(0.75f)
-                    .offset { IntOffset(0, sheetTranslateY.roundToInt()) }
-                    .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-                    .background(Color.White)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {}
-                    )
-                    .nestedScroll(sheetNestedScroll)
-                    .navigationBarsPadding()
-            ) {
-                // 极简居中拖动指示条（顶部留足呼吸气口，绝不贴脸）
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .draggable(
-                            orientation = Orientation.Vertical,
-                            state = rememberDraggableState { delta ->
-                                dragOffsetPx = (dragOffsetPx + delta).coerceAtLeast(0f)
-                            },
-                            onDragStopped = { velocity -> settleDrag(velocity) }
-                        )
-                        .padding(top = 11.dp, bottom = 12.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(
-                        Modifier
-                            .width(36.dp)
-                            .height(4.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFFD0D4E0))
-                    )
-                }
-
-                // 方向 A · 杂志留白精排正文阅读区（22dp 宽边距 + 1.7x 黄金行距 + 三阶炭墨 + 结论轻托 + 上下柔化渐隐）
-                Box(Modifier.weight(1f).fillMaxWidth()) {
-                    Column(
-                        Modifier
-                            .fillMaxSize()
-                            .verticalScroll(bodyScroll)
-                            .padding(start = 22.dp, end = 22.dp, top = 2.dp, bottom = 36.dp)
-                    ) {
-                        SelectionContainer {
-                            EditorialMarkdownBody(
-                                digest = digest,
-                                raw = raw.trim(),
-                                api = api,
-                                atts = atts,
-                            )
-                        }
-                    }
-                    if (bodyScroll.value > 0) {
-                        Box(
-                            Modifier
-                                .align(Alignment.TopCenter)
-                                .fillMaxWidth()
-                                .height(16.dp)
-                                .background(
-                                    Brush.verticalGradient(
-                                        0f to Color.White,
-                                        1f to Color.White.copy(alpha = 0f)
-                                    )
-                                )
-                        )
-                    }
-                    if (bodyScroll.canScrollForward) {
-                        Box(
-                            Modifier
-                                .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                                .height(28.dp)
-                                .background(
-                                    Brush.verticalGradient(
-                                        0f to Color.White.copy(alpha = 0f),
-                                        0.72f to Color.White.copy(alpha = 0.94f),
-                                        1f to Color.White
-                                    )
-                                )
-                        )
-                    }
-                }
-            }
-            MicroToastHost()
+        SelectionContainer {
+            EditorialMarkdownBody(
+                digest = digest,
+                raw = raw.trim(),
+                api = api,
+                atts = atts,
+            )
         }
     }
 }
 
 /**
- * 任务源头说明 75% 杂志留白精排底部抽屉：
- * 固定源头卡高度零跳变（彻底根除 reverseLayout 列表内原地展开顶飞/抖动与 6000 字长需求淹没讨论流问题），
- * 支持正文滑到顶继续下拉无缝跟手收起。
+ * 任务源头说明两段式渐进全屏阅读抽屉（75% 初展 → 上滑 100% 沉浸全屏 + 右滑跟手关闭）：
+ * 固定源头卡高度零跳变，支持正文上滑无缝升至全屏精读、顶部下拉收起及任意态右滑关闭。
  */
 @Composable
 internal fun TaskOriginDetailSheet(
@@ -1942,10 +1769,7 @@ internal fun TaskOriginDetailSheet(
     atts: List<Att> = emptyList(),
     onDismiss: () -> Unit,
 ) {
-    val view = LocalView.current
-    val density = LocalDensity.current
-    val scope = rememberCoroutineScope()
-    val bodyScroll = rememberScrollState()
+    val ctx = androidx.compose.ui.platform.LocalContext.current
     val desc = iss.description.trim()
     val allBlocks = remember(desc) {
         MarkdownCache.get(desc) ?: parseMarkdown(desc).also { MarkdownCache.put(desc, it) }
@@ -1967,228 +1791,66 @@ internal fun TaskOriginDetailSheet(
         } else ""
     }
 
-    val enterAnim = remember { Animatable(0f) }
-    var dragOffsetPx by remember { mutableFloatStateOf(0f) }
-    var dismissing by remember { mutableStateOf(false) }
-    val dismissThresholdPx = with(density) { 96.dp.toPx() }
-    val maxSlidePx = with(density) { 460.dp.toPx() }
-
-    fun dismissSmooth() {
-        if (dismissing) return
-        dismissing = true
-        scope.launch {
-            enterAnim.animateTo(0f, tween(165))
-            onDismiss()
+    ProgressiveDetailSheet(
+        title = iss.title.ifBlank { if (iss.isChatShare) "分享内容" else "任务说明" },
+        onDismiss = onDismiss,
+        onCopyAll = {
+            val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("origin", stripMentionProtocolForDisplay(desc)))
+            AppState.showToast("已复制全文")
         }
-    }
-
-    fun settleDrag(velocityY: Float) {
-        if (dragOffsetPx > dismissThresholdPx || (dragOffsetPx > 12f && velocityY > 900f)) {
-            view.tickHaptic()
-            dismissSmooth()
-        } else if (dragOffsetPx > 0f) {
-            scope.launch {
-                val start = dragOffsetPx
-                androidx.compose.animation.core.animate(
-                    initialValue = start,
-                    targetValue = 0f,
-                    animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMedium)
-                ) { v, _ -> dragOffsetPx = v }
-            }
-        }
-    }
-
-    val sheetNestedScroll = remember {
-        object : NestedScrollConnection {
-            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (source == NestedScrollSource.UserInput && dragOffsetPx > 0f) {
-                    val prev = dragOffsetPx
-                    val next = (prev + available.y).coerceAtLeast(0f)
-                    dragOffsetPx = next
-                    return Offset(0f, next - prev)
-                }
-                return Offset.Zero
-            }
-
-            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-                if (source == NestedScrollSource.UserInput && available.y > 0f && bodyScroll.value == 0) {
-                    dragOffsetPx = (dragOffsetPx + available.y).coerceAtLeast(0f)
-                    return Offset(0f, available.y)
-                }
-                return Offset.Zero
-            }
-
-            override suspend fun onPreFling(available: Velocity): Velocity {
-                if (dragOffsetPx > 0f) {
-                    settleDrag(available.y)
-                    return available
-                }
-                return Velocity.Zero
-            }
-
-            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-                if (dragOffsetPx > 0f) {
-                    settleDrag(available.y)
-                }
-                return Velocity.Zero
-            }
-        }
-    }
-
-    LaunchedEffect(Unit) {
-        enterAnim.animateTo(1f, spring(dampingRatio = 0.88f, stiffness = 460f))
-    }
-    LaunchedEffect(AppState.openIssueReq.value) {
-        if (AppState.openIssueReq.value != null) onDismiss()
-    }
-
-    Dialog(
-        onDismissRequest = { dismissSmooth() },
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
-        LightDialogSystemBars()
-        val dragRatio = (dragOffsetPx / maxSlidePx).coerceIn(0f, 1f)
-        val scrimAlpha = (0.28f * enterAnim.value * (1f - dragRatio)).coerceIn(0f, 0.30f)
-        val sheetTranslateY = ((1f - enterAnim.value) * maxSlidePx + dragOffsetPx).coerceAtLeast(0f)
-
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(Color(0xFF0C0D10).copy(alpha = scrimAlpha))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = { dismissSmooth() }
-                )
-        ) {
-            Column(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .fillMaxHeight(0.75f)
-                    .offset { IntOffset(0, sheetTranslateY.roundToInt()) }
-                    .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-                    .background(Color.White)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {}
-                    )
-                    .nestedScroll(sheetNestedScroll)
-                    .navigationBarsPadding()
+        Column(Modifier.fillMaxWidth()) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
                     Modifier
-                        .fillMaxWidth()
-                        .draggable(
-                            orientation = Orientation.Vertical,
-                            state = rememberDraggableState { delta ->
-                                dragOffsetPx = (dragOffsetPx + delta).coerceAtLeast(0f)
-                            },
-                            onDragStopped = { velocity -> settleDrag(velocity) }
-                        )
-                        .padding(top = 11.dp, bottom = 10.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(
-                        Modifier
-                            .width(36.dp)
-                            .height(4.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFFD0D4E0))
+                        .size(6.5.dp)
+                        .clip(CircleShape)
+                        .background(dotColor)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    if (iss.isChatShare) "任务源头 · 分享内容" else "任务目标",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Brand.Navy,
+                )
+                Text(
+                    " · ${WorkText.statusLabel(curSt, iss.statusName)}",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (curSt == "in_review") Color(0xFF2D438A) else Brand.Muted,
+                )
+                Spacer(Modifier.weight(1f))
+                if (creatorLabel.isNotEmpty()) {
+                    Text(
+                        creatorLabel,
+                        fontSize = 11.sp,
+                        color = Brand.Subtle,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-
-                Box(Modifier.weight(1f).fillMaxWidth()) {
-                    Column(
-                        Modifier
-                            .fillMaxSize()
-                            .verticalScroll(bodyScroll)
-                            .padding(start = 22.dp, end = 22.dp, top = 2.dp, bottom = 36.dp)
-                    ) {
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                Modifier
-                                    .size(6.5.dp)
-                                    .clip(CircleShape)
-                                    .background(dotColor)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                if (iss.isChatShare) "任务源头 · 分享内容" else "任务目标",
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Brand.Navy,
-                            )
-                            Text(
-                                " · ${WorkText.statusLabel(curSt, iss.statusName)}",
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = if (curSt == "in_review") Color(0xFF2D438A) else Brand.Muted,
-                            )
-                            Spacer(Modifier.weight(1f))
-                            if (creatorLabel.isNotEmpty()) {
-                                Text(
-                                    creatorLabel,
-                                    fontSize = 11.sp,
-                                    color = Brand.Subtle,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                        if (iss.title.isNotBlank()) {
-                            Spacer(Modifier.height(8.dp))
-                            Text(
-                                iss.title,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Brand.Ink,
-                                lineHeight = 22.5.sp,
-                            )
-                        }
-                        Spacer(Modifier.height(14.dp))
-                        HorizontalDivider(color = Color(0xFFEEF0F5), thickness = 0.6.dp)
-                        Spacer(Modifier.height(16.dp))
-                        SelectionContainer {
-                            EditorialBlockSequence(allBlocks, api, atts, compact = false)
-                        }
-                    }
-                    if (bodyScroll.value > 0) {
-                        Box(
-                            Modifier
-                                .align(Alignment.TopCenter)
-                                .fillMaxWidth()
-                                .height(16.dp)
-                                .background(
-                                    Brush.verticalGradient(
-                                        0f to Color.White,
-                                        1f to Color.White.copy(alpha = 0f)
-                                    )
-                                )
-                        )
-                    }
-                    if (bodyScroll.canScrollForward) {
-                        Box(
-                            Modifier
-                                .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                                .height(28.dp)
-                                .background(
-                                    Brush.verticalGradient(
-                                        0f to Color.White.copy(alpha = 0f),
-                                        0.72f to Color.White.copy(alpha = 0.94f),
-                                        1f to Color.White
-                                    )
-                                )
-                        )
-                    }
-                }
             }
-            MicroToastHost()
+            if (iss.title.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    iss.title,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Brand.Ink,
+                    lineHeight = 22.5.sp,
+                )
+            }
+            Spacer(Modifier.height(14.dp))
+            HorizontalDivider(color = Color(0xFFEEF0F5), thickness = 0.6.dp)
+            Spacer(Modifier.height(16.dp))
+            SelectionContainer {
+                EditorialBlockSequence(allBlocks, api, atts, compact = false)
+            }
         }
     }
 }

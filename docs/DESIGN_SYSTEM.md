@@ -71,7 +71,7 @@
 | **右侧** | 全高配置侧边抽屉 | `82%` 屏宽 × `max 332.dp`，直边通顶通底（避让顶部状态栏时间与底部手势导航栏），点左侧遮罩或右滑关闭；承载「任务信息 `IssueRightDrawer`」与「智能体设置 `AgentSettings`」 |
 | **底部 · `56%`** | 短快切与高频操作抽屉 | `LiquidGlassModalSheet`（`24.dp` 顶圆角、贴底通栏纯实色）：活跃会话 `SpatialSessionDeckOverlay`、活跃工作 `ActiveWorkDeckOverlay`、稍后提醒 `SnoozePickerSheet`、快捷菜单、相册快选、时间线目录、协作新建、额度切机 |
 | **底部 · `65%`** | 智能体选择器 | 「我的 / 别人分享」双段切换，兼顾长列表视野与单手操作区 |
-| **底部 · `75%`** | 详情精读阅读卡片 | 杂志留白精排（`22.dp` 宽边距、上下柔化渐隐、正文滑到顶无缝下拉收起）：回复精读 `ReplyDigestSheet` 与任务源头详情 `TaskOriginDetailSheet` |
+| **底部 · `75% ↔ 100%`** | 两段式详情精读阅读卡 | `ProgressiveDetailSheet`（`DetailReaderSheet.kt`）：初展 `75%` 轻览（`24dp` 顶圆角 + 居中把手），正文上滑 1:1 无缝延展至 `100%` 沉浸全屏（圆角化直 + 切出极简素纸顶栏 `←` / 标题 / 裸复制），任意态支持右滑 1:1 跟手关闭（避让内部横向宽表/代码块）与顶部下拉收起；承载 `ReplyDigestSheet` 与 `TaskOriginDetailSheet` |
 
 > Z 轴层级：`0f` 主页面内容 → `10f` 右侧全高抽屉 → `20f` 底部 `56%` 活跃快切浮层 → `30f` `MicroToastHost` 与高优浮层。
 
