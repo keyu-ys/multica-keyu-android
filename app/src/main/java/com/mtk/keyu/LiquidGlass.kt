@@ -558,19 +558,25 @@ fun Modifier.liquidGlassDecisionTile(
     }
 }
 
-/** 64×64 全局单例极细冷雾磨砂颗粒贴图（仅分配一次约 16KB，零帧开销，全 Android 版本一致呈现柔和缎面磨砂肌理）。 */
+/**
+ * 128×128 全局单例高密度中性磨砂玻璃微粒贴图（仅分配一次，零帧开销）：
+ * 用无色偏的极细白/灰双向漫散射微粒，在 400+ ppi 真机屏上还原真实的喷砂磨砂玻璃触感。
+ */
 private val frostedGlassGrainBrush: ShaderBrush by lazy {
-    val size = 64
+    val size = 128
     val bmp = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888)
     val pixels = IntArray(size * size)
     var seed = 0x5A17C93Du.toInt()
     for (i in pixels.indices) {
-        // 确定性哈希生成细腻柔和的单色微颗粒（交替微白高光与极浅冷靛暗点）
+        // 连续两次 LCG 混合避免行列条纹，生成柔和均匀的各向同性磨砂微粒
         seed = seed * 1664525 + 1013904223
-        val v = (seed ushr 24) and 0xFF
+        val v1 = (seed ushr 24) and 0xFF
+        seed = seed * 1664525 + 1013904223
+        val v2 = (seed ushr 24) and 0xFF
+        val v = (v1 + v2) ushr 1
         pixels[i] = when {
-            v > 190 -> android.graphics.Color.argb(14, 255, 255, 255)
-            v < 72 -> android.graphics.Color.argb(10, 27, 37, 80)
+            v > 152 -> android.graphics.Color.argb(((v - 152) * 26 / 103).coerceIn(6, 28), 255, 255, 255)
+            v < 104 -> android.graphics.Color.argb(((104 - v) * 18 / 104).coerceIn(4, 18), 20, 24, 34)
             else -> 0
         }
     }
@@ -579,10 +585,13 @@ private val frostedGlassGrainBrush: ShaderBrush by lazy {
 }
 
 /**
- * 方案 A · 冷雾磨砂冰晶我方消息气泡：
- * - 极浅冷雾透底（较旧版减半蓝味），叠加左上瓷白高光 + 右下冷靛焦散折射柔光；
- * - 64×64 轻量磨砂微粒层营造与底部液态玻璃胶囊同源的缎面磨砂质感（零 GPU 离屏模糊开销）；
- * - 去双层硬框，改为轮廓内缩派生的单层冷靛透边 + 上半弧柔亮玻璃肩光。
+ * 物理材质感 · 中性磨砂玻璃我方气泡：
+ * - 靠「材质与厚度」而非「换色/蓝渐变」与纯白画布分层：表面采用均匀、无色偏的中性雾白底；
+ * - 叠加 128×128 高密度喷砂微粒层 + 均匀漫反射柔雾光，消除平涂塑料感；
+ * - 切面厚度三件套（全由 shape.createOutline() 派生无硬线）：
+ *   1) 外周极细中性雾灰玻璃切边；
+ *   2) 上半弧柔和纯白倒角反光；
+ *   3) 底部极轻内厚暗带，呼应底部真液态磨砂胶囊的物理玻璃质感。
  */
 fun Modifier.liquidGlassUserBubble(shape: Shape): Modifier = drawWithCache {
     val w = size.width
@@ -598,53 +607,48 @@ fun Modifier.liquidGlassUserBubble(shape: Shape): Modifier = drawWithCache {
         }
     }
 
-    val baseBrush = Brush.linearGradient(
-        0.00f to Color(0xFFF6F8FE),
-        0.54f to Color(0xFFEEF3FE),
-        1.00f to Color(0xFFE7EEFD),
-        start = Offset.Zero,
-        end = Offset(w, h)
-    )
-    val topSpecularCenter = Offset(w * 0.14f, h * 0.04f)
-    val topSpecularRadius = maxOf(w, h) * 0.72f
-    val topSpecularBrush = Brush.radialGradient(
-        0.00f to Color(0xECFFFFFF),
-        0.52f to Color(0x66FFFFFF),
-        1.00f to Color.Transparent,
-        center = topSpecularCenter,
-        radius = topSpecularRadius
-    )
-    val botCausticCenter = Offset(w * 0.90f, h * 0.96f)
-    val botCausticRadius = maxOf(w, h) * 0.68f
-    val botCausticBrush = Brush.radialGradient(
-        0.00f to Color(0x285A80EE),
-        0.48f to Color(0x129EB8FF),
-        1.00f to Color.Transparent,
-        center = botCausticCenter,
-        radius = botCausticRadius
-    )
-    val topVeilHeight = 16.dp.toPx().coerceAtMost(h * 0.42f)
-    val topVeilBrush = Brush.verticalGradient(
-        0.00f to Color.White.copy(alpha = 0.64f),
-        1.00f to Color.Transparent,
-        startY = 0f,
-        endY = topVeilHeight
-    )
-
-    val outerStroke = 0.7.dp.toPx()
-    val outerPath = outlineStrokePath(outline, outerStroke * 0.5f)
-    val outerBrush = Brush.verticalGradient(
-        0.00f to Color(0x161B2550),
-        0.55f to Color(0x1E1B2550),
-        1.00f to Color(0x281B2550),
+    // 均匀无色偏中性磨砂玻璃底（极克制的垂直自然顶光衰减，杜绝蓝色对角渐变色块）
+    val baseBrush = Brush.verticalGradient(
+        0.00f to Color(0xFFF6F7F9),
+        0.55f to Color(0xFFF3F4F7),
+        1.00f to Color(0xFFEFF1F5),
         startY = 0f,
         endY = h
     )
-    val rimWidth = 0.9.dp.toPx()
-    val rimPath = outlineStrokePath(outline, outerStroke + rimWidth * 0.5f)
-    val rimBrush = Brush.verticalGradient(
-        0.00f to Color.White.copy(alpha = 0.90f),
-        0.46f to Color.White.copy(alpha = 0.16f),
+    // 顶部柔和漫反射雾光（模拟自然天光均匀打在磨砂面上的微亮感）
+    val topMistHeight = 18.dp.toPx().coerceAtMost(h * 0.45f)
+    val topMistBrush = Brush.verticalGradient(
+        0.00f to Color.White.copy(alpha = 0.76f),
+        1.00f to Color.Transparent,
+        startY = 0f,
+        endY = topMistHeight
+    )
+    // 底部极轻内厚漫反射阴影带（营造 1.5mm 磨砂片物理厚度）
+    val botDepthHeight = 9.dp.toPx().coerceAtMost(h * 0.28f)
+    val botDepthBrush = Brush.verticalGradient(
+        0.00f to Color.Transparent,
+        1.00f to Color(0x0A141822),
+        startY = (h - botDepthHeight).coerceAtLeast(0f),
+        endY = h
+    )
+
+    // 外周极细中性玻璃切边
+    val outerStroke = 0.7.dp.toPx()
+    val outerPath = outlineStrokePath(outline, outerStroke * 0.5f)
+    val outerBrush = Brush.verticalGradient(
+        0.00f to Color(0x16141822),
+        0.60f to Color(0x1C141822),
+        1.00f to Color(0x26141822),
+        startY = 0f,
+        endY = h
+    )
+    // 内侧上半弧纯白倒角反光（顺滑贴合圆角，无顶边硬线）
+    val bevelWidth = 1.05.dp.toPx()
+    val bevelPath = outlineStrokePath(outline, outerStroke + bevelWidth * 0.5f)
+    val bevelBrush = Brush.verticalGradient(
+        0.00f to Color.White.copy(alpha = 0.96f),
+        0.42f to Color.White.copy(alpha = 0.28f),
+        0.78f to Color.Transparent,
         1.00f to Color.Transparent,
         startY = 0f,
         endY = h
@@ -653,12 +657,15 @@ fun Modifier.liquidGlassUserBubble(shape: Shape): Modifier = drawWithCache {
     onDrawBehind {
         clipPath(clipShapePath) {
             drawRect(brush = baseBrush)
-            drawCircle(brush = topSpecularBrush, radius = topSpecularRadius, center = topSpecularCenter)
-            drawCircle(brush = botCausticBrush, radius = botCausticRadius, center = botCausticCenter)
-            drawRect(brush = topVeilBrush, size = Size(w, topVeilHeight))
+            drawRect(brush = topMistBrush, size = Size(w, topMistHeight))
             drawRect(brush = frostedGlassGrainBrush)
+            drawRect(
+                brush = botDepthBrush,
+                topLeft = Offset(0f, (h - botDepthHeight).coerceAtLeast(0f)),
+                size = Size(w, botDepthHeight)
+            )
             drawPath(path = outerPath, brush = outerBrush, style = Stroke(width = outerStroke))
-            drawPath(path = rimPath, brush = rimBrush, style = Stroke(width = rimWidth))
+            drawPath(path = bevelPath, brush = bevelBrush, style = Stroke(width = bevelWidth))
         }
     }
 }

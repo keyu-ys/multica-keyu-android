@@ -5873,7 +5873,7 @@ private fun CommentItem(
                 Column(
                     Modifier.widthIn(max = 300.dp)
                         .shadow(
-                            elevation = 5.5.dp,
+                            elevation = 4.5.dp,
                             shape = bubbleShape,
                             clip = false,
                             ambientColor = Brand.BubbleMeShadowAmbient,

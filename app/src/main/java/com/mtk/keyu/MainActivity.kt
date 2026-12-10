@@ -3670,7 +3670,7 @@ fun MessageRow(
                 Modifier
                     .widthIn(max = 304.dp)
                     .shadow(
-                        elevation = 5.5.dp,
+                        elevation = 4.5.dp,
                         shape = bubbleShape,
                         clip = false,
                         ambientColor = Brand.BubbleMeShadowAmbient,
