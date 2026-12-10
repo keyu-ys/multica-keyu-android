@@ -4549,7 +4549,6 @@ fun IssueScreen(
                 participants = drawerParticipants,
                 attachments = drawerAttachments,
                 children = drawerChildren,
-                inFlowMap = showRoundtable,
                 autoExpandCascade = drawerAutoCascade,
                 onConsumedAutoCascade = { drawerAutoCascade = false },
                 statusUpdatingIds = statusUpdatingIds,
@@ -4591,33 +4590,6 @@ fun IssueScreen(
                 onDismiss = {
                     drawerAutoCascade = false
                     showDrawer = false
-                },
-                onOpenFlowMap = {
-                    showDrawer = false
-                    showRoundtable = true
-                },
-                onEnterOriginChat = {
-                    val targetRoot = drawerIss ?: return@IssueRightDrawer
-                    val nextUnread = sessionUnreadIssueIds - targetRoot.id
-                    sessionUnreadIssueIds = nextUnread
-                    showDrawer = false
-                    showRoundtable = false
-                    if (targetRoot.id == issueId) {
-                        returnFlowSpecState = ReturnToFlowSpec(
-                            focusNodeKey = "issue:${targetRoot.id}",
-                            fromDirectRootMode = directRootMode,
-                            unreadIssueIds = nextUnread,
-                        )
-                        scope.launch { runCatching { listState.animateScrollToItem(0) } }
-                    } else {
-                        MissionReturnBridge.arm(
-                            targetIssueId = targetRoot.id,
-                            focusNodeKey = "issue:${targetRoot.id}",
-                            fromDirectRootMode = directRootMode,
-                            unreadIssueIds = nextUnread,
-                        )
-                        onSwitchIssue(targetRoot.id, targetRoot.title, targetRoot.identifier)
-                    }
                 },
                 onOpenChild = { child ->
                     if (showRoundtable) {
@@ -4873,15 +4845,12 @@ private fun IssueRightDrawer(
     participants: List<MentionTarget>,
     attachments: List<Att>,
     children: List<ChildIssueBrief>,
-    inFlowMap: Boolean = false,
     autoExpandCascade: Boolean = false,
     onConsumedAutoCascade: () -> Unit = {},
     statusUpdatingIds: Set<String> = emptySet(),
     onChangeIssueStatus: (targetStatus: String, cascadeChildIds: List<String>, suppressRun: Boolean) -> Unit = { _, _, _ -> },
     onQuickCloseChild: (ChildIssueBrief) -> Unit = {},
     onDismiss: () -> Unit,
-    onOpenFlowMap: () -> Unit,
-    onEnterOriginChat: () -> Unit = {},
     onOpenChild: (ChildIssueBrief) -> Unit,
 ) {
     AnimatedVisibility(visible = visible, enter = fadeIn(), exit = fadeOut()) {
@@ -5231,39 +5200,6 @@ private fun IssueRightDrawer(
                                             }
                                         }
                                     }
-                                }
-
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(horizontal = 14.dp),
-                                    thickness = 0.5.dp,
-                                    color = Brand.Hairline
-                                )
-
-                                Row(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .clickable { if (inFlowMap) onEnterOriginChat() else onOpenFlowMap() }
-                                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    if (inFlowMap) {
-                                        AppIcons.BubbleChat(Brand.Navy, 16.dp)
-                                    } else {
-                                        Image(
-                                            painter = painterResource(R.drawable.ic_rt_flow),
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                    Spacer(Modifier.width(10.dp))
-                                    Text(
-                                        if (inFlowMap) "进入总单对话" else "全局脉络",
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = Brand.Ink,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    AppIcons.ChevronRight(Brand.Subtle, 15.dp)
                                 }
 
                                 HorizontalDivider(
