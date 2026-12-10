@@ -385,6 +385,8 @@ data class MissionFlowNode(
     val subNodes: List<MissionFlowNode> = emptyList(),
     val latestActivityAt: String = "",
     val latestCommentPreview: String = "",
+    val workingActorName: String = "",
+    val isQueued: Boolean = false,
 )
 
 data class MissionSwimlane(
@@ -950,6 +952,14 @@ private fun unitToFlowNode(
     val prefix = if (!isOrigin && b.stage != null) "S${b.stage} " else ""
     val maxTitleChars = if (!isOrigin && b.stage != null) 7 else 8
     val shortTitle = prefix + deriveCompactTaskTitle(b.title, b.identifier.ifEmpty { actorName }, maxChars = maxTitleChars)
+    val runningTask = unit.activeTasks.firstOrNull()
+    val workingRawName = runningTask?.chatSessionId?.takeIf { it.isNotEmpty() }?.let { AppState.agentName(it) }.orEmpty()
+    val workingActorName = when {
+        workingRawName.isNotEmpty() -> deriveShortActor(workingRawName)
+        isRunning -> shortActor
+        else -> ""
+    }
+    val isQueued = runningTask?.status == "queued" || runningTask?.status == "waiting_local_directory"
 
     return MissionFlowNode(
         key = "issue:${b.id}",
@@ -990,6 +1000,8 @@ private fun unitToFlowNode(
         subNodes = subFlowNodes,
         latestActivityAt = latestActivityAt,
         latestCommentPreview = latestCommentPreview,
+        workingActorName = workingActorName,
+        isQueued = isQueued,
     )
 }
 
@@ -1184,7 +1196,9 @@ private fun buildMissionGraph(
     val branchNodes = allMap.values.toList()
     val doneCnt = branchNodes.count { it.reportState == NodeReportState.REPORTED_DONE }
     val reviewCnt = branchNodes.count { it.reportState == NodeReportState.REPORTED_REVIEW }
-    val workingCnt = branchNodes.count { it.reportState == NodeReportState.WORKING }
+    val branchWorkingCnt = branchNodes.count { it.reportState == NodeReportState.WORKING }
+    val rootWorking = baseOrigin.reportState == NodeReportState.WORKING
+    val workingCnt = branchWorkingCnt + if (rootWorking) 1 else 0
     val totalCnt = branchNodes.size.coerceAtLeast(1)
 
     val enrichedOrigin = if (tree.children.isNotEmpty() && branchNodes.isNotEmpty()) {
@@ -1192,13 +1206,23 @@ private fun buildMissionGraph(
             shortTitle = "开端目标",
             routeTo = if (lanes.size >= 2) "拆解 ${lanes.size} 路并发共 $totalCnt 支线" else "拆解 $totalCnt 支线推进",
             processChips = buildList {
+                if (rootWorking) {
+                    val runWho = baseOrigin.workingActorName.ifEmpty { baseOrigin.shortActorName }
+                    add("$runWho · ${if (baseOrigin.isQueued) "排队中" else "执行中"}")
+                }
                 if (lanes.size >= 2) add("${lanes.size} 路并发")
                 if (doneCnt > 0) add("$doneCnt 已完结")
                 if (reviewCnt > 0) add("$reviewCnt 待拍板")
-                if (workingCnt > 0) add("$workingCnt 执行中")
+                if (branchWorkingCnt > 0) add("$branchWorkingCnt 支线执行中")
             }.take(3)
         )
-    } else baseOrigin.copy(shortTitle = "开端目标")
+    } else baseOrigin.copy(
+        shortTitle = "开端目标",
+        processChips = if (rootWorking) {
+            val runWho = baseOrigin.workingActorName.ifEmpty { baseOrigin.shortActorName }
+            (listOf("$runWho · ${if (baseOrigin.isQueued) "排队中" else "执行中"}") + baseOrigin.processChips).distinct().take(3)
+        } else baseOrigin.processChips
+    )
 
     val finalMap = LinkedHashMap<String, MissionFlowNode>()
     finalMap[enrichedOrigin.key] = enrichedOrigin
@@ -1213,27 +1237,32 @@ private fun buildMissionGraph(
     }
 
     val topStatText = when {
-        branchNodes.isEmpty() -> WorkText.statusLabel(tree.brief.status, tree.brief.statusName)
+        branchNodes.isEmpty() -> if (rootWorking) "执行中" else WorkText.statusLabel(tree.brief.status, tree.brief.statusName)
         workingCnt > 0 && reviewCnt > 0 -> "${workingCnt}执行 · ${reviewCnt}待验"
         workingCnt > 0 -> "${workingCnt}执行 · ${doneCnt}/${totalCnt}完结"
         reviewCnt > 0 -> "${doneCnt}完结 · ${reviewCnt}待验"
         else -> "${doneCnt}/${totalCnt} 已完结"
     }
 
-    // 全部需要关注/拍板的节点（执行中优先，其次待验收），供底部收口轮切器一键巡检
+    // 全部需要关注/拍板的节点（总单执行中 + 支线执行中优先，其次待验收），供底部收口轮切器一键巡检
     val actionableNodes = (
-        branchNodes.filter { it.reportState == NodeReportState.WORKING } +
+        (if (rootWorking) listOf(enrichedOrigin) else emptyList()) +
+            branchNodes.filter { it.reportState == NodeReportState.WORKING } +
             branchNodes.filter { it.reportState == NodeReportState.REPORTED_REVIEW }
         ).distinctBy { it.key }
 
     val rootClosed = tree.brief.status == "done" || tree.brief.status == "cancelled"
-    val allSettledDone = if (tree.children.isNotEmpty()) {
+    val allSettledDone = !rootWorking && if (tree.children.isNotEmpty()) {
         branchNodes.isNotEmpty() && doneCnt == branchNodes.size
     } else {
         rootClosed
     }
     val statusText = WorkText.statusLabel(tree.brief.status, tree.brief.statusName)
     val bottomSummaryText = when {
+        rootWorking -> {
+            val runWho = enrichedOrigin.workingActorName.ifEmpty { enrichedOrigin.shortActorName }
+            "${if (enrichedOrigin.isQueued) "排队中" else "总单执行中"} · $runWho"
+        }
         allSettledDone -> if (tree.children.isNotEmpty()) "全部支线已完结收口" else "当前任务已完结收口"
         tree.children.isNotEmpty() && doneCnt > 0 -> "推进中 · 已完结 $doneCnt/${branchNodes.size}"
         branchNodes.size == 1 -> "$statusText · 等待 ${branchNodes.first().shortActorName} 推进"
@@ -1899,9 +1928,7 @@ private fun CompactBranchStrip(
                     maxLines = 1,
                     style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
                 )
-                if (n.issueId in unreadIssueIds) {
-                    Box(Modifier.size(6.dp).clip(CircleShape).background(Brand.Navy))
-                } else if (n.reportState == NodeReportState.WORKING) {
+                if (n.reportState == NodeReportState.WORKING) {
                     Canvas(Modifier.size(8.dp)) {
                         rotate(spinAngle) {
                             drawArc(
@@ -1913,7 +1940,10 @@ private fun CompactBranchStrip(
                             )
                         }
                     }
-                } else if (sel) {
+                }
+                if (n.issueId in unreadIssueIds) {
+                    Box(Modifier.size(6.dp).clip(CircleShape).background(Brand.Navy))
+                } else if (sel && n.reportState != NodeReportState.WORKING) {
                     AppIcons.ChevronRight(OpticalCobalt, 11.dp)
                 }
             }
@@ -2167,32 +2197,39 @@ private fun DualLaneRunwaySection(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Box(Modifier.size(11.dp), contentAlignment = Alignment.Center) {
-                    if (hasActionable) {
+                if (curActNode != null && curActNode.reportState == NodeReportState.WORKING) {
+                    MiniIndigoSpinner(10.5.dp)
+                } else {
+                    Box(Modifier.size(11.dp), contentAlignment = Alignment.Center) {
+                        if (hasActionable) {
+                            Box(
+                                Modifier
+                                    .size((6.5f + pulsePhase * 4.5f).dp)
+                                    .clip(CircleShape)
+                                    .background(OpticalCobalt.copy(alpha = (1f - pulsePhase) * 0.32f))
+                            )
+                        }
                         Box(
                             Modifier
-                                .size((6.5f + pulsePhase * 4.5f).dp)
+                                .size(5.5.dp)
                                 .clip(CircleShape)
-                                .background(OpticalCobalt.copy(alpha = (1f - pulsePhase) * 0.32f))
+                                .background(
+                                    when {
+                                        hasActionable -> OpticalCobalt
+                                        graph.allSettledDone -> Brand.Navy
+                                        else -> Color(0xFF9AA1B2)
+                                    }
+                                )
                         )
                     }
-                    Box(
-                        Modifier
-                            .size(5.5.dp)
-                            .clip(CircleShape)
-                            .background(
-                                when {
-                                    hasActionable -> OpticalCobalt
-                                    graph.allSettledDone -> Brand.Navy
-                                    else -> Color(0xFF9AA1B2)
-                                }
-                            )
-                    )
                 }
                 Text(
                     when {
-                        curActNode != null && curActNode.reportState == NodeReportState.WORKING ->
-                            "执行中 · ${curActNode.shortActorName}"
+                        curActNode != null && curActNode.reportState == NodeReportState.WORKING -> {
+                            val runWho = curActNode.workingActorName.ifEmpty { curActNode.shortActorName }
+                            val verb = if (curActNode.isQueued) "排队中" else if (curActNode.key == graph.originNode.key) "总单执行中" else "执行中"
+                            "$verb · $runWho"
+                        }
                         curActNode != null ->
                             "待你拍板 · ${curActNode.shortActorName}"
                         else -> graph.bottomSummaryText
@@ -2346,7 +2383,33 @@ private fun OriginGoalCrownCard(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
-        if (origin.latestCommentPreview.isNotBlank()) {
+        if (origin.reportState == NodeReportState.WORKING) {
+            Spacer(Modifier.height(5.dp))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xFFF1F4FE))
+                    .padding(horizontal = 8.dp, vertical = 4.5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                MiniIndigoSpinner(10.5.dp)
+                Spacer(Modifier.width(6.dp))
+                val runWho = origin.workingActorName.ifEmpty { origin.shortActorName }
+                val verb = if (origin.isQueued) "排队待处理" else "正在处理"
+                Text(
+                    "$runWho · $verb",
+                    fontSize = 11.2.sp,
+                    lineHeight = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Brand.Navy,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        } else if (origin.latestCommentPreview.isNotBlank()) {
             Spacer(Modifier.height(4.dp))
             Text(
                 "最新：${origin.latestCommentPreview}",
@@ -2845,6 +2908,7 @@ private fun NodeMicroStatusRow(
     ) {
         when (node.reportState) {
             NodeReportState.WORKING -> {
+                val runWho = node.workingActorName.ifEmpty { who }
                 Canvas(Modifier.size(if (compact) 7.5.dp else 8.5.dp)) {
                     rotate(spinAngle) {
                         drawArc(
@@ -2857,7 +2921,7 @@ private fun NodeMicroStatusRow(
                     }
                 }
                 Text(
-                    if (compact) "$who 执行" else if (subCnt > 0) "$who · 派${subCnt}人推进" else "$who · 执行中",
+                    if (compact) "$runWho 执行" else if (subCnt > 0) "$runWho · 派${subCnt}人推进" else "$runWho · ${if (node.isQueued) "排队中" else "执行中"}",
                     fontSize = fontSize,
                     fontWeight = FontWeight.SemiBold,
                     color = OpticalCobalt,
@@ -2957,7 +3021,29 @@ private fun CausalityFocusLensSection(
                                 modifier = Modifier.weight(1f, fill = false),
                                 style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
                             )
-                            if (!node.isHuman && node.brainLabel.isNotEmpty()) {
+                            if (node.reportState == NodeReportState.WORKING) {
+                                Spacer(Modifier.width(6.dp))
+                                Row(
+                                    Modifier
+                                        .clip(CircleShape)
+                                        .background(Color(0xFFEEF2FF))
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    MiniIndigoSpinner(9.dp)
+                                    val runWho = node.workingActorName.ifEmpty { node.shortActorName }
+                                    Text(
+                                        if (node.isQueued) "$runWho 排队" else "$runWho 执行中",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Brand.Navy,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                                    )
+                                }
+                            } else if (!node.isHuman && node.brainLabel.isNotEmpty()) {
                                 Spacer(Modifier.width(6.dp))
                                 ModelBrainIcon(kind = node.brainKind, size = 13.5.dp)
                                 Spacer(Modifier.width(3.dp))
