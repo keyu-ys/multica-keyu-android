@@ -155,6 +155,108 @@ if [ "$FAIL" -ne 0 ]; then
   exit 1
 fi
 
+ensure_spotlight_exclusions() {
+  [ "$(uname -s)" = "Darwin" ] || return 0
+  local dir
+  for dir in "$ROOT/build" "$ROOT/app/build" "$ROOT/.gradle" "$ROOT/.kotlin" "$HOME/.gradle"; do
+    if [ -d "$dir" ] && [ ! -f "$dir/.metadata_never_index" ]; then
+      : > "$dir/.metadata_never_index" || true
+    fi
+  done
+}
+
+list_build_daemon_pids() {
+  ps -u "$USER" -o pid=,command= 2>/dev/null \
+    | awk '/org\.gradle\.launcher\.daemon\.bootstrap\.GradleDaemon|org\.jetbrains\.kotlin\.daemon\.KotlinCompileDaemon/ {print $1}' \
+    || true
+}
+
+cleanup_build_daemons() {
+  if [ -x "$ROOT/gradlew" ] && [ -n "${JAVA_HOME:-}" ]; then
+    "$ROOT/gradlew" --stop >/dev/null 2>&1 || true
+  fi
+  local pids=""
+  pids="$(list_build_daemon_pids)"
+  if [ -n "$pids" ]; then
+    echo "$pids" | xargs kill -TERM 2>/dev/null || true
+    local i=0
+    while [ "$i" -lt 3 ]; do
+      sleep 1
+      pids="$(list_build_daemon_pids)"
+      [ -z "$pids" ] && break
+      i=$((i + 1))
+    done
+    pids="$(list_build_daemon_pids)"
+    if [ -n "$pids" ]; then
+      echo "$pids" | xargs kill -KILL 2>/dev/null || true
+      sleep 1
+    fi
+  fi
+}
+
+read_macos_memory_metrics() {
+  MEM_FREE_PCT=0
+  MEM_AVAIL_MB=0
+  MEM_COMPRESSED_MB=0
+  MEM_SWAP_INFO="unknown"
+
+  if command -v memory_pressure >/dev/null 2>&1; then
+    MEM_FREE_PCT="$(memory_pressure -Q 2>/dev/null | awk -F: '/System-wide memory free percentage/ {gsub(/[^0-9]/, "", $2); print $2; exit}' || true)"
+  fi
+  [ -n "$MEM_FREE_PCT" ] || MEM_FREE_PCT=0
+
+  local page_size
+  page_size="$(sysctl -n hw.pagesize 2>/dev/null || echo 16384)"
+  local vm_parsed
+  vm_parsed="$(vm_stat 2>/dev/null | awk -v ps="$page_size" '
+    /Pages free:/ { gsub(/\./, "", $NF); free = $NF }
+    /Pages inactive:/ { gsub(/\./, "", $NF); inact = $NF }
+    /Pages speculative:/ { gsub(/\./, "", $NF); spec = $NF }
+    /Pages purgeable:/ { gsub(/\./, "", $NF); purg = $NF }
+    /Pages occupied by compressor:/ { gsub(/\./, "", $NF); comp = $NF }
+    END {
+      avail = int(((free + inact + spec + purg) * ps) / 1048576)
+      comp_mb = int((comp * ps) / 1048576)
+      printf "%d %d\n", avail, comp_mb
+    }
+  ' || echo "0 0")"
+  MEM_AVAIL_MB="$(echo "$vm_parsed" | awk '{print $1}')"
+  MEM_COMPRESSED_MB="$(echo "$vm_parsed" | awk '{print $2}')"
+  [ -n "$MEM_AVAIL_MB" ] || MEM_AVAIL_MB=0
+  [ -n "$MEM_COMPRESSED_MB" ] || MEM_COMPRESSED_MB=0
+  MEM_SWAP_INFO="$(sysctl -n vm.swapusage 2>/dev/null || echo "unknown")"
+}
+
+check_memory_before_build() {
+  [ "$(uname -s)" = "Darwin" ] || return 0
+  if [ "${PREFLIGHT_SKIP_MEM_CHECK:-0}" = "1" ]; then
+    note "已跳过构建前内存检查（PREFLIGHT_SKIP_MEM_CHECK=1）"
+    return 0
+  fi
+
+  local warn_free_pct="${PREFLIGHT_WARN_FREE_PCT:-25}"
+  local warn_avail_mb="${PREFLIGHT_WARN_AVAIL_MB:-2560}"
+  local min_free_pct="${PREFLIGHT_MIN_FREE_PCT:-20}"
+  local min_avail_mb="${PREFLIGHT_MIN_AVAIL_MB:-2048}"
+
+  read_macos_memory_metrics
+  note "构建前内存：free=${MEM_FREE_PCT}%，可用约 ${MEM_AVAIL_MB}MB，压缩占 ${MEM_COMPRESSED_MB}MB，swap: ${MEM_SWAP_INFO}"
+
+  if [ "$MEM_FREE_PCT" -lt "$warn_free_pct" ] || [ "$MEM_AVAIL_MB" -lt "$warn_avail_mb" ]; then
+    note "可用内存偏低（阈值 free>=${warn_free_pct}%, avail>=${warn_avail_mb}MB），先清理残留 Gradle/Kotlin 守护进程..."
+    cleanup_build_daemons
+    sleep 2
+    read_macos_memory_metrics
+    note "清理后内存：free=${MEM_FREE_PCT}%，可用约 ${MEM_AVAIL_MB}MB，压缩占 ${MEM_COMPRESSED_MB}MB，swap: ${MEM_SWAP_INFO}"
+
+    if [ "$MEM_FREE_PCT" -lt "$min_free_pct" ] || [ "$MEM_AVAIL_MB" -lt "$min_avail_mb" ]; then
+      fail "构建前可用内存仍过低（free=${MEM_FREE_PCT}% < ${min_free_pct}% 或 可用=${MEM_AVAIL_MB}MB < ${min_avail_mb}MB），已中止构建以防系统内存耗尽。请先关闭高内存应用后重试（或设 PREFLIGHT_SKIP_MEM_CHECK=1 强制继续）。"
+      exit 1
+    fi
+  fi
+  pass "构建前内存检查通过（free=${MEM_FREE_PCT}%，可用约 ${MEM_AVAIL_MB}MB）"
+}
+
 if [ "$RUN_BUILD" -eq 1 ]; then
   echo "==> 3. Release 构建验证"
   if [ -z "${JAVA_HOME:-}" ]; then
@@ -164,8 +266,19 @@ if [ "$RUN_BUILD" -eq 1 ]; then
       export JAVA_HOME="$(/usr/libexec/java_home -v 17 2>/dev/null || true)"
     fi
   fi
+  ensure_spotlight_exclusions
+  check_memory_before_build
+  trap 'rc=$?; cleanup_build_daemons; ensure_spotlight_exclusions; exit $rc' EXIT INT TERM
   ./gradlew :app:assembleRelease
-  pass "Release 构建通过"
+  cleanup_build_daemons
+  ensure_spotlight_exclusions
+  trap - EXIT INT TERM
+  REMAINING_DAEMONS="$(list_build_daemon_pids)"
+  if [ -n "$REMAINING_DAEMONS" ]; then
+    fail "构建结束后仍有残留 Gradle/Kotlin 守护进程: $REMAINING_DAEMONS"
+    exit 1
+  fi
+  pass "Release 构建通过且无残留 Gradle/Kotlin 守护进程"
 fi
 
 echo ""
