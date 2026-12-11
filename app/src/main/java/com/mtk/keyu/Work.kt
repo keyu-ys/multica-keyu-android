@@ -664,16 +664,12 @@ fun WorkInbox(
                 if (AppState.allAgents().isEmpty()) {
                     val cachedAgents = LocalStore.loadAgents(scopeKey)
                     if (cachedAgents.isNotEmpty()) AppState.updateAgents(cachedAgents)
-                    runCatching { api.agents() }.onSuccess { a ->
-                        if (a.isNotEmpty()) LocalStore.saveAgents(scopeKey, a)
-                    }
                 }
-                if (!AppState.hasArchivedAgents()) {
-                    runCatching { api.archivedAgents() }
+                runCatching { api.agents(force = false) }.onSuccess { a ->
+                    if (a.isNotEmpty()) LocalStore.saveAgents(scopeKey, a)
                 }
-                if (AppState.allSquads().isEmpty()) {
-                    runCatching { api.squads() }
-                }
+                runCatching { api.archivedAgents(force = false) }
+                runCatching { api.squads(force = false) }
                 runCatching { api.members() }.onSuccess { m ->
                     if (m.isNotEmpty()) LocalStore.saveMembers(scopeKey, m)
                 }
@@ -2999,16 +2995,12 @@ fun IssueScreen(
                         if (AppState.allAgents().isEmpty()) {
                             val cachedAgents = LocalStore.loadAgents(scopeKey)
                             if (cachedAgents.isNotEmpty()) AppState.updateAgents(cachedAgents)
-                            runCatching { api.agents() }.onSuccess { a ->
-                                if (a.isNotEmpty()) LocalStore.saveAgents(scopeKey, a)
-                            }
                         }
-                        if (!AppState.hasArchivedAgents()) {
-                            runCatching { api.archivedAgents() }
+                        runCatching { api.agents(force = false) }.onSuccess { a ->
+                            if (a.isNotEmpty()) LocalStore.saveAgents(scopeKey, a)
                         }
-                        if (AppState.allSquads().isEmpty()) {
-                            runCatching { api.squads() }
-                        }
+                        runCatching { api.archivedAgents(force = false) }
+                        runCatching { api.squads(force = false) }
                         runCatching { api.members() }.onSuccess { m ->
                             if (m.isNotEmpty()) LocalStore.saveMembers(scopeKey, m)
                         }
@@ -3428,6 +3420,7 @@ fun IssueScreen(
     var actionComment by remember(issueId) { mutableStateOf<TimelineEntry?>(null) }
     var selectTextContent by remember(issueId) { mutableStateOf<String?>(null) }
     var inAppShareTarget by remember(issueId) { mutableStateOf<Pair<TimelineEntry?, String>?>(null) }
+    var showTopOriginSheet by remember(issueId) { mutableStateOf(false) }
 
     fun toggleCommentReaction(commentId: String, emoji: String) {
         val prev = entries
@@ -3779,7 +3772,10 @@ fun IssueScreen(
                                     TaskOriginStreamCard(
                                         api = api,
                                         iss = iss,
+                                        myId = myId,
                                         atts = allAttachments,
+                                        onToggleReaction = { emoji -> toggleIssueReaction(emoji) },
+                                        onOpenEmojiPicker = { dismissKeyboard(); emojiPickerTarget = "issue" },
                                         onBeforeOpenSheet = { dismissKeyboard() },
                                     )
                                 }
@@ -3802,82 +3798,6 @@ fun IssueScreen(
                                 if (remaining.size != unreadNewIds.size) unreadNewIds = remaining
                             }
                         }
-                    }
-                }
-            }
-
-            // 顶部「查看任务目标」悬浮玻璃胶囊（位于 Layer 0 采样源之上，实时穿透模糊对齐任务顶栏下方）
-            if (!(loading && allWithLocal.isEmpty()) && !(allWithLocal.isEmpty() && error.isNotEmpty())) {
-                val originCardKey = iss?.id?.let { "task_origin_card_$it" }
-                val showJumpOrigin by remember(iss?.id, iss?.description, allWithLocal.size, visibleLimit, mentionPanelOpen, loading) {
-                    derivedStateOf {
-                        val hasDesc = iss != null && iss.description.isNotBlank()
-                        val visItems = listState.layoutInfo.visibleItemsInfo
-                        if (loading || !hasDesc || mentionPanelOpen || originCardKey == null || visItems.isEmpty()) {
-                            false
-                        } else {
-                            val visKeys = visItems.mapNotNull { it.key as? String }
-                            val originVisible = originCardKey in visKeys
-                            !originVisible && (allWithLocal.size > visibleLimit || listState.canScrollForward)
-                        }
-                    }
-                }
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = showJumpOrigin,
-                    enter = fadeIn(tween(160)) + slideInVertically(spring(dampingRatio = 0.82f, stiffness = 460f)) { -it / 2 },
-                    exit = fadeOut(tween(130)) + slideOutVertically(tween(130)) { -it / 2 },
-                    modifier = Modifier.align(Alignment.TopCenter).padding(top = workTopBarDp + 4.dp)
-                ) {
-                    Row(
-                        Modifier
-                            .shadow(3.5.dp, CircleShape, clip = false, ambientColor = Color(0x121B2550), spotColor = Color(0x181B2550))
-                            .liquidGlassSurface(
-                                backdrop = workBackdrop,
-                                shape = CircleShape,
-                                cornerRadiusDp = 18.dp,
-                                style = LiquidGlassStyle.ISLAND,
-                                scrollTick = workGlassTick,
-                                contentVersion = workGlassVer
-                            )
-                            .clip(CircleShape)
-                            .clickable {
-                                botView.tickHaptic()
-                                dismissKeyboard()
-                                scope.launch {
-                                    if (visibleLimit < allWithLocal.size) {
-                                        visibleLimit = allWithLocal.size
-                                        withFrameNanos { }
-                                    }
-                                    val totalCnt = listState.layoutInfo.totalItemsCount
-                                    if (totalCnt > 0) {
-                                        val originIdx = totalCnt - 1
-                                        listState.animateScrollToItem(originIdx, 0)
-                                        withFrameNanos { }
-                                        if (listState.canScrollForward) {
-                                            listState.scrollBy(24_000f)
-                                        }
-                                    }
-                                }
-                            }
-                            .padding(start = 9.dp, end = 11.dp, top = 5.5.dp, bottom = 5.5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Icon(
-                            Icons.Default.KeyboardArrowDown,
-                            contentDescription = "查看任务目标",
-                            tint = Brand.Navy,
-                            modifier = Modifier
-                                .size(15.dp)
-                                .graphicsLayer { rotationZ = 180f }
-                        )
-                        Text(
-                            "查看任务目标",
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Brand.Navy,
-                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
-                        )
                     }
                 }
             }
@@ -3912,23 +3832,37 @@ fun IssueScreen(
             }
 
             // Layer 1：顶部极简 4 元素柔幕顶栏（去圆框回归裸图标与纯净柔幕，液态玻璃聚焦底部操作区）
+            val originCardKeyForBar = iss?.id?.let { "task_origin_card_$it" }
+            val showTopOriginStrip by remember(iss?.id, iss?.description, allWithLocal.size, visibleLimit, mentionPanelOpen, loading) {
+                derivedStateOf {
+                    val hasDesc = iss != null && iss.description.isNotBlank()
+                    val visItems = listState.layoutInfo.visibleItemsInfo
+                    if (loading || !hasDesc || mentionPanelOpen || originCardKeyForBar == null || visItems.isEmpty()) {
+                        false
+                    } else {
+                        val visKeys = visItems.mapNotNull { it.key as? String }
+                        val originVisible = originCardKeyForBar in visKeys
+                        !originVisible && (allWithLocal.size > visibleLimit || listState.canScrollForward)
+                    }
+                }
+            }
             Column(
                 Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            0.00f to Brand.CanvasWork,
+                            0.82f to Brand.CanvasWork.copy(alpha = 0.97f),
+                            0.94f to Brand.CanvasWork.copy(alpha = 0.72f),
+                            1.00f to Color.Transparent
+                        )
+                    )
                     .onSizeChanged { workTopBarPx = it.height }
             ) {
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .background(
-                            Brush.verticalGradient(
-                                0.00f to Brand.CanvasWork,
-                                0.78f to Brand.CanvasWork.copy(alpha = 0.96f),
-                                0.92f to Brand.CanvasWork.copy(alpha = 0.68f),
-                                1.00f to Color.Transparent
-                            )
-                        )
                         .statusBarsPadding()
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { dismissKeyboard() }
                         .padding(start = 4.dp, end = 10.dp, top = 6.dp, bottom = 8.dp),
@@ -4107,6 +4041,62 @@ fun IssueScreen(
                             fontWeight = FontWeight.Bold,
                             color = Brand.InkSoft,
                         )
+                    }
+                }
+                androidx.compose.animation.AnimatedVisibility(visible = showTopOriginStrip && iss != null) {
+                    val curIss = iss
+                    if (curIss != null) {
+                        val originExcerpt = remember(curIss.description) {
+                            curIss.description
+                                .replace(Regex("[#*`>\\[\\]()!]"), " ")
+                                .replace(Regex("\\s+"), " ")
+                                .trim()
+                        }
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 14.dp, bottom = 10.dp)
+                        ) {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0xFFF2F4FA))
+                                    .border(0.5.dp, Brand.Border, RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        botView.tickHaptic()
+                                        dismissKeyboard()
+                                        showTopOriginSheet = true
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    if (curIss.isChatShare) "源头" else "目标",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Brand.Navy,
+                                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                                )
+                                Text(
+                                    "· $originExcerpt",
+                                    fontSize = 11.5.sp,
+                                    color = Brand.InkSoft,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    "详情 ↗",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Brand.Navy,
+                                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                                )
+                            }
+                        }
                     }
                 }
                 if (error.isNotEmpty() && allWithLocal.isNotEmpty()) {
@@ -4303,7 +4293,7 @@ fun IssueScreen(
                     squads = invocableSquads.map { MentionTarget("squad", it.id, it.name, it.avatarUrl) },
                     members = allWorkspaceMembers
                         .filter { it.userId.isNotEmpty() && it.userId != myId }
-                        .sortedBy { it.name.lowercase() }
+                        .sortedWith { a, b -> AppState.compareDisplayNames(a.name, b.name) }
                         .map { MentionTarget("member", it.userId, it.name, it.avatarUrl) },
                     includeAll = true,
                     glassBackdrop = workBackdrop,
@@ -4851,6 +4841,8 @@ fun IssueScreen(
                 autoExpandCascade = drawerAutoCascade,
                 onConsumedAutoCascade = { drawerAutoCascade = false },
                 statusUpdatingIds = statusUpdatingIds,
+                onToggleIssueReaction = { emoji -> toggleIssueReaction(emoji) },
+                onOpenIssueEmojiPicker = { emojiPickerTarget = "issue" },
                 onChangeIssueStatus = { targetSt, cascadeKids, suppress ->
                     val targetIssue = drawerIss ?: return@IssueRightDrawer
                     rootView.tickHaptic(strong = targetSt == "done")
@@ -5115,6 +5107,15 @@ fun IssueScreen(
                 onDismiss = { emojiPickerTarget = null }
             )
         }
+
+        if (showTopOriginSheet && iss != null) {
+            TaskOriginDetailSheet(
+                iss = iss,
+                api = api,
+                atts = allAttachments,
+                onDismiss = { showTopOriginSheet = false }
+            )
+        }
     }
 }
 
@@ -5135,6 +5136,7 @@ private fun DrawerGroupCard(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun IssueRightDrawer(
     visible: Boolean,
@@ -5147,6 +5149,8 @@ private fun IssueRightDrawer(
     autoExpandCascade: Boolean = false,
     onConsumedAutoCascade: () -> Unit = {},
     statusUpdatingIds: Set<String> = emptySet(),
+    onToggleIssueReaction: (String) -> Unit = {},
+    onOpenIssueEmojiPicker: () -> Unit = {},
     onChangeIssueStatus: (targetStatus: String, cascadeChildIds: List<String>, suppressRun: Boolean) -> Unit = { _, _, _ -> },
     onQuickCloseChild: (ChildIssueBrief) -> Unit = {},
     onDismiss: () -> Unit,
@@ -5540,7 +5544,7 @@ private fun IssueRightDrawer(
                             }
                         }
 
-                        // 参与者头像墙
+                        // 参与者头像墙（自动折行微胶囊，一眼看全所有人不裁切）
                         if (participants.isNotEmpty()) {
                             Column {
                                 Text(
@@ -5551,26 +5555,31 @@ private fun IssueRightDrawer(
                                     modifier = Modifier.padding(start = 4.dp, bottom = 6.dp)
                                 )
                                 DrawerGroupCard {
-                                    val partScroll = rememberScrollState()
-                                    Row(
+                                    FlowRow(
                                         Modifier
                                             .fillMaxWidth()
-                                            .claimHorizontalGestures(enabled = partScroll.maxValue > 0)
-                                            .horizontalScroll(partScroll)
-                                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                        verticalArrangement = Arrangement.spacedBy(7.dp)
                                     ) {
                                         participants.forEach { p ->
-                                            Column(Modifier.width(52.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                                ActorAvatar(p.type, p.id, p.name, p.avatarUrl, size = 34.dp, badgeSurfaceColor = Color.White)
-                                                Spacer(Modifier.height(5.dp))
+                                            Row(
+                                                Modifier
+                                                    .clip(CircleShape)
+                                                    .background(Color(0xFFF4F6FA))
+                                                    .border(0.6.dp, Brand.Border, CircleShape)
+                                                    .padding(start = 4.dp, end = 10.dp, top = 3.5.dp, bottom = 3.5.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                            ) {
+                                                ActorAvatar(p.type, p.id, p.name, p.avatarUrl, size = 24.dp, badgeSurfaceColor = Color(0xFFF4F6FA))
                                                 Text(
                                                     p.name,
-                                                    fontSize = 10.5.sp,
-                                                    color = Brand.InkSoft,
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = Brand.Ink,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
-                                                    textAlign = TextAlign.Center
                                                 )
                                             }
                                         }
@@ -5597,7 +5606,7 @@ private fun IssueRightDrawer(
                                 }
                             }
                             DrawerGroupCard {
-                                Box(Modifier.fillMaxWidth().padding(14.dp)) {
+                                Column(Modifier.fillMaxWidth().padding(14.dp)) {
                                     if (desc.isBlank()) {
                                         Text("暂无说明", fontSize = 12.5.sp, color = Brand.Subtle)
                                     } else {
@@ -5612,6 +5621,17 @@ private fun IssueRightDrawer(
                                         ) {
                                             SelectionContainer { Markdown(desc, api = api) }
                                         }
+                                    }
+                                    if (iss.reactions.isNotEmpty()) {
+                                        Spacer(Modifier.height(10.dp))
+                                        HorizontalDivider(color = Brand.Border, thickness = 0.5.dp)
+                                        Spacer(Modifier.height(8.dp))
+                                        ReactionBar(
+                                            reactions = iss.reactions,
+                                            myId = myId,
+                                            onToggle = onToggleIssueReaction,
+                                            onOpenPicker = onOpenIssueEmojiPicker
+                                        )
                                     }
                                 }
                             }
@@ -6106,6 +6126,119 @@ private fun CommentItem(
 // 应用内「分享给同事」（在 Multica 站内直接形成消息通知对方）
 // ============================================================
 
+/** 分享弹层公用同事选择器：中文拼音排序、已选置前、≥8 人自动带实时搜索、深靛选中环。 */
+@Composable
+private fun ShareColleagueRow(
+    allMembers: List<Member>,
+    selectedIds: Set<String>,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onToggle: (String) -> Unit,
+    avatarSize: Dp = 36.dp,
+) {
+    val q = query.trim()
+    val displayMembers = remember(allMembers, selectedIds, q) {
+        val sorted = allMembers.sortedWith { a, b ->
+            val sa = a.userId in selectedIds
+            val sb = b.userId in selectedIds
+            if (sa != sb) if (sa) -1 else 1
+            else AppState.compareDisplayNames(a.name, b.name)
+        }
+        if (q.isEmpty()) sorted else sorted.filter { it.name.contains(q, ignoreCase = true) }
+    }
+
+    if (allMembers.size >= 8 || q.isNotEmpty()) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(bottom = 8.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Brand.Surface)
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AppIcons.Search(Brand.Subtle, 14.dp)
+            Spacer(Modifier.width(7.dp))
+            Box(Modifier.weight(1f)) {
+                if (query.isEmpty()) Text("搜同事姓名…", fontSize = 12.5.sp, color = Brand.Subtle)
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    singleLine = true,
+                    textStyle = TextStyle(fontSize = 12.5.sp, color = Brand.Ink),
+                    cursorBrush = SolidColor(Brand.Ink),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            if (query.isNotEmpty()) {
+                Icon(
+                    Icons.Default.Close,
+                    "清空",
+                    tint = Brand.Subtle,
+                    modifier = Modifier.size(14.dp).clickable { onQueryChange("") }
+                )
+            }
+        }
+    }
+
+    if (displayMembers.isEmpty()) {
+        Text("没有匹配的同事", fontSize = 12.sp, color = Brand.Subtle, modifier = Modifier.padding(vertical = 8.dp))
+    } else {
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            displayMembers.forEach { m ->
+                val sel = m.userId in selectedIds
+                Column(
+                    Modifier
+                        .width(56.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onToggle(m.userId) }
+                        .padding(vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box {
+                        Box(
+                            Modifier
+                                .clip(CircleShape)
+                                .border(if (sel) 2.dp else 0.dp, if (sel) Brand.Navy else Color.Transparent, CircleShape)
+                                .padding(2.dp)
+                        ) {
+                            Avatar(m.name, m.avatarUrl, size = avatarSize)
+                        }
+                        if (sel) {
+                            Box(
+                                Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .size(14.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White)
+                                    .padding(1.2.dp)
+                                    .clip(CircleShape)
+                                    .background(Brand.Navy),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                AppIcons.Check(Color.White, 8.dp)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        m.name,
+                        fontSize = 11.sp,
+                        color = if (sel) Brand.Navy else Brand.InkSoft,
+                        fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun InAppShareSheet(
@@ -6129,8 +6262,9 @@ private fun InAppShareSheet(
     val members = remember(membersVer, myId) {
         AppState.members.values
             .filter { it.userId.isNotEmpty() && it.userId != myId }
-            .sortedBy { it.name.lowercase() }
+            .sortedWith { a, b -> AppState.compareDisplayNames(a.name, b.name) }
     }
+    var memberQuery by remember { mutableStateOf("") }
     var selectedIds by remember { mutableStateOf(setOf<String>()) }
     // false = 在当前任务内发引用消息 @同事（不惊动智能体）；true = 转发形成一条新的站内讨论消息发给同事
     var createNewThread by remember { mutableStateOf(false) }
@@ -6213,43 +6347,16 @@ private fun InAppShareSheet(
             if (members.isEmpty()) {
                 Text("暂无可选同事", fontSize = 12.5.sp, color = Brand.Subtle)
             } else {
-                Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    members.forEach { m ->
-                        val sel = m.userId in selectedIds
-                        Column(
-                            Modifier
-                                .width(56.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable {
-                                    selectedIds = if (sel) selectedIds - m.userId else selectedIds + m.userId
-                                }
-                                .padding(vertical = 4.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Box(
-                                Modifier
-                                    .clip(CircleShape)
-                                    .border(if (sel) 2.dp else 0.dp, if (sel) Color(0xFF3370FF) else Color.Transparent, CircleShape)
-                                    .padding(2.dp)
-                            ) {
-                                Avatar(m.name, m.avatarUrl, size = 36.dp)
-                            }
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                m.name,
-                                fontSize = 11.sp,
-                                color = if (sel) Brand.Navy else Brand.InkSoft,
-                                fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.Center
-                            )
-                        }
-                    }
-                }
+                ShareColleagueRow(
+                    allMembers = members,
+                    selectedIds = selectedIds,
+                    query = memberQuery,
+                    onQueryChange = { memberQuery = it },
+                    onToggle = { uid ->
+                        selectedIds = if (uid in selectedIds) selectedIds - uid else selectedIds + uid
+                    },
+                    avatarSize = 36.dp
+                )
             }
 
             Spacer(Modifier.height(12.dp))
@@ -6460,8 +6567,9 @@ fun ShareCollabSheet(
     val members = remember(membersVer, myId) {
         AppState.members.values
             .filter { it.userId.isNotEmpty() && it.userId != myId }
-            .sortedBy { it.name.lowercase() }
+            .sortedWith { a, b -> AppState.compareDisplayNames(a.name, b.name) }
     }
+    var memberQuery by remember { mutableStateOf("") }
     var invitedIds by remember { mutableStateOf(setOf<String>()) }
     var creating by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf("") }
@@ -6551,43 +6659,16 @@ fun ShareCollabSheet(
                         fontWeight = FontWeight.Medium
                     )
                     Spacer(Modifier.height(8.dp))
-                    Row(
-                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        members.forEach { m ->
-                            val sel = m.userId in invitedIds
-                            Column(
-                                Modifier
-                                    .width(54.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable {
-                                        invitedIds = if (sel) invitedIds - m.userId else invitedIds + m.userId
-                                    }
-                                    .padding(vertical = 4.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Box(
-                                    Modifier
-                                        .clip(CircleShape)
-                                        .border(if (sel) 2.dp else 0.dp, if (sel) Color(0xFF3370FF) else Color.Transparent, CircleShape)
-                                        .padding(2.dp)
-                                ) {
-                                    Avatar(m.name, m.avatarUrl, size = 34.dp)
-                                }
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    m.name,
-                                    fontSize = 10.5.sp,
-                                    color = if (sel) Brand.Navy else Brand.InkSoft,
-                                    fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-                        }
-                    }
+                    ShareColleagueRow(
+                        allMembers = members,
+                        selectedIds = invitedIds,
+                        query = memberQuery,
+                        onQueryChange = { memberQuery = it },
+                        onToggle = { uid ->
+                            invitedIds = if (uid in invitedIds) invitedIds - uid else invitedIds + uid
+                        },
+                        avatarSize = 34.dp
+                    )
                 }
 
                 if (focusMsg != null) {
@@ -7252,7 +7333,10 @@ fun CountBadge(n: Int, modifier: Modifier = Modifier, bg: Color = Brand.Navy) {
 private fun TaskOriginStreamCard(
     api: Api,
     iss: IssueBrief,
+    myId: String,
     atts: List<Att> = emptyList(),
+    onToggleReaction: (String) -> Unit = {},
+    onOpenEmojiPicker: () -> Unit = {},
     onBeforeOpenSheet: () -> Unit = {},
 ) {
     val desc = iss.description.trim()
@@ -7384,6 +7468,15 @@ private fun TaskOriginStreamCard(
                 primaryLabel = "展开全部说明",
                 metaLabel = approxCharsLabel(desc.length),
                 onClick = openSheet
+            )
+        }
+        if (iss.reactions.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            ReactionBar(
+                reactions = iss.reactions,
+                myId = myId,
+                onToggle = onToggleReaction,
+                onOpenPicker = onOpenEmojiPicker
             )
         }
     }

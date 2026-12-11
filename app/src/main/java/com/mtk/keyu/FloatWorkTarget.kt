@@ -168,13 +168,13 @@ suspend fun refreshFloatWorkData(
         val blockedDef = async { runCatching { api.issuesByStatus("blocked") }.getOrDefault(emptyList()) }
         val topoDef = async { runCatching { api.recentIssueRefs(100) }.getOrNull() }
         val agentsDef = async {
-            if (AppState.allAgents().isEmpty()) runCatching { api.agents() }.getOrNull() else null
+            runCatching { api.agents(force = false) }.getOrNull()
         }
         val archivedAgentsDef = async {
-            if (!AppState.hasArchivedAgents()) runCatching { api.archivedAgents() }.getOrNull() else null
+            runCatching { api.archivedAgents(force = false) }.getOrNull()
         }
         val squadsDef = async {
-            if (AppState.allSquads().isEmpty()) runCatching { api.squads() }.getOrNull() else null
+            runCatching { api.squads(force = false) }.getOrNull()
         }
         val membersDef = async {
             runCatching { api.members() }.getOrNull()

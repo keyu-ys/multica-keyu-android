@@ -3,7 +3,6 @@ package com.mtk.keyu
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
@@ -23,14 +22,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -120,7 +115,7 @@ private fun serviceTierLabelCn(tierId: String, fallback: String = ""): String = 
     else -> fallback.ifEmpty { tierId }
 }
 
-private fun providerDisplayName(provider: String): String = when (provider.lowercase()) {
+internal fun agentProviderDisplayName(provider: String): String = when (provider.lowercase()) {
     "antigravity" -> "Antigravity"
     "codex" -> "Codex"
     "claude" -> "Claude Code"
@@ -260,6 +255,8 @@ fun AgentSettingsSheet(
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    val prefs = remember { ctx.getSharedPreferences("multica", Context.MODE_PRIVATE) }
+    val scopeKey = remember(api.server, api.slug) { LocalStore.scopeOf(api, prefs) }
 
     val canEdit = agent.isOwner
 
@@ -268,40 +265,44 @@ fun AgentSettingsSheet(
     var draftThinking by remember(agent.id) { mutableStateOf(agent.thinkingLevel) }
     var draftTier by remember(agent.id) { mutableStateOf(agent.serviceTier) }
     var draftConc by remember(agent.id) { mutableIntStateOf(agent.maxConcurrentTasks.coerceIn(1, 50)) }
-    // null 表示保持原状（例如原为指定成员），Boolean 表示切换为 仅自己(false) / 全工作区(true)
-    var draftPermWs by remember(agent.id) {
-        mutableStateOf(
-            when {
-                agent.permissionMode == "private" -> false
-                agent.permissionWorkspaceWide -> true
-                else -> null
-            }
-        )
+    val initialPermMode = remember(agent.id, agent.permissionMode, agent.permissionWorkspaceWide) {
+        when {
+            agent.permissionMode == "private" -> "private"
+            agent.permissionWorkspaceWide -> "workspace"
+            else -> "members"
+        }
     }
-    var permTouched by remember(agent.id) { mutableStateOf(false) }
+    var draftPermMode by remember(agent.id) { mutableStateOf(initialPermMode) }
+    var draftPermMembers by remember(agent.id) { mutableStateOf(agent.permissionMemberIds.toSet()) }
 
-    var modelExpanded by remember(agent.id) { mutableStateOf(false) }
-    var modelQuery by remember(agent.id, draftRuntimeId) { mutableStateOf("") }
-    var customModelOpen by remember(agent.id) { mutableStateOf(false) }
-    var customModelText by remember(agent.id) { mutableStateOf("") }
+    var showModelPicker by remember(agent.id) { mutableStateOf(false) }
+    var showMemberPicker by remember(agent.id) { mutableStateOf(false) }
     var providerSwitchNotice by remember(agent.id) { mutableStateOf(false) }
     var showPromptDialog by remember(agent.id) { mutableStateOf(false) }
 
-    var catalog by remember(draftRuntimeId) {
-        mutableStateOf(AppState.runtimeModelsCache[draftRuntimeId])
+    val modelCacheKey = remember(api.server, api.slug, draftRuntimeId) { "${api.server}|${api.slug}|$draftRuntimeId" }
+    var catalog by remember(modelCacheKey) {
+        mutableStateOf(AppState.runtimeModelsCache[modelCacheKey])
     }
-    var loadingCatalog by remember(draftRuntimeId) { mutableStateOf(false) }
+    var loadingCatalog by remember(modelCacheKey) { mutableStateOf(false) }
     var saving by remember(agent.id) { mutableStateOf(false) }
     var saveError by remember(agent.id) { mutableStateOf("") }
 
-    // 打开时静默刷新运行环境列表（确保同机引擎与在线状态实时）
+    // 打开时静默刷新运行环境列表与工作区成员（确保同机引擎状态与指定成员姓名最新）
     LaunchedEffect(agent.id) {
-        io { api.runtimes() }
-            .onSuccess { onRuntimesRefreshed(it) }
-            .onFailure { if (it is AuthExpired) onAuthExpired() }
+        launch {
+            io { api.runtimes() }
+                .onSuccess { onRuntimesRefreshed(it) }
+                .onFailure { if (it is AuthExpired) onAuthExpired() }
+        }
+        launch {
+            io { api.members() }.onSuccess { m ->
+                if (m.isNotEmpty()) io { LocalStore.saveMembers(scopeKey, m) }
+            }
+        }
     }
 
-    // 拉取当前选中引擎的模型目录（有缓存先显示，无缓存自动探测）
+    // 拉取当前选中引擎的模型目录（有未过期缓存先显示，无缓存或超过 5 分钟自动探测）
     fun loadCatalog(targetRtId: String, force: Boolean) {
         if (targetRtId.isEmpty()) return
         loadingCatalog = true
@@ -323,9 +324,13 @@ fun AgentSettingsSheet(
         }
     }
 
-    LaunchedEffect(draftRuntimeId) {
-        if (draftRuntimeId.isNotEmpty() && AppState.runtimeModelsCache[draftRuntimeId] == null) {
-            loadCatalog(draftRuntimeId, force = false)
+    LaunchedEffect(modelCacheKey) {
+        if (draftRuntimeId.isNotEmpty()) {
+            val cachedAt = AppState.runtimeModelsCacheAt[modelCacheKey] ?: 0L
+            val expired = cachedAt <= 0L || (android.os.SystemClock.elapsedRealtime() - cachedAt) >= 300_000L
+            if (AppState.runtimeModelsCache[modelCacheKey] == null || expired) {
+                loadCatalog(draftRuntimeId, force = false)
+            }
         }
     }
 
@@ -407,16 +412,15 @@ fun AgentSettingsSheet(
         out
     }
 
+    val permChanged = draftPermMode != initialPermMode ||
+        (draftPermMode == "members" && draftPermMembers != agent.permissionMemberIds.toSet())
     val isDirty = canEdit && (
         draftRuntimeId != agent.runtimeId ||
             draftModel != agent.model ||
             draftThinking != agent.thinkingLevel ||
             draftTier != agent.serviceTier ||
             draftConc != agent.maxConcurrentTasks ||
-            (permTouched && draftPermWs != null && (
-                (draftPermWs == false && agent.permissionMode != "private") ||
-                    (draftPermWs == true && !(agent.permissionMode == "public_to" && agent.permissionWorkspaceWide))
-                ))
+            permChanged
         )
 
     fun resetDraft() {
@@ -425,12 +429,8 @@ fun AgentSettingsSheet(
         draftThinking = agent.thinkingLevel
         draftTier = agent.serviceTier
         draftConc = agent.maxConcurrentTasks.coerceIn(1, 50)
-        draftPermWs = when {
-            agent.permissionMode == "private" -> false
-            agent.permissionWorkspaceWide -> true
-            else -> null
-        }
-        permTouched = false
+        draftPermMode = initialPermMode
+        draftPermMembers = agent.permissionMemberIds.toSet()
         providerSwitchNotice = false
         saveError = ""
     }
@@ -443,14 +443,17 @@ fun AgentSettingsSheet(
             draftModel = ""
             draftThinking = ""
             draftTier = ""
-            customModelOpen = false
             providerSwitchNotice = true
-            modelExpanded = true
+            showModelPicker = true
         }
     }
 
     fun applyChanges() {
         if (!canEdit || !isDirty || saving) return
+        if (draftPermMode == "members" && draftPermMembers.isEmpty()) {
+            saveError = "请至少选择 1 位指定成员"
+            return
+        }
         saving = true
         saveError = ""
         scope.launch {
@@ -461,7 +464,8 @@ fun AgentSettingsSheet(
                 val nextThinking = if (draftThinking != agent.thinkingLevel || (rtChanged && agent.thinkingLevel.isNotEmpty())) draftThinking else null
                 val nextTier = if (draftTier != agent.serviceTier || (rtChanged && agent.serviceTier.isNotEmpty())) draftTier else null
                 val nextConc = if (draftConc != agent.maxConcurrentTasks) draftConc else null
-                val nextPerm = if (permTouched && draftPermWs != null) draftPermWs else null
+                val nextPermMode = if (permChanged) draftPermMode else null
+                val nextPermMembers = if (permChanged && draftPermMode == "members") draftPermMembers.toList() else null
 
                 io {
                     api.updateAgent(
@@ -471,11 +475,11 @@ fun AgentSettingsSheet(
                         thinkingLevel = nextThinking,
                         serviceTier = nextTier,
                         maxConcurrentTasks = nextConc,
-                        permissionWorkspaceWide = nextPerm,
+                        permissionMode = nextPermMode,
+                        permissionMemberIds = nextPermMembers,
                     )
                 }.onSuccess { updated ->
-                    // 设置底板仍开着，用系统提示避免被遮罩压暗
-                    Toast.makeText(ctx, "已保存 ${updated.name} 配置", Toast.LENGTH_SHORT).show()
+                    AppState.showToast("已保存 ${updated.name} 配置")
                     onSaved(updated)
                 }.onFailure { e ->
                     if (e is AuthExpired) {
@@ -491,12 +495,18 @@ fun AgentSettingsSheet(
         }
     }
 
-    val selectedModelLabel = remember(draftModel, catalogModels) {
+    val selectedModelDisplay = remember(draftModel, catalogModels) {
         if (draftModel.isEmpty()) {
             val def = catalogModels.firstOrNull { it.isDefault }
-            if (def != null) "跟随默认（${shortModelName(def.id)}）" else "跟随默认"
+            if (def != null) {
+                val (t, s) = splitProviderAndModel(def.id, def.label, def.provider)
+                "跟随默认（$t）" to s
+            } else {
+                "跟随默认" to ""
+            }
         } else {
-            catalogModels.firstOrNull { it.id == draftModel }?.label?.ifEmpty { draftModel } ?: draftModel
+            val opt = catalogModels.firstOrNull { it.id == draftModel }
+            splitProviderAndModel(draftModel, opt?.label.orEmpty(), opt?.provider.orEmpty())
         }
     }
 
@@ -614,13 +624,13 @@ fun AgentSettingsSheet(
                         else -> AmberDot
                     }
                     val shortRtName = currentRuntime?.let {
-                        providerDisplayName(it.provider).ifEmpty { it.name }
+                        agentProviderDisplayName(it.provider).ifEmpty { it.name }
                     }.orEmpty()
                     val statusText = when {
                         !agent.runtimeBound || draftRuntimeId.isEmpty() -> "未绑定运行环境"
                         currentRuntime == null -> "运行环境加载中"
-                        currentRuntime.isOnline -> "$shortRtName · 在线"
-                        else -> "$shortRtName · 离线"
+                        currentRuntime.isOnline -> "${agentProviderDisplayName(currentRuntime.provider).ifEmpty { currentRuntime.name }} · 在线"
+                        else -> "${agentProviderDisplayName(currentRuntime.provider).ifEmpty { currentRuntime.name }} · 离线"
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(6.5.dp).clip(CircleShape).background(statusDot))
@@ -678,7 +688,7 @@ fun AgentSettingsSheet(
                         bg = Brand.LavenderSoft,
                         border = Color(0xFFDCE2F2),
                         tint = Brand.Navy,
-                        text = "已切换到 ${providerDisplayName(provider)}，可选择具体模型或直接使用默认模型"
+                        text = "已切换到 ${agentProviderDisplayName(provider)}，可选择具体模型或直接使用默认模型"
                     )
                 }
 
@@ -735,7 +745,7 @@ fun AgentSettingsSheet(
                             Text("服务商", fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = Brand.Ink, maxLines = 1, softWrap = false)
                             Spacer(Modifier.width(10.dp))
                             Text(
-                                "${providerDisplayName(currentRuntime.provider)} · ${currentRuntime.hostLabel.ifEmpty { currentRuntime.name }}",
+                                "${agentProviderDisplayName(currentRuntime.provider)} · ${currentRuntime.hostLabel.ifEmpty { currentRuntime.name }}",
                                 fontSize = 12.5.sp,
                                 color = Brand.Muted,
                                 maxLines = 1,
@@ -747,11 +757,11 @@ fun AgentSettingsSheet(
                         CardDivider()
                     }
 
-                    // 1. 模型行
+                    // 1. 模型行（主副分层直出短名，点击弹 65% 全宽模型选择器）
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .pressOutset { modelExpanded = !modelExpanded }
+                            .pressOutset { showModelPicker = true }
                             .padding(vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -762,218 +772,32 @@ fun AgentSettingsSheet(
                             CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.6.dp, color = Brand.Navy)
                             Spacer(Modifier.width(6.dp))
                         }
-                        Text(
-                            selectedModelLabel,
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = Brand.Navy,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.End,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Spacer(Modifier.width(2.dp))
-                        Icon(
-                            if (modelExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                            null,
-                            tint = Brand.Subtle,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-
-                    AnimatedVisibility(
-                        visible = modelExpanded,
-                        enter = expandVertically() + fadeIn(),
-                        exit = shrinkVertically() + fadeOut()
-                    ) {
-                        Column(Modifier.padding(top = 12.dp)) {
-                            Row(
-                                Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
+                        Column(
+                            Modifier.weight(1f),
+                            horizontalAlignment = Alignment.End
+                        ) {
+                            Text(
+                                selectedModelDisplay.first,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Brand.Navy,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.End
+                            )
+                            if (selectedModelDisplay.second.isNotEmpty()) {
                                 Text(
-                                    when {
-                                        loadingCatalog -> "正在从运行环境拉取模型目录…"
-                                        catalog?.supported == false -> "当前引擎由本地配置托管模型"
-                                        catalogModels.isNotEmpty() -> "共 ${catalogModels.size} 个可用模型"
-                                        !catalog?.error.isNullOrEmpty() -> "未获取到在线目录，可手动填写"
-                                        else -> "可选模型"
-                                    },
-                                    fontSize = 11.5.sp,
-                                    color = Brand.Muted
+                                    selectedModelDisplay.second,
+                                    fontSize = 11.sp,
+                                    color = Brand.Subtle,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.End
                                 )
-                                if (draftRuntimeId.isNotEmpty()) {
-                                    Text(
-                                        if (loadingCatalog) "刷新中" else "刷新目录",
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = if (loadingCatalog) Brand.Subtle else Brand.Navy,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(7.dp))
-                                            .clickable(enabled = !loadingCatalog) { loadCatalog(draftRuntimeId, force = true) }
-                                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
-
-                            if (catalogModels.size >= 8) {
-                                Row(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .padding(bottom = 8.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(Brand.Surface)
-                                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    AppIcons.Search(Brand.Subtle, 14.dp)
-                                    Spacer(Modifier.width(7.dp))
-                                    Box(Modifier.weight(1f)) {
-                                        if (modelQuery.isEmpty()) Text("筛选模型…", fontSize = 12.5.sp, color = Brand.Subtle)
-                                        BasicTextField(
-                                            value = modelQuery,
-                                            onValueChange = { modelQuery = it },
-                                            singleLine = true,
-                                            textStyle = TextStyle(fontSize = 12.5.sp, color = Brand.Ink),
-                                            cursorBrush = SolidColor(Brand.Ink),
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                    }
-                                    if (modelQuery.isNotEmpty()) {
-                                        Icon(Icons.Default.Close, "清空", tint = Brand.Subtle, modifier = Modifier.pressOutset(5.dp, 5.dp, CircleShape) { modelQuery = "" }.size(14.dp))
-                                    }
-                                }
-                            }
-
-                            Column(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(max = 288.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(Brand.SurfaceAlt)
-                                    .border(0.6.dp, Brand.Border, RoundedCornerShape(12.dp))
-                                    .verticalScroll(rememberScrollState())
-                            ) {
-                                val mq = modelQuery.trim()
-                                if (mq.isEmpty()) {
-                                    val defModel = catalogModels.firstOrNull { it.isDefault }
-                                    ModelRadioRow(
-                                        title = "跟随运行环境默认",
-                                        subtitle = defModel?.let { "当前默认：${it.id}" } ?: "不指定模型，交由运行环境决定",
-                                        selected = draftModel.isEmpty(),
-                                        enabled = canEdit,
-                                        badge = null,
-                                        onClick = {
-                                            draftModel = ""
-                                            providerSwitchNotice = false
-                                            modelExpanded = false
-                                        }
-                                    )
-                                }
-
-                                val displayModels = remember(catalogModels, draftModel, mq) {
-                                    val base = if (draftModel.isNotEmpty() && catalogModels.none { it.id == draftModel }) {
-                                        listOf(RuntimeModelOption(draftModel, draftModel)) + catalogModels
-                                    } else catalogModels
-                                    if (mq.isEmpty()) base else base.filter {
-                                        it.id.contains(mq, ignoreCase = true) || it.label.contains(mq, ignoreCase = true)
-                                    }
-                                }
-                                displayModels.forEachIndexed { idx, m ->
-                                    if (mq.isEmpty() || idx > 0) {
-                                        HorizontalDivider(color = Brand.Border, thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 12.dp))
-                                    }
-                                    ModelRadioRow(
-                                        title = m.label.ifEmpty { m.id },
-                                        subtitle = if (m.label.isNotEmpty() && !m.label.equals(m.id, ignoreCase = true)) m.id else "",
-                                        selected = draftModel == m.id,
-                                        enabled = canEdit,
-                                        badge = if (m.isDefault) "默认" else null,
-                                        onClick = {
-                                            draftModel = m.id
-                                            providerSwitchNotice = false
-                                            if (m.thinkingLevels.isNotEmpty() && draftThinking.isNotEmpty() &&
-                                                m.thinkingLevels.none { it.value == draftThinking }
-                                            ) {
-                                                draftThinking = ""
-                                            }
-                                            if (m.thinkingLevels.isEmpty() && catalog?.status == "completed" && draftThinking.isNotEmpty()) {
-                                                draftThinking = ""
-                                            }
-                                            modelExpanded = false
-                                        }
-                                    )
-                                }
-
-                                if (canEdit) {
-                                    HorizontalDivider(color = Brand.Border, thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 12.dp))
-                                    if (!customModelOpen) {
-                                        Row(
-                                            Modifier
-                                                .fillMaxWidth()
-                                                .clickable {
-                                                    customModelText = draftModel
-                                                    customModelOpen = true
-                                                }
-                                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Text("手动输入模型 ID", fontSize = 13.sp, color = Brand.Navy, fontWeight = FontWeight.Medium)
-                                            AppIcons.ChevronRight(Brand.Subtle, 15.dp)
-                                        }
-                                    } else {
-                                        Row(
-                                            Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Box(
-                                                Modifier
-                                                    .weight(1f)
-                                                    .height(36.dp)
-                                                    .clip(RoundedCornerShape(9.dp))
-                                                    .background(Color.White)
-                                                    .border(0.7.dp, Brand.Border, RoundedCornerShape(9.dp))
-                                                    .padding(horizontal = 10.dp),
-                                                contentAlignment = Alignment.CenterStart
-                                            ) {
-                                                if (customModelText.isEmpty()) {
-                                                    Text("输入模型 ID，留空即跟随默认", fontSize = 12.5.sp, color = Brand.Subtle)
-                                                }
-                                                BasicTextField(
-                                                    value = customModelText,
-                                                    onValueChange = { customModelText = it.trim() },
-                                                    singleLine = true,
-                                                    textStyle = TextStyle(fontSize = 13.sp, color = Brand.Ink, fontFamily = FontFamily.Monospace),
-                                                    cursorBrush = SolidColor(Brand.Ink),
-                                                    modifier = Modifier.fillMaxWidth()
-                                                )
-                                            }
-                                            Text(
-                                                "确定",
-                                                fontSize = 12.5.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = Color.White,
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(9.dp))
-                                                    .background(Brand.Ink)
-                                                    .clickable {
-                                                        draftModel = customModelText.trim()
-                                                        customModelOpen = false
-                                                        providerSwitchNotice = false
-                                                        modelExpanded = false
-                                                    }
-                                                    .padding(horizontal = 12.dp, vertical = 8.dp)
-                                            )
-                                        }
-                                    }
-                                }
                             }
                         }
+                        Spacer(Modifier.width(4.dp))
+                        AppIcons.ChevronRight(Brand.Subtle, 15.dp)
                     }
 
                     // 2. 思考深度（按引擎/模型能力动态显隐）
@@ -1150,10 +974,10 @@ fun AgentSettingsSheet(
                         }
                     }
 
-                    // 5. 调用权限
+                    // 5. 调用权限（完整 3 态：仅自己 / 指定成员 / 全工作区，支持指定成员勾选）
                     CardDivider()
-                    if (canEdit && draftPermWs == null) {
-                        // 3 态（含「指定成员」）自动折行全宽展示，避免窄抽屉挤压左侧标题
+                    val membersVer = AppState.membersVersion.intValue
+                    if (canEdit) {
                         Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
                             Row(
                                 Modifier.fillMaxWidth(),
@@ -1161,49 +985,108 @@ fun AgentSettingsSheet(
                             ) {
                                 RowLead { AppIcons.ShieldCheck(Brand.InkSoft, ROW_ICON) }
                                 Text("调用权限", fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = Brand.Ink, modifier = Modifier.weight(1f))
-                                Text("指定成员", fontSize = 12.sp, color = Brand.Muted)
+                                Text(
+                                    when (draftPermMode) {
+                                        "private" -> "仅自己"
+                                        "workspace" -> "全工作区"
+                                        else -> if (draftPermMembers.isEmpty()) "待选成员" else "已选 ${draftPermMembers.size} 人"
+                                    },
+                                    fontSize = 12.sp,
+                                    color = Brand.Muted
+                                )
                             }
                             SegmentedTrack(
                                 items = listOf("private" to "仅自己", "members" to "指定成员", "workspace" to "全工作区"),
-                                selectedKey = "members",
+                                selectedKey = draftPermMode,
                                 enabled = true,
                                 onSelect = { key ->
-                                    when (key) {
-                                        "private" -> { draftPermWs = false; permTouched = true }
-                                        "workspace" -> { draftPermWs = true; permTouched = true }
+                                    draftPermMode = key
+                                    saveError = ""
+                                    if (key == "members" && draftPermMembers.isEmpty()) {
+                                        showMemberPicker = true
                                     }
                                 }
                             )
+                            if (draftPermMode == "members") {
+                                val resolvedList = remember(draftPermMembers, membersVer) {
+                                    draftPermMembers.map { uid ->
+                                        uid to (AppState.members[uid]?.name?.trim().orEmpty().ifEmpty { uid.take(6) })
+                                    }.sortedWith { a, b -> AppState.compareDisplayNames(a.second, b.second) }
+                                }
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    resolvedList.forEach { (uid, uname) ->
+                                        Row(
+                                            Modifier
+                                                .clip(CircleShape)
+                                                .background(Brand.LavenderSoft)
+                                                .border(0.6.dp, Brand.Navy.copy(alpha = 0.25f), CircleShape)
+                                                .clickable {
+                                                    draftPermMembers = draftPermMembers - uid
+                                                    saveError = ""
+                                                }
+                                                .padding(horizontal = 9.dp, vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Text(uname, fontSize = 11.5.sp, color = Brand.Navy, fontWeight = FontWeight.Medium)
+                                            Icon(Icons.Default.Close, "移除", tint = Brand.Navy.copy(alpha = 0.7f), modifier = Modifier.size(11.dp))
+                                        }
+                                    }
+                                    Row(
+                                        Modifier
+                                            .clip(CircleShape)
+                                            .background(Brand.Surface)
+                                            .border(0.6.dp, Brand.Border, CircleShape)
+                                            .clickable { showMemberPicker = true }
+                                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("+ 选择成员", fontSize = 11.5.sp, color = Brand.InkSoft, fontWeight = FontWeight.Medium)
+                                    }
+                                }
+                            }
                         }
                     } else {
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RowLead { AppIcons.ShieldCheck(Brand.InkSoft, ROW_ICON) }
-                            Text("调用权限", fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = Brand.Ink, modifier = Modifier.weight(1f))
-                            if (canEdit) {
-                                val permKey = if (draftPermWs == true) "workspace" else "private"
-                                Box(Modifier.width(142.dp)) {
-                                    SegmentedTrack(
-                                        items = listOf("private" to "仅自己", "workspace" to "全工作区"),
-                                        selectedKey = permKey,
-                                        enabled = true,
-                                        onSelect = { key ->
-                                            when (key) {
-                                                "private" -> { draftPermWs = false; permTouched = true }
-                                                "workspace" -> { draftPermWs = true; permTouched = true }
-                                            }
-                                        }
-                                    )
-                                }
-                            } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RowLead { AppIcons.ShieldCheck(Brand.InkSoft, ROW_ICON) }
+                                Text("调用权限", fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = Brand.Ink, modifier = Modifier.weight(1f))
                                 val label = when {
                                     agent.permissionMode == "private" -> "仅拥有者"
                                     agent.permissionWorkspaceWide -> "全工作区"
                                     else -> "指定成员"
                                 }
                                 Text(label, fontSize = 13.5.sp, color = Brand.Muted, fontWeight = FontWeight.Medium)
+                            }
+                            if (agent.permissionMode != "private" && !agent.permissionWorkspaceWide && agent.permissionMemberIds.isNotEmpty()) {
+                                val names = remember(agent.permissionMemberIds, membersVer) {
+                                    agent.permissionMemberIds.map { uid ->
+                                        AppState.members[uid]?.name?.trim().orEmpty().ifEmpty { uid.take(6) }
+                                    }.sortedWith { a, b -> AppState.compareDisplayNames(a, b) }
+                                }
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    names.forEach { uname ->
+                                        Text(
+                                            uname,
+                                            fontSize = 11.5.sp,
+                                            color = Brand.InkSoft,
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(Brand.Surface)
+                                                .border(0.6.dp, Brand.Border, CircleShape)
+                                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -1290,7 +1173,52 @@ fun AgentSettingsSheet(
                 }
             }
             }
+            MicroToastHost()
         }
+    }
+
+    if (showModelPicker) {
+        ModelPickerSheet(
+            provider = provider,
+            catalog = catalog,
+            catalogModels = catalogModels,
+            loadingCatalog = loadingCatalog,
+            draftModel = draftModel,
+            canEdit = canEdit,
+            canRefresh = draftRuntimeId.isNotEmpty(),
+            onRefresh = { loadCatalog(draftRuntimeId, force = true) },
+            onSelectModel = { pickedId ->
+                draftModel = pickedId
+                providerSwitchNotice = false
+                if (pickedId.isNotEmpty()) {
+                    val m = catalogModels.firstOrNull { it.id == pickedId }
+                    if (m != null && m.thinkingLevels.isNotEmpty() && draftThinking.isNotEmpty() &&
+                        m.thinkingLevels.none { it.value == draftThinking }
+                    ) {
+                        draftThinking = ""
+                    } else if (m != null && m.thinkingLevels.isEmpty() && catalog?.status == "completed" && draftThinking.isNotEmpty()) {
+                        draftThinking = ""
+                    }
+                }
+                showModelPicker = false
+            },
+            onDismiss = { showModelPicker = false }
+        )
+    }
+
+    if (showMemberPicker) {
+        MemberMultiPickerSheet(
+            api = api,
+            scopeKey = scopeKey,
+            ownerUserId = agent.ownerId,
+            initialSelectedIds = draftPermMembers,
+            onConfirm = { picked ->
+                draftPermMembers = picked
+                saveError = ""
+                showMemberPicker = false
+            },
+            onDismiss = { showMemberPicker = false }
+        )
     }
 
     if (showPromptDialog) {
@@ -1479,72 +1407,6 @@ private fun MicroTag(text: String, bg: Color, fg: Color) {
     )
 }
 
-@Composable
-private fun ModelRadioRow(
-    title: String,
-    subtitle: String,
-    selected: Boolean,
-    enabled: Boolean,
-    badge: String?,
-    onClick: () -> Unit,
-) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .background(if (selected) Brand.LavenderSoft else Color.Transparent)
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    title,
-                    fontSize = 13.5.sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (selected) Brand.Navy else Brand.Ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                if (!badge.isNullOrEmpty()) {
-                    Spacer(Modifier.width(6.dp))
-                    MicroTag(badge, Color.White, Brand.Muted)
-                }
-            }
-            if (subtitle.isNotEmpty()) {
-                Spacer(Modifier.height(1.dp))
-                Text(
-                    subtitle,
-                    fontSize = 11.5.sp,
-                    color = Brand.Subtle,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-        Spacer(Modifier.width(8.dp))
-        if (selected) {
-            Box(
-                Modifier
-                    .size(18.dp)
-                    .clip(CircleShape)
-                    .background(Brand.Ink),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Default.Check, null, tint = Color.White, modifier = Modifier.size(12.dp))
-            }
-        } else {
-            Box(
-                Modifier
-                    .size(18.dp)
-                    .border(1.2.dp, Color(0xFFCFD4DF), CircleShape)
-            )
-        }
-    }
-}
-
-/** 精致 iOS/Linear 风格柔和分段条：纯白实色块随弹簧阻尼丝滑滑动并附轻机械触觉。 */
 @Composable
 private fun SegmentedTrack(
     items: List<Pair<String, String>>,

@@ -105,10 +105,10 @@ object Brand {
     val PrimaryActionSpot = Color(0x361A2347)
 }
 
-/** 清晰高对比的文本选中样式：通透浅蓝底 + 亮蓝水滴手柄，避免默认黑色主色 40% 透明叠在黑字上发灰发虚。 */
+/** 清晰高对比的文本选中样式：冷靛浅底 + 深靛水滴手柄，与全站素纸微霜体系一致。 */
 private val BrandSelectionColors = TextSelectionColors(
-    handleColor = Color(0xFF3370FF),
-    backgroundColor = Color(0x3D3370FF)
+    handleColor = Brand.Navy,
+    backgroundColor = Brand.Navy.copy(alpha = 0.22f)
 )
 
 @Composable

@@ -517,6 +517,7 @@ fun ChatHome(
     var waiting by remember { mutableStateOf(false) }
     var showAgentSheet by remember { mutableStateOf(false) }
     var settingsAgentId by remember { mutableStateOf<String?>(null) }
+    var reopenAgentSheetAfterSettings by remember { mutableStateOf(false) }
     var shareCollabReq by remember { mutableStateOf<Pair<Boolean, Msg?>?>(null) }
     // 本会话里我发起的分享：本地缓存首帧即画，后台再与服务端对齐（跨设备一致）
     var chatShares by remember(sessionId) { mutableStateOf(LocalStore.loadChatShares(sessionId)) }
@@ -2132,6 +2133,7 @@ fun ChatHome(
                             naked = true,
                             onClick = {
                                 dismissKeyboard()
+                                reopenAgentSheetAfterSettings = false
                                 settingsAgentId = currentAgent.id
                             }
                         )
@@ -2353,7 +2355,7 @@ fun ChatHome(
                 val chatMentionMembers = remember(membersVer, myUserId) {
                     AppState.members.values
                         .filter { it.userId.isNotEmpty() && it.userId != myUserId }
-                        .sortedBy { it.name.lowercase() }
+                        .sortedWith { a, b -> AppState.compareDisplayNames(a.name, b.name) }
                         .map { m -> MentionTarget("member", m.userId, m.name, m.avatarUrl) }
                 }
                 val allKnownChatTargets = remember(agents, agentsVer, squadsVer, membersVer) {
@@ -3424,6 +3426,7 @@ fun ChatHome(
                                     .background(if (sel) Color.White else Brand.Surface)
                                     .border(0.6.dp, Brand.Border, RoundedCornerShape(10.dp))
                                     .clickable {
+                                        reopenAgentSheetAfterSettings = true
                                         showAgentSheet = false
                                         settingsAgentId = a.id
                                     },
@@ -3449,7 +3452,13 @@ fun ChatHome(
                 api = api,
                 agent = targetAgent,
                 runtimes = runtimes,
-                onDismiss = { settingsAgentId = null },
+                onDismiss = {
+                    settingsAgentId = null
+                    if (reopenAgentSheetAfterSettings) {
+                        reopenAgentSheetAfterSettings = false
+                        showAgentSheet = true
+                    }
+                },
                 onSaved = { updated ->
                     val nextList = agents.map { if (it.id == updated.id) updated else it }
                     agents = nextList

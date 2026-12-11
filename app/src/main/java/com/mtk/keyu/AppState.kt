@@ -107,6 +107,13 @@ object AppState {
         }
     }
 
+    private val zhCollator: java.text.Collator by lazy {
+        java.text.Collator.getInstance(java.util.Locale.CHINA).apply {
+            strength = java.text.Collator.PRIMARY
+        }
+    }
+    fun compareDisplayNames(a: String, b: String): Int = zhCollator.compare(a.trim(), b.trim())
+
     fun updateMembers(map: Map<String, Member>) {
         if (map.isEmpty()) return
         members.putAll(map)
@@ -343,7 +350,38 @@ object AppState {
     private val runtimeMap = linkedMapOf<String, AgentRuntime>()
     val runtimesVersion = mutableIntStateOf(0)
     val runtimeModelsCache = java.util.concurrent.ConcurrentHashMap<String, RuntimeModelCatalog>()
+    val runtimeModelsCacheAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
     val runtimeRateLimitsCache = java.util.concurrent.ConcurrentHashMap<String, RuntimeRateLimitSnapshot>()
+
+    fun clearAccountCaches() {
+        members.clear()
+        synchronized(agentMap) { agentMap.clear() }
+        archivedAgentMap.clear()
+        synchronized(squadMap) { squadMap.clear() }
+        synchronized(runtimeMap) { runtimeMap.clear() }
+        runtimeModelsCache.clear()
+        runtimeModelsCacheAt.clear()
+        runtimeRateLimitsCache.clear()
+        synchronized(sessionsLock) {
+            sessionsSnapshot = emptyList()
+            sessionsSynced = false
+            recentlyArchivedSessionAt.clear()
+            recentlyCreatedSessions.clear()
+            recentlyRenamedSession.clear()
+        }
+        myUserId = ""
+        onMain {
+            sessions.clear()
+            runningTasks.clear()
+            meProfile.value = null
+            workspaceIssuePrefix.value = ""
+            membersVersion.intValue++
+            agentsVersion.intValue++
+            squadsVersion.intValue++
+            runtimesVersion.intValue++
+            notifyBubble()
+        }
+    }
     fun updateRuntimes(list: List<AgentRuntime>) {
         synchronized(runtimeMap) {
             runtimeMap.clear()

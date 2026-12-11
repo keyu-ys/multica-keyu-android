@@ -58,6 +58,7 @@ data class Agent(
     val maxConcurrentTasks: Int = 6,
     val permissionMode: String = "private",
     val permissionWorkspaceWide: Boolean = false,
+    val permissionMemberIds: List<String> = emptyList(),
     val instructions: String = "",
     val skills: List<AgentSkillRef> = emptyList(),
 )
@@ -325,11 +326,16 @@ class Api(private val prefs: SharedPreferences) {
         }
         val targets = o.optJSONArray("invocation_targets")
         var wsWide = false
+        val permMemberIds = mutableListOf<String>()
         if (targets != null) {
             for (i in 0 until targets.length()) {
-                if (targets.optJSONObject(i)?.optString("target_type")?.trim() == "workspace") {
+                val t = targets.optJSONObject(i) ?: continue
+                val tt = t.str("target_type").trim()
+                if (tt == "workspace") {
                     wsWide = true
-                    break
+                } else if (tt == "member") {
+                    val tid = t.str("target_id").trim()
+                    if (tid.isNotEmpty()) permMemberIds += tid
                 }
             }
         }
@@ -352,7 +358,7 @@ class Api(private val prefs: SharedPreferences) {
         val rtId = o.str("runtime_id").trim()
         val rtBound = if (o.has("runtime_bound")) o.optBoolean("runtime_bound", rtId.isNotEmpty()) else rtId.isNotEmpty()
         return Agent(
-            id = o.getString("id"),
+            id = o.str("id").trim(),
             name = o.str("name"),
             desc = desc,
             status = o.str("status"),
@@ -369,6 +375,7 @@ class Api(private val prefs: SharedPreferences) {
             maxConcurrentTasks = o.optInt("max_concurrent_tasks", 6).coerceIn(1, 50),
             permissionMode = permMode,
             permissionWorkspaceWide = wsWide,
+            permissionMemberIds = permMemberIds.distinct(),
             instructions = o.str("instructions"),
             skills = skills,
         )
@@ -384,14 +391,27 @@ class Api(private val prefs: SharedPreferences) {
         return myId
     }
 
-    fun agents(): List<Agent> {
+    @Volatile private var lastAgentsFetchAt: Long = 0L
+    @Volatile private var lastAgentsFetchScope: String = ""
+    @Volatile private var lastArchivedFetchAt: Long = 0L
+    @Volatile private var lastArchivedFetchScope: String = ""
+    @Volatile private var lastSquadsFetchAt: Long = 0L
+    @Volatile private var lastSquadsFetchScope: String = ""
+
+    fun agents(force: Boolean = true): List<Agent> {
+        val scope = "$server|$slug"
+        val now = android.os.SystemClock.elapsedRealtime()
+        val cached = AppState.allAgents()
+        if (!force && lastAgentsFetchScope == scope && lastAgentsFetchAt > 0L && (now - lastAgentsFetchAt) < 60_000L && cached.isNotEmpty()) {
+            return cached
+        }
         val myId = ensureMyUserId()
         val raw = call("/api/agents")
         val arr = if (raw.trimStart().startsWith("[")) JSONArray(raw) else JSONObject(raw).optJSONArray("agents") ?: JSONArray()
         val archived = HashMap<String, Triple<String, String, String>>()
         val active = mutableListOf<Agent>()
         for (i in 0 until arr.length()) {
-            val o = arr.getJSONObject(i)
+            val o = arr.optJSONObject(i) ?: continue
             val isArch = !o.isNull("archived_at") && o.optString("archived_at").isNotEmpty()
             if (isArch) {
                 val id = o.str("id").trim()
@@ -400,15 +420,23 @@ class Api(private val prefs: SharedPreferences) {
                     archived[id] = Triple(name, o.str("avatar_url"), o.str("owner_id").trim())
                 }
             } else {
-                active += parseAgent(o, myId)
+                val parsed = parseAgent(o, myId)
+                if (parsed.id.isNotEmpty()) active += parsed
             }
         }
         if (archived.isNotEmpty()) AppState.updateArchivedAgents(archived)
+        lastAgentsFetchAt = now
+        lastAgentsFetchScope = scope
         return active.also { AppState.updateAgents(it) }
     }
 
     /** 拉取含已归档在内的智能体名称/头像/所属人映射，防止历史/总单发起者退化或丢失归属。 */
-    fun archivedAgents(): Map<String, Triple<String, String, String>> = runCatching {
+    fun archivedAgents(force: Boolean = true): Map<String, Triple<String, String, String>> = runCatching {
+        val scope = "$server|$slug"
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!force && lastArchivedFetchScope == scope && lastArchivedFetchAt > 0L && (now - lastArchivedFetchAt) < 60_000L && AppState.hasArchivedAgents()) {
+            return@runCatching emptyMap()
+        }
         val raw = call("/api/agents?include_archived=true")
         val arr = if (raw.trimStart().startsWith("[")) JSONArray(raw) else JSONObject(raw).optJSONArray("agents") ?: JSONArray()
         val map = HashMap<String, Triple<String, String, String>>()
@@ -420,7 +448,11 @@ class Api(private val prefs: SharedPreferences) {
                 map[id] = Triple(name, o.str("avatar_url"), o.str("owner_id").trim())
             }
         }
-        if (map.isNotEmpty()) AppState.updateArchivedAgents(map)
+        if (map.isNotEmpty()) {
+            AppState.updateArchivedAgents(map)
+            lastArchivedFetchAt = now
+            lastArchivedFetchScope = scope
+        }
         map
     }.getOrDefault(emptyMap())
 
@@ -521,8 +553,17 @@ class Api(private val prefs: SharedPreferences) {
         )
     }
 
-    /** 拉取运行环境可用模型目录（命中服务端缓存时秒回，未命中则短轮询 daemon 发现结果）。 */
+    /** 拉取运行环境可用模型目录（按工作区隔离 + 5 分钟 TTL；未命中或过期时自动探测 daemon）。 */
     fun runtimeModels(runtimeId: String, force: Boolean = false): RuntimeModelCatalog {
+        val cacheKey = "$server|$slug|$runtimeId"
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!force) {
+            val cached = AppState.runtimeModelsCache[cacheKey]
+            val cachedAt = AppState.runtimeModelsCacheAt[cacheKey] ?: 0L
+            if (cached != null && cachedAt > 0L && (now - cachedAt) < 300_000L) {
+                return cached
+            }
+        }
         val q = if (force) "?force=true" else ""
         var obj = JSONObject(call("/api/runtimes/$runtimeId/models$q", "POST"))
         var catalog = parseModelCatalog(runtimeId, obj)
@@ -535,7 +576,8 @@ class Api(private val prefs: SharedPreferences) {
             attempts++
         }
         if (catalog.status == "completed") {
-            AppState.runtimeModelsCache[runtimeId] = catalog
+            AppState.runtimeModelsCache[cacheKey] = catalog
+            AppState.runtimeModelsCacheAt[cacheKey] = android.os.SystemClock.elapsedRealtime()
         }
         return catalog
     }
@@ -592,7 +634,8 @@ class Api(private val prefs: SharedPreferences) {
         thinkingLevel: String? = null,
         serviceTier: String? = null,
         maxConcurrentTasks: Int? = null,
-        permissionWorkspaceWide: Boolean? = null,
+        permissionMode: String? = null,
+        permissionMemberIds: List<String>? = null,
     ): Agent {
         val body = JSONObject()
         if (runtimeId != null) body.put("runtime_id", runtimeId)
@@ -600,13 +643,26 @@ class Api(private val prefs: SharedPreferences) {
         if (thinkingLevel != null) body.put("thinking_level", thinkingLevel)
         if (serviceTier != null) body.put("service_tier", serviceTier)
         if (maxConcurrentTasks != null) body.put("max_concurrent_tasks", maxConcurrentTasks.coerceIn(1, 50))
-        if (permissionWorkspaceWide != null) {
-            if (permissionWorkspaceWide) {
-                body.put("permission_mode", "public_to")
-                body.put("invocation_targets", JSONArray().put(JSONObject().put("target_type", "workspace")))
-            } else {
+        when (permissionMode) {
+            "private" -> {
                 body.put("permission_mode", "private")
                 body.put("invocation_targets", JSONArray())
+            }
+            "workspace" -> {
+                body.put("permission_mode", "public_to")
+                body.put("invocation_targets", JSONArray().put(JSONObject().put("target_type", "workspace")))
+            }
+            "members" -> {
+                body.put("permission_mode", "public_to")
+                val arr = JSONArray()
+                permissionMemberIds.orEmpty()
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .distinct()
+                    .forEach { uid ->
+                        arr.put(JSONObject().put("target_type", "member").put("target_id", uid))
+                    }
+                body.put("invocation_targets", arr)
             }
         }
         val myId = ensureMyUserId()
@@ -633,21 +689,23 @@ class Api(private val prefs: SharedPreferences) {
     fun sessions(): List<Session> {
         val raw = call("/api/chat/sessions?status=active")
         val arr = if (raw.trimStart().startsWith("[")) JSONArray(raw) else JSONObject(raw).optJSONArray("sessions") ?: JSONArray()
-        return (0 until arr.length()).map { arr.getJSONObject(it) }
-            .filter { isSessionJsonActive(it) }
-            .map {
-                val last = it.optJSONObject("last_message")
-                Session(
-                    id = it.getString("id"),
-                    agentId = it.optString("agent_id"),
-                    title = it.optString("title"),
-                    updatedAt = last?.optString("created_at")?.takeIf { s -> s.isNotEmpty() } ?: it.optString("updated_at"),
-                    unread = it.optBoolean("has_unread"),
-                    pinned = it.optBoolean("pinned"),
-                    lastRole = last?.optString("role").orEmpty(),
-                    lastContent = last?.optString("content").orEmpty(),
-                )
-            }.sortedWith(compareByDescending<Session> { it.pinned }.thenByDescending { it.updatedAt })
+        return (0 until arr.length()).mapNotNull { idx ->
+            val it = arr.optJSONObject(idx) ?: return@mapNotNull null
+            if (!isSessionJsonActive(it)) return@mapNotNull null
+            val sid = it.str("id").trim()
+            if (sid.isEmpty()) return@mapNotNull null
+            val last = it.optJSONObject("last_message")
+            Session(
+                id = sid,
+                agentId = it.str("agent_id"),
+                title = it.str("title"),
+                updatedAt = last?.str("created_at")?.takeIf { s -> s.isNotEmpty() } ?: it.str("updated_at"),
+                unread = it.optBoolean("has_unread"),
+                pinned = it.optBoolean("pinned"),
+                lastRole = last?.str("role").orEmpty(),
+                lastContent = last?.str("content").orEmpty(),
+            )
+        }.sortedWith(compareByDescending<Session> { it.pinned }.thenByDescending { it.updatedAt })
             .let { AppState.updateSessions(it, fromServer = true) }
     }
 
@@ -1157,9 +1215,12 @@ class Api(private val prefs: SharedPreferences) {
     fun inbox(): List<InboxItem> {
         val raw = call("/api/inbox")
         val arr = if (raw.trimStart().startsWith("[")) JSONArray(raw) else JSONObject(raw).optJSONArray("items") ?: JSONArray()
-        return (0 until arr.length()).map { arr.getJSONObject(it) }.map { o ->
+        return (0 until arr.length()).mapNotNull { idx ->
+            val o = arr.optJSONObject(idx) ?: return@mapNotNull null
+            val id = o.str("id").trim()
+            if (id.isEmpty()) return@mapNotNull null
             InboxItem(
-                id = o.getString("id"),
+                id = id,
                 type = o.str("type"),
                 issueId = o.str("issue_id"),
                 issueIdentifier = o.str("issue_identifier"),
@@ -1342,7 +1403,7 @@ class Api(private val prefs: SharedPreferences) {
     }
 
     private fun parseIssueBrief(o: JSONObject): IssueBrief = IssueBrief(
-        id = o.getString("id"),
+        id = o.str("id").trim(),
         identifier = o.str("identifier"),
         title = o.str("title"),
         description = o.str("description"),
@@ -1413,7 +1474,7 @@ class Api(private val prefs: SharedPreferences) {
         val actorName = o.str("author_name").ifEmpty { o.str("actor_name") }
         val actorAvatar = o.str("author_avatar_url").ifEmpty { o.str("actor_avatar_url") }
         return TimelineEntry(
-            id = o.getString("id"),
+            id = o.str("id").trim(),
             kind = "comment",
             actorType = actorType,
             actorId = actorId,
@@ -1476,10 +1537,13 @@ class Api(private val prefs: SharedPreferences) {
             val truncKinds = obj.optJSONArray("truncated_kinds")
             truncated = obj.optBoolean("truncated", false) || (truncKinds != null && truncKinds.length() > 0)
         }
-        val entries = (0 until arr.length()).map { arr.getJSONObject(it) }.map { o ->
+        val entries = (0 until arr.length()).mapNotNull { idx ->
+            val o = arr.optJSONObject(idx) ?: return@mapNotNull null
+            val eid = o.str("id").trim()
+            if (eid.isEmpty()) return@mapNotNull null
             val a = o.optJSONArray("attachments") ?: JSONArray()
             TimelineEntry(
-                id = o.getString("id"),
+                id = eid,
                 kind = o.str("type"),
                 actorType = o.str("actor_type"),
                 actorId = o.str("actor_id"),
@@ -1491,8 +1555,10 @@ class Api(private val prefs: SharedPreferences) {
                 content = o.str("content"),
                 parentId = o.str("parent_id"),
                 deleted = o.str("deleted_at").isNotEmpty(),
-                atts = (0 until a.length()).map { a.getJSONObject(it) }.map {
-                    Att(it.getString("id"), it.optString("filename"), it.optString("content_type"), it.optLong("size_bytes", 0L))
+                atts = (0 until a.length()).mapNotNull { ai ->
+                    val ao = a.optJSONObject(ai) ?: return@mapNotNull null
+                    val aid = ao.str("id").trim()
+                    if (aid.isEmpty()) null else Att(aid, ao.str("filename"), ao.str("content_type"), ao.optLong("size_bytes", 0L))
                 },
                 reactions = parseReactions(o.optJSONArray("reactions"))
             )
@@ -1626,8 +1692,14 @@ class Api(private val prefs: SharedPreferences) {
         }
     }
 
-    /** 拉取工作区小队列表（过滤已归档），供任务页 @小队 与小队负责人展示。 */
-    fun squads(): List<Squad> {
+    /** 拉取工作区小队列表（过滤已归档，支持 60s TTL 防频繁重复拉取），供任务页 @小队 与小队负责人展示。 */
+    fun squads(force: Boolean = true): List<Squad> {
+        val scope = "$server|$slug"
+        val now = android.os.SystemClock.elapsedRealtime()
+        val cached = AppState.allSquads()
+        if (!force && lastSquadsFetchScope == scope && lastSquadsFetchAt > 0L && (now - lastSquadsFetchAt) < 60_000L && cached.isNotEmpty()) {
+            return cached
+        }
         val raw = call("/api/squads")
         val arr = if (raw.trimStart().startsWith("[")) JSONArray(raw) else JSONObject(raw).optJSONArray("squads") ?: JSONArray()
         return (0 until arr.length()).mapNotNull { idx ->
@@ -1642,7 +1714,11 @@ class Api(private val prefs: SharedPreferences) {
                 avatarUrl = o.str("avatar_url"),
                 leaderId = o.str("leader_id").trim(),
             )
-        }.also { AppState.updateSquads(it) }
+        }.also {
+            AppState.updateSquads(it)
+            lastSquadsFetchAt = now
+            lastSquadsFetchScope = scope
+        }
     }
 
     fun childIssues(issueId: String): List<ChildIssueBrief> = runCatching {
@@ -1654,9 +1730,11 @@ class Api(private val prefs: SharedPreferences) {
                 obj.optJSONArray("issues") ?: obj.optJSONArray("children") ?: JSONArray()
             }
         }
-        (0 until arr.length()).map { arr.getJSONObject(it) }.map { o ->
-            ChildIssueBrief(
-                id = o.getString("id"),
+        (0 until arr.length()).mapNotNull { idx ->
+            val o = arr.optJSONObject(idx) ?: return@mapNotNull null
+            val cid = o.str("id").trim()
+            if (cid.isEmpty()) null else ChildIssueBrief(
+                id = cid,
                 identifier = o.str("identifier"),
                 title = o.str("title"),
                 status = o.str("status"),

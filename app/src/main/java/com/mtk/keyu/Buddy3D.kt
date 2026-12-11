@@ -487,18 +487,30 @@ fun ScrollableSpringTrack(
                 Box(
                     Modifier
                         .align(Alignment.CenterStart)
-                        .width(18.dp)
+                        .width(24.dp)
                         .height(itemHeight)
-                        .background(Brush.horizontalGradient(listOf(trackBg, Color.Transparent)))
+                        .background(
+                            Brush.horizontalGradient(
+                                0f to trackBg,
+                                0.45f to trackBg.copy(alpha = 0.85f),
+                                1f to Color.Transparent
+                            )
+                        )
                 )
             }
             if (hScroll.canScrollForward) {
                 Box(
                     Modifier
                         .align(Alignment.CenterEnd)
-                        .width(18.dp)
+                        .width(24.dp)
                         .height(itemHeight)
-                        .background(Brush.horizontalGradient(listOf(Color.Transparent, trackBg)))
+                        .background(
+                            Brush.horizontalGradient(
+                                0f to Color.Transparent,
+                                0.55f to trackBg.copy(alpha = 0.85f),
+                                1f to trackBg
+                            )
+                        )
                 )
             }
         }

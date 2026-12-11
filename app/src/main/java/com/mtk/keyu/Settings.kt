@@ -620,6 +620,7 @@ fun SettingsScreen(
                             control.toggleBubble(false)
                             RealtimeClient.stop()
                             WorkCache.clear()
+                            AppState.clearAccountCaches()
                             prefs.edit().remove("token").apply()
                             loggedIn = false; code = ""; result = ""
                         }
