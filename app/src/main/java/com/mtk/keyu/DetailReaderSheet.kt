@@ -83,8 +83,8 @@ import kotlin.math.roundToInt
 /**
  * 素纸微霜 · 两段式渐进全屏详情阅读抽屉（回复精读 & 任务说明共用）：
  * - 全程同步状态更新（`mutableFloatStateOf` 直改，杜绝 120Hz 批处理触控下异步 `snapTo` 丢位移造成的发涩卡顿）；
- * - 第一档（初展 75% 轻览态）：保留 24dp 圆角与上方对话上下文；轻上滑（≥28dp 或轻快上甩）即顺滑弹至 100% 沉浸全屏，
- *   不与手指抢位移、不硬性吃掉阅读惯性；
+ * - 第一档（初展 75% 轻览态）：保留 24dp 圆角与上方对话上下文；轻上滑（≥28dp 或轻快上甩）即顺滑弹至 100% 沉浸全屏；
+ *   起点在 75% 态的整次上滑只完成升全屏并 100% 吸收惯性，正文稳停原位不滚飞，升满后下一滑再以原生 120Hz 自由滚正文；
  * - 任意态（75% / 100%）支持 1:1 同步右滑跟手关闭（自动避让宽表格/代码块横向滚动，左缘右滑必关），
  *   同时支持顶部下拉收起、左上角 ← 与系统返回键关闭。
  */
@@ -140,6 +140,7 @@ internal fun ProgressiveDetailSheet(
                 var entryAlpha by remember(screenH) { mutableFloatStateOf(0f) }
                 var dismissing by remember { mutableStateOf(false) }
                 var settledStage by remember { mutableStateOf("half") } // "half" | "full"
+                var lockBodyForThisGesture by remember { mutableStateOf(false) }
                 var vertAnimJob by remember { mutableStateOf<Job?>(null) }
                 var horizAnimJob by remember { mutableStateOf<Job?>(null) }
 
@@ -245,15 +246,32 @@ internal fun ProgressiveDetailSheet(
                     }
                 }
 
-                // 1:1 同步嵌套滚动接管：向上滑先无缝拉满全屏再顺接正文滚动；正文到顶继续下拉无缝缩回 75% / 关闭
+                // 1:1 同步嵌套滚动接管：起点在 75% 的整次上滑只完成升全屏并锁停正文；已满屏后再滑自由滚动正文
                 val verticalNested = remember(halfTopPx, screenH) {
                     object : NestedScrollConnection {
                         override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                            if (source != NestedScrollSource.UserInput || swipeX > 1f || dismissing) {
+                            if (swipeX > 1f || dismissing) return Offset.Zero
+                            val cur = topPx
+                            // 方案 A：只要本次手势起点在 75% 轻览态，整次向上滑动（含越顶余量与残留惯性）
+                            // 只负责 1:1 升至 100% 全屏，严格锁停正文 bodyScroll 不滚走
+                            if (lockBodyForThisGesture && available.y < 0f) {
+                                if (source == NestedScrollSource.UserInput) {
+                                    cancelVertAnim()
+                                    if (cur > 0f) {
+                                        val next = (cur + available.y).coerceAtLeast(0f)
+                                        topPx = next
+                                        if (next <= 0.5f && settledStage != "full") {
+                                            settledStage = "full"
+                                            view.tickHaptic()
+                                        }
+                                    }
+                                }
+                                return Offset(0f, available.y)
+                            }
+                            if (source != NestedScrollSource.UserInput) {
                                 return Offset.Zero
                             }
-                            val cur = topPx
-                            // 手指上推（available.y < 0）：抽屉尚未满屏时 100% 同步 1:1 推到 0f
+                            // 非半屏锁停态（如全屏微回弹途中继续上推）：先把剩余 topPx 归零，再放行正文滚动
                             if (available.y < 0f && cur > 0.5f) {
                                 cancelVertAnim()
                                 val next = (cur + available.y).coerceAtLeast(0f)
@@ -297,15 +315,18 @@ internal fun ProgressiveDetailSheet(
                         override suspend fun onPreFling(available: Velocity): Velocity {
                             if (swipeX > 1f || dismissing) return Velocity.Zero
                             val cur = topPx
-                            // 已满屏且向上滚正文：完全放行原生 120Hz 惯性滚动
-                            if (cur <= 0.5f && available.y <= 0f) return Velocity.Zero
-                            // 半屏上甩：立刻丝滑弹满全屏，且只消耗少量速度，让剩余惯性自然带起正文轻滑
-                            if (cur > 0.5f && cur < halfTopPx && available.y < -180f) {
-                                settledStage = "full"
-                                view.tickHaptic()
-                                animateTopTo(0f, initialVelocity = available.y.coerceIn(-1800f, 0f))
-                                return Velocity(0f, available.y * 0.45f)
+                            // 方案 A：起点在 75% 轻览态的手势抬手时 100% 吸收惯性，正文稳停原位
+                            if (lockBodyForThisGesture) {
+                                if (cur <= 0.5f && available.y <= 720f) {
+                                    settledStage = "full"
+                                    topPx = 0f
+                                } else {
+                                    settleVertical(available.y)
+                                }
+                                return available
                             }
+                            // 已处于 100% 全屏且向上滚正文：完全放行原生 120Hz 惯性滚动
+                            if (cur <= 0.5f && available.y <= 0f) return Velocity.Zero
                             if (cur > 0.5f && abs(cur - halfTopPx) > 1f) {
                                 settleVertical(available.y)
                                 return available
@@ -314,7 +335,9 @@ internal fun ProgressiveDetailSheet(
                         }
 
                         override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-                            if (swipeX > 1f || dismissing) return Velocity.Zero
+                            val wasLocked = lockBodyForThisGesture
+                            lockBodyForThisGesture = false
+                            if (swipeX > 1f || dismissing || wasLocked) return Velocity.Zero
                             val cur = topPx
                             if (cur > 0.5f && abs(cur - halfTopPx) > 1f) {
                                 settleVertical(available.y)
@@ -372,6 +395,7 @@ internal fun ProgressiveDetailSheet(
                             val slop = viewConfiguration.touchSlop
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                lockBodyForThisGesture = (settledStage == "half")
                                 val isLeftEdge = down.position.x <= leftEdgeSwipePx
                                 var totalDx = 0f
                                 var totalDy = 0f
