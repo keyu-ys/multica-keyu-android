@@ -6735,7 +6735,7 @@ private val QUICK_EMOJIS = listOf(
     "😂", "🙏", "👌", "💯", "🤔", "⚡", "🎯", "💪"
 )
 
-/** 表情回应条：按 emoji 聚合展示计数；点击切换自己的回应，长按查看回应人名单，点 + 弹出快捷面板。 */
+/** 表情回应条（飞书风格）：胶囊内直接展示「表情 | 回复人姓名」，点击即时切换自己的回应，长按展开全部回应人明细抽屉。 */
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 private fun ReactionBar(
@@ -6747,60 +6747,220 @@ private fun ReactionBar(
     onOpenPicker: () -> Unit,
 ) {
     if (reactions.isEmpty() && !showAddWhenEmpty) return
-    val ctx = LocalContext.current
+    val membersVer = AppState.membersVersion.intValue
+    val agentsVer = AppState.agentsVersion.intValue
+    val noFontPad = PlatformTextStyle(includeFontPadding = false)
     val grouped = remember(reactions) {
         val map = LinkedHashMap<String, MutableList<Reaction>>()
         reactions.forEach { r -> map.getOrPut(r.emoji) { mutableListOf() }.add(r) }
         map.entries.map { it.key to it.value.toList() }
     }
+    var detailEmoji by remember { mutableStateOf<String?>(null) }
+
     FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(5.dp, if (alignEnd) Alignment.End else Alignment.Start),
-        verticalArrangement = Arrangement.spacedBy(5.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp, if (alignEnd) Alignment.End else Alignment.Start),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
         modifier = if (alignEnd) Modifier.fillMaxWidth() else Modifier
     ) {
         grouped.forEach { (emoji, list) ->
             val mine = list.any { it.actorType == "member" && it.actorId == myId }
-            val shape = RoundedCornerShape(12.dp)
+            val resolvedNames = remember(list, membersVer, agentsVer, myId) {
+                list.map { r ->
+                    val raw = WorkText.actorName(r.actorType, r.actorId)
+                    val fixed = if (raw == "同事" && r.actorType == "member" && r.actorId == myId) "我" else raw
+                    foldDisplayName(fixed, 10)
+                }.distinct()
+            }
+            val label = when {
+                resolvedNames.isEmpty() -> "${list.size}"
+                resolvedNames.size <= 3 -> resolvedNames.joinToString("、")
+                else -> "${resolvedNames.take(2).joinToString("、")} 等 ${resolvedNames.size} 人"
+            }
+            val shape = RoundedCornerShape(13.dp)
             Row(
                 Modifier
+                    .widthIn(max = 260.dp)
                     .clip(shape)
-                    .background(if (mine) Brand.LavenderSoft else Color(0xFFF3F4F8))
-                    .border(0.7.dp, if (mine) Brand.Navy.copy(alpha = 0.45f) else Brand.Border, shape)
+                    .background(if (mine) Brand.LavenderSoft else Color(0xFFF3F5FA))
+                    .border(0.7.dp, if (mine) Brand.Navy.copy(alpha = 0.38f) else Brand.Border, shape)
                     .combinedClickable(
                         onClick = { onToggle(emoji) },
-                        onLongClick = {
-                            val names = list.map { WorkText.actorName(it.actorType, it.actorId) }.distinct().joinToString("、")
-                            AppState.showToast("$emoji：$names")
-                        }
+                        onLongClick = { detailEmoji = emoji }
                     )
-                    .padding(horizontal = 7.dp, vertical = 3.dp),
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(emoji, fontSize = 12.5.sp)
-                Spacer(Modifier.width(3.dp))
                 Text(
-                    "${list.size}",
-                    fontSize = 11.sp,
-                    fontWeight = if (mine) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (mine) Brand.Navy else Brand.InkSoft
+                    emoji,
+                    fontSize = 13.sp,
+                    style = TextStyle(platformStyle = noFontPad)
+                )
+                Box(
+                    Modifier
+                        .padding(horizontal = 5.dp)
+                        .width(0.8.dp)
+                        .height(10.dp)
+                        .background(if (mine) Brand.Navy.copy(alpha = 0.22f) else Color(0xFFD5DAE5))
+                )
+                Text(
+                    label,
+                    fontSize = 11.5.sp,
+                    fontWeight = if (mine) FontWeight.Medium else FontWeight.Normal,
+                    color = if (mine) Brand.Navy else Brand.InkSoft,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = TextStyle(platformStyle = noFontPad)
                 )
             }
         }
+        val addShape = RoundedCornerShape(13.dp)
         Row(
             Modifier
-                .clip(RoundedCornerShape(12.dp))
-                .background(Color(0xFFF3F4F8))
-                .border(0.6.dp, Brand.Border, RoundedCornerShape(12.dp))
+                .clip(addShape)
+                .background(Color(0xFFF3F5FA))
+                .border(0.6.dp, Brand.Border, addShape)
                 .clickable(onClick = onOpenPicker)
-                .padding(horizontal = 7.dp, vertical = 3.dp),
+                .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
                 if (reactions.isEmpty()) "☺ 回应" else "+",
-                fontSize = 11.sp,
+                fontSize = 11.5.sp,
                 color = Brand.Muted,
-                fontWeight = FontWeight.Medium
+                fontWeight = FontWeight.Medium,
+                style = TextStyle(platformStyle = noFontPad)
             )
+        }
+    }
+
+    val activeDetailEmoji = detailEmoji
+    if (activeDetailEmoji != null && grouped.isNotEmpty()) {
+        ReactionDetailSheet(
+            grouped = grouped,
+            initialEmoji = activeDetailEmoji,
+            myId = myId,
+            onDismiss = { detailEmoji = null }
+        )
+    }
+}
+
+/** 表情回应明细抽屉：顶部按表情分签切换，下方展示完整回复人头像与姓名列表。 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ReactionDetailSheet(
+    grouped: List<Pair<String, List<Reaction>>>,
+    initialEmoji: String,
+    myId: String,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val membersVer = AppState.membersVersion.intValue
+    val agentsVer = AppState.agentsVersion.intValue
+    val noFontPad = PlatformTextStyle(includeFontPadding = false)
+    var selectedEmoji by remember(initialEmoji, grouped) {
+        mutableStateOf(
+            if (grouped.any { it.first == initialEmoji }) initialEmoji
+            else grouped.firstOrNull()?.first.orEmpty()
+        )
+    }
+    val currentReactors = remember(grouped, selectedEmoji) {
+        grouped.firstOrNull { it.first == selectedEmoji }?.second.orEmpty()
+    }
+
+    LiquidGlassModalSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        style = LiquidGlassSheetStyle.FLOATING_ISLAND,
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, bottom = 18.dp)
+        ) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                grouped.forEach { (emoji, list) ->
+                    val sel = emoji == selectedEmoji
+                    val chipShape = RoundedCornerShape(12.dp)
+                    Row(
+                        Modifier
+                            .clip(chipShape)
+                            .background(if (sel) Brand.LavenderSoft else Color(0xFFF3F5FA))
+                            .border(0.7.dp, if (sel) Brand.Navy.copy(alpha = 0.4f) else Brand.Border, chipShape)
+                            .clickable { selectedEmoji = emoji }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(emoji, fontSize = 14.sp, style = TextStyle(platformStyle = noFontPad))
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            "${list.size}",
+                            fontSize = 12.sp,
+                            fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (sel) Brand.Navy else Brand.InkSoft,
+                            style = TextStyle(platformStyle = noFontPad)
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            HorizontalDivider(color = Brand.Border, thickness = 0.5.dp)
+            Spacer(Modifier.height(6.dp))
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 280.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                currentReactors.forEach { r ->
+                    val rawName = remember(r.actorType, r.actorId, membersVer, agentsVer) {
+                        WorkText.actorName(r.actorType, r.actorId)
+                    }
+                    val displayName = if (rawName == "同事" && r.actorType == "member" && r.actorId == myId) "我" else rawName
+                    val avatarUrl = remember(r.actorType, r.actorId, membersVer, agentsVer) {
+                        WorkText.actorAvatar(r.actorType, r.actorId)
+                    }
+                    val tag = when {
+                        r.actorType == "agent" -> "智能体"
+                        r.actorType == "member" && r.actorId == myId -> "自己"
+                        else -> ""
+                    }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 7.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ActorAvatar(r.actorType, r.actorId, displayName, avatarUrl, size = 30.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            displayName,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Brand.Ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = TextStyle(platformStyle = noFontPad),
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (tag.isNotEmpty()) {
+                            Text(
+                                tag,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (r.actorType == "agent") Brand.AgentBadgeFg else Brand.Muted,
+                                style = TextStyle(platformStyle = noFontPad)
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
