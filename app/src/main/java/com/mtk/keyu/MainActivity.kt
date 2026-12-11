@@ -1070,7 +1070,7 @@ fun ChatHome(
             }
             // 冷启动静默预加载工作区成员、任务前缀与小队，让聊天页 @提及与任务号识别首帧即完备
             launch {
-                io { api.members() }.onSuccess { m ->
+                io { api.members(force = true) }.onSuccess { m ->
                     if (m.isNotEmpty()) io { LocalStore.saveMembers(scopeKey, m) }
                 }
                 if (AppState.workspaceIssuePrefix.value.isEmpty()) {
@@ -2409,6 +2409,14 @@ fun ChatHome(
                     showChatMentionPicker = false
                     dismissedChatAtInput = null
                     focusAndShowKeyboard()
+                }
+
+                LaunchedEffect(chatMentionPanelOpen) {
+                    if (chatMentionPanelOpen) {
+                        io { api.members() }.onSuccess { m ->
+                            if (m.isNotEmpty()) io { LocalStore.saveMembers(scopeKey, m) }
+                        }
+                    }
                 }
 
                 // 聊天页 @ 提及面板（与工作页共用统一轻分组紧凑列表）

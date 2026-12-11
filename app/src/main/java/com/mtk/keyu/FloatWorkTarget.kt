@@ -177,7 +177,7 @@ suspend fun refreshFloatWorkData(
             if (AppState.allSquads().isEmpty()) runCatching { api.squads() }.getOrNull() else null
         }
         val membersDef = async {
-            if (AppState.members.isEmpty()) runCatching { api.members() }.getOrNull() else null
+            runCatching { api.members() }.getOrNull()
         }
         val issueDef = async {
             if (selectedIssueId.isNotEmpty() && WorkCache.getIssue(scopeKey, selectedIssueId) == null) {

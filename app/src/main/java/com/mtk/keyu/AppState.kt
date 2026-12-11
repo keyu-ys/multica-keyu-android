@@ -110,6 +110,7 @@ object AppState {
     fun updateMembers(map: Map<String, Member>) {
         if (map.isEmpty()) return
         members.putAll(map)
+        members.keys.retainAll(map.keys)
         onMain { membersVersion.intValue++ }
     }
 

@@ -1781,17 +1781,37 @@ class Api(private val prefs: SharedPreferences) {
     }
     fun removeAgentMcp(agentId: String, serverId: String) { call("/api/agents/$agentId/mcp-servers/$serverId", "DELETE") }
 
-    /** 工作区成员（用于收件箱里显示同事姓名/头像），带进程内缓存。 */
-    fun members(): Map<String, Member> {
-        if (AppState.members.isNotEmpty()) return AppState.members
-        val ws = fetchCurrentWorkspaceObj() ?: return emptyMap()
-        val raw = call("/api/workspaces/${ws.getString("id")}/members")
+    @Volatile private var lastMembersFetchAt: Long = 0L
+    @Volatile private var lastMembersFetchScope: String = ""
+
+    /** 工作区成员（用于 @提及、分享、负责人分组与收件箱头像/姓名）；冷启动/过期自动从服务端同步，支持按需强刷。 */
+    fun members(force: Boolean = false): Map<String, Member> {
+        val scope = "$server|$slug"
+        val now = android.os.SystemClock.elapsedRealtime()
+        val freshEnough = !force &&
+            lastMembersFetchScope == scope &&
+            lastMembersFetchAt > 0L &&
+            (now - lastMembersFetchAt) < 60_000L &&
+            AppState.members.isNotEmpty()
+        if (freshEnough) return AppState.members
+        val wsId = runCatching { workspaceId() }.getOrNull().orEmpty()
+        if (wsId.isEmpty()) return AppState.members
+        val raw = call("/api/workspaces/$wsId/members")
         val arr = if (raw.trimStart().startsWith("[")) JSONArray(raw) else JSONObject(raw).optJSONArray("members") ?: JSONArray()
-        val map = (0 until arr.length()).map { arr.getJSONObject(it) }.associate {
-            it.optString("user_id") to Member(it.optString("user_id"), it.optString("name").ifEmpty { it.optString("email").substringBefore("@") }, it.str("avatar_url"))
+        val map = LinkedHashMap<String, Member>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val uid = o.str("user_id").trim()
+            if (uid.isEmpty()) continue
+            val name = o.str("name").trim().ifEmpty { o.str("email").trim().substringBefore("@") }
+            map[uid] = Member(uid, name, o.str("avatar_url"))
         }
-        AppState.updateMembers(map)
-        return map
+        if (map.isNotEmpty()) {
+            AppState.updateMembers(map)
+            lastMembersFetchAt = now
+            lastMembersFetchScope = scope
+        }
+        return if (map.isNotEmpty()) map else AppState.members
     }
 }
 

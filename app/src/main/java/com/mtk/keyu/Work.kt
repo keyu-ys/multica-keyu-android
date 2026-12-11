@@ -2994,7 +2994,7 @@ fun IssueScreen(
                     val prepDef = async(Dispatchers.IO) {
                         if (AppState.members.isEmpty()) {
                             val cachedMembers = LocalStore.loadMembers(scopeKey)
-                            if (cachedMembers.isNotEmpty()) AppState.members.putAll(cachedMembers)
+                            if (cachedMembers.isNotEmpty()) AppState.updateMembers(cachedMembers)
                         }
                         if (AppState.allAgents().isEmpty()) {
                             val cachedAgents = LocalStore.loadAgents(scopeKey)
@@ -4272,6 +4272,14 @@ fun IssueScreen(
                     Modifier.fillMaxWidth()
                 ) {
 
+            LaunchedEffect(mentionPanelOpen) {
+                if (mentionPanelOpen) {
+                    io { api.members() }.onSuccess { m ->
+                        if (m.isNotEmpty()) io { LocalStore.saveMembers(scopeKey, m) }
+                    }
+                }
+            }
+
             // @ 提及选择面板（与聊天页统一：极简 4 签默认「我的」，含我的 / 共享 / 人员 / 小队）
             AnimatedVisibility(visible = mentionPanelOpen) {
                 UnifiedMentionPickerPanel(
@@ -4293,7 +4301,10 @@ fun IssueScreen(
                             )
                         },
                     squads = invocableSquads.map { MentionTarget("squad", it.id, it.name, it.avatarUrl) },
-                    members = allWorkspaceMembers.filter { it.userId != myId }.map { MentionTarget("member", it.userId, it.name, it.avatarUrl) },
+                    members = allWorkspaceMembers
+                        .filter { it.userId.isNotEmpty() && it.userId != myId }
+                        .sortedBy { it.name.lowercase() }
+                        .map { MentionTarget("member", it.userId, it.name, it.avatarUrl) },
                     includeAll = true,
                     glassBackdrop = workBackdrop,
                     glassScrollTick = workGlassTick,
@@ -6114,7 +6125,12 @@ private fun InAppShareSheet(
     val myName = remember { prefs.getString("user_name", "").orEmpty().ifEmpty { "我" } }
     val scopeKey = remember(api.server, api.slug) { LocalStore.scopeOf(api, prefs) }
 
-    var members by remember { mutableStateOf(AppState.members.values.filter { it.userId != myId }) }
+    val membersVer = AppState.membersVersion.intValue
+    val members = remember(membersVer, myId) {
+        AppState.members.values
+            .filter { it.userId.isNotEmpty() && it.userId != myId }
+            .sortedBy { it.name.lowercase() }
+    }
     var selectedIds by remember { mutableStateOf(setOf<String>()) }
     // false = 在当前任务内发引用消息 @同事（不惊动智能体）；true = 转发形成一条新的站内讨论消息发给同事
     var createNewThread by remember { mutableStateOf(false) }
@@ -6123,13 +6139,8 @@ private fun InAppShareSheet(
     var errorMsg by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
-        if (members.isEmpty()) {
-            io { api.members() }.onSuccess { map ->
-                if (map.isNotEmpty()) {
-                    LocalStore.saveMembers(scopeKey, map)
-                    members = map.values.filter { it.userId != myId }
-                }
-            }
+        io { api.members() }.onSuccess { map ->
+            if (map.isNotEmpty()) io { LocalStore.saveMembers(scopeKey, map) }
         }
     }
 
@@ -6445,20 +6456,20 @@ fun ShareCollabSheet(
     var title by remember { mutableStateOf(defaultTitle) }
     var note by remember { mutableStateOf("") }
     var singleOnly by remember { mutableStateOf(initialSingleOnly && focusMsg != null) }
-    var members by remember { mutableStateOf(AppState.members.values.filter { it.userId != myId }) }
+    val membersVer = AppState.membersVersion.intValue
+    val members = remember(membersVer, myId) {
+        AppState.members.values
+            .filter { it.userId.isNotEmpty() && it.userId != myId }
+            .sortedBy { it.name.lowercase() }
+    }
     var invitedIds by remember { mutableStateOf(setOf<String>()) }
     var creating by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf("") }
     var created by remember { mutableStateOf<Triple<IssueBrief, String, String>?>(null) }
 
     LaunchedEffect(Unit) {
-        if (members.isEmpty()) {
-            io { api.members() }.onSuccess { map ->
-                if (map.isNotEmpty()) {
-                    LocalStore.saveMembers(scopeKey, map)
-                    members = map.values.filter { it.userId != myId }
-                }
-            }
+        io { api.members() }.onSuccess { map ->
+            if (map.isNotEmpty()) io { LocalStore.saveMembers(scopeKey, map) }
         }
     }
 
