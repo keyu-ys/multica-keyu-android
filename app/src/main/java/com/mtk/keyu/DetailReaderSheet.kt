@@ -358,7 +358,6 @@ internal fun ProgressiveDetailSheet(
                 val cornerDp = (24f * (1f - expandP)).coerceAtLeast(0f).dp
                 // 四角统一半径（半屏态底边位于屏外、全屏态归零）：走硬件 Outline.setRoundRect，规避 Android 10/鸿蒙非对称圆角裁切坑
                 val sheetShape = RoundedCornerShape(cornerDp)
-                val halfExtraBottomDp = with(density) { halfTopPx.toDp() }
                 val noFontPad = PlatformTextStyle(includeFontPadding = false)
 
                 // 底层微暗遮罩（点击空白处关闭）
@@ -469,10 +468,11 @@ internal fun ProgressiveDetailSheet(
                     // 接近满屏时（0.55~1.0）丝滑切出素纸极简顶栏，正文以纯位移 offset 让出顶栏高度（零 6000 字重排）
                     val barRevealP = ((expandP - 0.55f) / 0.45f).coerceIn(0f, 1f)
                     val grabberAlpha = (1f - expandP * 2.4f).coerceIn(0f, 1f)
-                    val fullHeaderExtraPx = with(density) { (statusTopDp + 48.dp - 16.dp).coerceAtLeast(0.dp).toPx() }
+                    val fullHeaderExtraDp = (statusTopDp + 48.dp - 16.dp).coerceAtLeast(0.dp)
+                    val fullHeaderExtraPx = with(density) { fullHeaderExtraDp.toPx() }
                     val contentShiftYPx = (fullHeaderExtraPx * barRevealP).roundToInt()
 
-                    // 1. 杂志留白精排正文阅读区（padding 恒定不变，零动画帧重排）
+                    // 1. 杂志留白精排正文阅读区（padding 恒定不变，零动画帧重排；底部仅补偿全屏顶栏 offset + 32dp 呼吸留白）
                     Column(
                         Modifier
                             .fillMaxSize()
@@ -482,7 +482,7 @@ internal fun ProgressiveDetailSheet(
                                 start = 22.dp,
                                 end = 22.dp,
                                 top = 30.dp,
-                                bottom = 48.dp + halfExtraBottomDp
+                                bottom = fullHeaderExtraDp + 32.dp
                             )
                     ) {
                         Box(Modifier.fillMaxWidth()) {
