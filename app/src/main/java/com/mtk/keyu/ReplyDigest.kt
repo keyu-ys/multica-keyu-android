@@ -1099,7 +1099,7 @@ private fun buildXrayMeta(blocks: List<MdBlock>, chars: Int): String {
  * 将原始 Markdown 解析为精读视图：
  * 1. 优先识别工作区规范「开篇结论 + `---` 分隔线 + 详述」或「首节结论 + 详述」→ 顶部结论一字不切直出；
  * 2. 严格识别 ` ```decision ` 与 `##/### 待决策` 规范小节 → 原生待决策单选容器；
- * 3. 非规范长文（≥ 680 字）→ 原文自然渐隐预览 + 极简纸张折缝，绝不机械截断伪摘要。
+ * 3. 非规范长文（≥ 700 字）→ 原文自然渐隐预览 + 极简纸张折缝，绝不机械截断伪摘要。
  */
 internal fun buildReplyDigest(raw: String): ReplyDigest? = DigestCache.getOrPut(raw) {
     val trimmed = raw.trim()
@@ -1268,8 +1268,8 @@ internal fun buildReplyDigest(raw: String): ReplyDigest? = DigestCache.getOrPut(
         }
     }
 
-    // 4. 路径 C：非规范长文（≥ 1050 字，或含长表/长代码块）→ 原文 320dp 自然渐隐预览 + 折缝展开（跳过顶部工具过程播报）
-    if (totalContentChars >= 1050 || (contentHasSubstantialHeavy && totalContentChars >= 780) || (contentHasHeavy && totalContentChars >= 880)) {
+    // 4. 路径 C：非规范长文（≥ 700 字，或含重表/代码块）→ 原文 320dp 自然渐隐预览 + 折缝展开（跳过顶部工具过程播报）
+    if (totalContentChars >= 700 || (contentHasSubstantialHeavy && totalContentChars >= 520) || (contentHasHeavy && totalContentChars >= 600)) {
         return@getOrPut ReplyDigest(
             layout = DigestLayout.FREEFORM_FADE,
             leadInlineBlocks = emptyList(),
