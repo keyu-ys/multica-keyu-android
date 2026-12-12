@@ -11,7 +11,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
-import android.widget.MediaController
+import android.view.Gravity
+import android.widget.FrameLayout
 import android.widget.VideoView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -25,6 +26,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -36,6 +38,8 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -65,6 +69,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.security.MessageDigest
 
 /** 富内容里的一张图 / 一段视频：url 可以是站内附件地址（/api/attachments/<id>/download）或外链。 */
 data class MediaRef(val url: String, val name: String)
@@ -240,6 +245,154 @@ private fun shareImageToOtherApps(ctx: Context, api: Api, ref: MediaRef): Intent
     }
 }
 
+private data class ExportedVideo(
+    val file: File,
+    val mime: String,
+    val fileName: String,
+)
+
+private fun videoMimeAndExt(nameOrUrl: String): Pair<String, String> =
+    when (nameOrUrl.substringBefore('#').substringBefore('?').substringAfterLast('.', "").lowercase()) {
+        "mov" -> "video/quicktime" to "mov"
+        "webm" -> "video/webm" to "webm"
+        "3gp" -> "video/3gpp" to "3gp"
+        "mkv" -> "video/x-matroska" to "mkv"
+        "m4v" -> "video/mp4" to "m4v"
+        else -> "video/mp4" to "mp4"
+    }
+
+private fun shortUrlHash(url: String): String = runCatching {
+    MessageDigest.getInstance("SHA-256")
+        .digest(url.toByteArray())
+        .take(8)
+        .joinToString("") { "%02x".format(it) }
+}.getOrElse { url.hashCode().toUInt().toString(16) }
+
+private fun pruneVideoShareCache(root: File, keepDir: File) {
+    val dirs = root.listFiles()
+        ?.filter { it.isDirectory && it.name != keepDir.name }
+        ?.sortedBy { it.lastModified() }
+        ?: return
+    val sizeOf: (File) -> Long = { dir ->
+        dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+    }
+    var count = dirs.size
+    var totalBytes = dirs.sumOf(sizeOf)
+    val maxBytes = 200L * 1024L * 1024L
+    for (dir in dirs) {
+        if (count <= 8 && totalBytes <= maxBytes) break
+        totalBytes -= sizeOf(dir)
+        count--
+        runCatching { dir.deleteRecursively() }
+    }
+}
+
+/** 准备本地可读的原始视频文件（流式下载 + 同源复用，避免大视频 OOM）。 */
+private fun prepareLocalVideoFile(
+    ctx: Context,
+    api: Api,
+    ref: MediaRef,
+    onCall: ((okhttp3.Call) -> Unit)? = null,
+    onProgress: (Float) -> Unit = {},
+): ExportedVideo {
+    val baseName = ref.name.substringAfterLast('/').substringBefore('#').substringBefore('?')
+        .replace(Regex("[^a-zA-Z0-9._\\-\\u4e00-\\u9fa5]"), "_")
+        .ifBlank { "multica_video_${System.currentTimeMillis()}" }
+    val (mime, ext) = videoMimeAndExt(if (looksLikeVideo(ref.name)) ref.name else ref.url)
+    val finalName = if (looksLikeVideo(baseName)) baseName else "$baseName.$ext"
+
+    val shareRoot = File(ctx.cacheDir, "files/video_share").apply { mkdirs() }
+    val subDir = File(shareRoot, shortUrlHash(ref.url)).apply { mkdirs() }
+    val outFile = File(subDir, finalName)
+
+    if (ref.url.startsWith("file://", ignoreCase = true)) {
+        val srcPath = Uri.parse(ref.url).path ?: error("本地视频路径无效")
+        val src = File(srcPath)
+        if (!src.exists() || src.length() <= 0L) error("本地视频文件不存在")
+        val filesRoot = File(ctx.cacheDir, "files").canonicalPath
+        if (src.canonicalPath.startsWith(filesRoot)) {
+            onProgress(1f)
+            return ExportedVideo(src, mime, finalName)
+        }
+        if (!outFile.exists() || outFile.length() != src.length()) {
+            src.inputStream().use { input ->
+                outFile.outputStream().use { out -> input.copyTo(out, 1 shl 17) }
+            }
+        }
+        onProgress(1f)
+        return ExportedVideo(outFile, mime, finalName)
+    }
+
+    if (outFile.exists() && outFile.length() > 0L) {
+        subDir.setLastModified(System.currentTimeMillis())
+        onProgress(1f)
+        return ExportedVideo(outFile, mime, finalName)
+    }
+
+    pruneVideoShareCache(shareRoot, subDir)
+    api.downloadUrl(ref.url, outFile, emptyMap(), onCall = onCall, onProgress = onProgress)
+    if (!outFile.exists() || outFile.length() <= 0L) error("视频下载失败")
+    subDir.setLastModified(System.currentTimeMillis())
+    return ExportedVideo(outFile, mime, finalName)
+}
+
+/** 流式保存视频到系统相册 Movies/Multica（minSdk 29+ 走 MediaStore 无需额外存储权限）。 */
+private fun saveVideoToGallery(
+    ctx: Context,
+    api: Api,
+    ref: MediaRef,
+    onCall: ((okhttp3.Call) -> Unit)? = null,
+    onProgress: (Float) -> Unit = {},
+) {
+    val exp = prepareLocalVideoFile(ctx, api, ref, onCall = onCall, onProgress = onProgress)
+    val resolver = ctx.contentResolver
+    val values = ContentValues().apply {
+        put(MediaStore.Video.Media.DISPLAY_NAME, exp.fileName)
+        put(MediaStore.Video.Media.MIME_TYPE, exp.mime)
+        put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/Multica")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            put(MediaStore.Video.Media.IS_PENDING, 1)
+        }
+    }
+    val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+        ?: error("无法写入系统相册")
+    try {
+        exp.file.inputStream().use { input ->
+            resolver.openOutputStream(uri)?.use { out -> input.copyTo(out, 1 shl 17) }
+                ?: error("相册写入流打开失败")
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            values.clear()
+            values.put(MediaStore.Video.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+        }
+    } catch (e: Throwable) {
+        runCatching { resolver.delete(uri, null, null) }
+        throw e
+    }
+}
+
+/** 导出原视频到 FileProvider 并唤起系统分享面板，支持微信/飞书/邮件等任意软件接收视频。 */
+private fun shareVideoToOtherApps(
+    ctx: Context,
+    api: Api,
+    ref: MediaRef,
+    onCall: ((okhttp3.Call) -> Unit)? = null,
+    onProgress: (Float) -> Unit = {},
+): Intent {
+    val exp = prepareLocalVideoFile(ctx, api, ref, onCall = onCall, onProgress = onProgress)
+    val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", exp.file)
+    val send = Intent(Intent.ACTION_SEND).apply {
+        type = exp.mime
+        putExtra(Intent.EXTRA_STREAM, uri)
+        clipData = ClipData.newRawUri(exp.fileName, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    return Intent.createChooser(send, "分享视频").apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+}
+
 /** 全屏图片浏览：左右滑动切换、双指缩放、双击放大/还原、单击退出，底栏支持保存相册与分享到其他软件。 */
 @Composable
 fun GalleryViewer(api: Api, items: List<MediaRef>, start: Int, onDismiss: () -> Unit) {
@@ -382,6 +535,7 @@ fun GalleryViewer(api: Api, items: List<MediaRef>, start: Int, onDismiss: () -> 
 private fun GalleryActionPill(
     label: String,
     busy: Boolean,
+    enabled: Boolean = !busy,
     onClick: () -> Unit,
     icon: @Composable () -> Unit,
 ) {
@@ -391,7 +545,7 @@ private fun GalleryActionPill(
             .clip(RoundedCornerShape(999.dp))
             .background(Color(0xEB1D212A))
             .border(0.75.dp, Color(0x30FFFFFF), RoundedCornerShape(999.dp))
-            .clickable(enabled = !busy, onClick = onClick)
+            .clickable(enabled = enabled && !busy, onClick = onClick)
             .padding(horizontal = 20.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(7.dp)
@@ -472,7 +626,8 @@ fun VideoCard(api: Api, ref: MediaRef, modifier: Modifier = Modifier) {
                 val (u, h) = api.resolveMedia(ref.url)
                 val r = MediaMetadataRetriever()
                 try {
-                    r.setDataSource(u, h)
+                    if (u.startsWith("file://", true)) r.setDataSource(Uri.parse(u).path)
+                    else r.setDataSource(u, h)
                     val ms = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
                     val frame = r.getFrameAtTime(0)?.let { bm ->
                         val scale = 720f / maxOf(bm.width, bm.height).coerceAtLeast(1)
@@ -511,40 +666,388 @@ fun VideoCard(api: Api, ref: MediaRef, modifier: Modifier = Modifier) {
     if (playing) VideoPlayerDialog(api, ref) { playing = false }
 }
 
+private fun formatVideoTime(ms: Int): String {
+    val totalSec = (ms / 1000).coerceAtLeast(0)
+    return "%d:%02d".format(totalSec / 60, totalSec % 60)
+}
+
+/** 全屏视频播放：自绘极简进度与播控，底栏与图片查看器一致支持保存相册与分享到其他软件。 */
 @Composable
 fun VideoPlayerDialog(api: Api, ref: MediaRef, onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
+
     var source by remember(ref.url) { mutableStateOf<Pair<String, Map<String, String>>?>(null) }
     var ready by remember(ref.url) { mutableStateOf(false) }
+    var isPlaying by remember(ref.url) { mutableStateOf(false) }
+    var durationMs by remember(ref.url) { mutableIntStateOf(0) }
+    var positionMs by remember(ref.url) { mutableIntStateOf(0) }
+    var scrubbing by remember(ref.url) { mutableStateOf(false) }
+    var controlsVisible by remember(ref.url) { mutableStateOf(true) }
     var error by remember(ref.url) { mutableStateOf<String?>(null) }
-    LaunchedEffect(ref.url) { io { api.resolveMedia(ref.url) }.onSuccess { source = it }.onFailure { error = "视频地址获取失败" } }
+    var videoViewRef by remember(ref.url) { mutableStateOf<VideoView?>(null) }
+
+    var saving by remember(ref.url) { mutableStateOf(false) }
+    var sharing by remember(ref.url) { mutableStateOf(false) }
+    var savedDone by remember(ref.url) { mutableStateOf(false) }
+    var downloadPct by remember(ref.url) { mutableIntStateOf(-1) }
+    var activeCall by remember(ref.url) { mutableStateOf<okhttp3.Call?>(null) }
+    var viewerToast by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(ref.url) {
+        io { api.resolveMedia(ref.url) }
+            .onSuccess { source = it }
+            .onFailure { error = "视频地址获取失败" }
+    }
+    LaunchedEffect(viewerToast) {
+        if (viewerToast != null) {
+            delay(1800L)
+            viewerToast = null
+        }
+    }
+    LaunchedEffect(ready, isPlaying, scrubbing) {
+        while (ready && isPlaying && !scrubbing) {
+            videoViewRef?.let { v ->
+                runCatching {
+                    val cur = v.currentPosition.coerceAtLeast(0)
+                    positionMs = if (durationMs > 0) cur.coerceAtMost(durationMs) else cur
+                }
+            }
+            delay(200L)
+        }
+    }
+    DisposableEffect(ref.url) {
+        onDispose {
+            runCatching { activeCall?.cancel() }
+            activeCall = null
+        }
+    }
+
+    fun togglePlayPause() {
+        val vv = videoViewRef ?: return
+        view.tickHaptic()
+        if (isPlaying) {
+            runCatching { vv.pause() }
+            isPlaying = false
+            controlsVisible = true
+        } else {
+            if (durationMs > 0 && positionMs >= durationMs - 200) {
+                runCatching { vv.seekTo(0) }
+                positionMs = 0
+            }
+            runCatching { vv.start() }
+            isPlaying = true
+        }
+    }
+
+    val showChrome = controlsVisible || !isPlaying || saving || sharing || error != null
+
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Box(Modifier.fillMaxSize().background(Color.Black)) {
+        Box(Modifier.fillMaxSize().background(Color(0xFF08090C))) {
             source?.let { (u, h) ->
                 AndroidView(
                     factory = { c ->
-                        VideoView(c).apply {
-                            val mc = MediaController(c)
-                            mc.setAnchorView(this)
-                            setMediaController(mc)
-                            setOnPreparedListener { mp -> ready = true; mp.isLooping = false; start(); mc.show(2500) }
-                            setOnErrorListener { _, _, _ -> error = "视频无法播放"; true }
+                        val container = FrameLayout(c)
+                        val vv = VideoView(c).apply {
+                            setOnPreparedListener { mp ->
+                                ready = true
+                                durationMs = mp.duration.coerceAtLeast(0)
+                                mp.isLooping = false
+                                start()
+                                isPlaying = true
+                            }
+                            setOnCompletionListener {
+                                isPlaying = false
+                                if (durationMs > 0) positionMs = durationMs
+                                controlsVisible = true
+                            }
+                            setOnErrorListener { _, _, _ ->
+                                isPlaying = false
+                                error = "视频无法播放"
+                                true
+                            }
                             if (u.startsWith("file://", true)) setVideoPath(Uri.parse(u).path)
                             else setVideoURI(Uri.parse(u), h)
                         }
+                        videoViewRef = vv
+                        container.addView(
+                            vv,
+                            FrameLayout.LayoutParams(
+                                FrameLayout.LayoutParams.MATCH_PARENT,
+                                FrameLayout.LayoutParams.MATCH_PARENT,
+                                Gravity.CENTER
+                            )
+                        )
+                        container
                     },
-                    onRelease = { it.stopPlayback() },
-                    modifier = Modifier.align(Alignment.Center).fillMaxWidth()
+                    onRelease = { container ->
+                        val vv = (0 until container.childCount).firstNotNullOfOrNull { container.getChildAt(it) as? VideoView }
+                        runCatching { vv?.stopPlayback() }
+                        videoViewRef = null
+                    },
+                    modifier = Modifier.fillMaxSize()
                 )
             }
-            if (!ready && error == null) CircularProgressIndicator(Modifier.align(Alignment.Center).size(28.dp), strokeWidth = 2.4.dp, color = Color.White)
-            error?.let { Text(it, color = Color(0xFFBFC5D2), fontSize = 13.sp, modifier = Modifier.align(Alignment.Center)) }
-            Row(
-                Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
+
+            // 单击画面切换控件显隐，不与自定义滑块或底部双钮冲突
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { controlsVisible = !controlsVisible }
+            )
+
+            if (!ready && error == null) {
+                CircularProgressIndicator(Modifier.align(Alignment.Center).size(28.dp), strokeWidth = 2.4.dp, color = Color.White)
+            }
+            error?.let {
+                Text(it, color = Color(0xFFBFC5D2), fontSize = 13.sp, modifier = Modifier.align(Alignment.Center))
+            }
+            if (ready && !isPlaying && error == null) {
+                Box(
+                    Modifier
+                        .align(Alignment.Center)
+                        .size(58.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xB3000000))
+                        .border(0.8.dp, Color(0x38FFFFFF), CircleShape)
+                        .clickable { togglePlayPause() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.PlayArrow, "播放", tint = Color.White, modifier = Modifier.size(34.dp))
+                }
+            }
+
+            // 顶栏：文件名与实色底关闭钮（与全屏图片浏览一致）
+            AnimatedVisibility(
+                visible = showChrome,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.TopCenter)
             ) {
-                Text(ref.name, color = Color(0xFFD5DAE6), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp).clip(CircleShape).background(Color(0x66000000))) {
-                    Icon(Icons.Default.Close, "关闭", tint = Color.White, modifier = Modifier.size(20.dp))
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(Brush.verticalGradient(listOf(Color(0xCC000000), Color(0x00000000))))
+                        .statusBarsPadding()
+                        .padding(start = 16.dp, end = 14.dp, top = 10.dp, bottom = 22.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        ref.name,
+                        color = Color(0xFFD5DAE6),
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(end = 10.dp)
+                    )
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.size(36.dp).clip(CircleShape).background(Color(0xD91A1D24))
+                    ) {
+                        Icon(Icons.Default.Close, "关闭", tint = Color.White, modifier = Modifier.size(20.dp))
+                    }
+                }
+            }
+
+            // 微胶囊反馈提示（位于播控与双钮上方）
+            AnimatedVisibility(
+                visible = viewerToast != null,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 148.dp)
+            ) {
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color(0xEB1C2028))
+                        .border(0.7.dp, Color(0x2EFFFFFF), RoundedCornerShape(999.dp))
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        viewerToast.orEmpty(),
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+
+            // 底栏：播放进度条 + 居中「保存 / 分享」实色双钮（视频异常无法播放时仍可保存/分享原始文件）
+            AnimatedVisibility(
+                visible = showChrome,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.BottomCenter)
+            ) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(Brush.verticalGradient(listOf(Color(0x00000000), Color(0xD6000000))))
+                        .navigationBarsPadding()
+                        .padding(start = 16.dp, end = 16.dp, top = 26.dp, bottom = 18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    if (ready && durationMs > 0) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xD91D212A))
+                                    .border(0.7.dp, Color(0x2EFFFFFF), CircleShape)
+                                    .clickable { togglePlayPause() },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isPlaying) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Box(Modifier.width(3.dp).height(11.dp).clip(RoundedCornerShape(1.5.dp)).background(Color.White))
+                                        Box(Modifier.width(3.dp).height(11.dp).clip(RoundedCornerShape(1.5.dp)).background(Color.White))
+                                    }
+                                } else {
+                                    Icon(Icons.Default.PlayArrow, "播放", tint = Color.White, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                            Text(
+                                formatVideoTime(positionMs),
+                                color = Color(0xFFD5DAE6),
+                                fontSize = 11.5.sp,
+                                modifier = Modifier.widthIn(min = 34.dp)
+                            )
+                            Slider(
+                                value = positionMs.toFloat().coerceIn(0f, durationMs.toFloat()),
+                                onValueChange = { next ->
+                                    scrubbing = true
+                                    positionMs = next.toInt()
+                                },
+                                onValueChangeFinished = {
+                                    runCatching { videoViewRef?.seekTo(positionMs) }
+                                    scrubbing = false
+                                },
+                                valueRange = 0f..durationMs.toFloat(),
+                                colors = SliderDefaults.colors(
+                                    thumbColor = Color.White,
+                                    activeTrackColor = Color.White,
+                                    inactiveTrackColor = Color(0x4DFFFFFF)
+                                ),
+                                modifier = Modifier.weight(1f).height(26.dp)
+                            )
+                            Text(
+                                formatVideoTime(durationMs),
+                                color = Color(0xFFD5DAE6),
+                                fontSize = 11.5.sp,
+                                modifier = Modifier.widthIn(min = 34.dp)
+                            )
+                        }
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val busyAny = saving || sharing
+                        val saveLabel = when {
+                            saving && downloadPct in 1..99 -> "保存 $downloadPct%"
+                            saving -> "保存中"
+                            savedDone -> "已存"
+                            else -> "保存"
+                        }
+                        GalleryActionPill(
+                            label = saveLabel,
+                            busy = saving,
+                            enabled = !busyAny,
+                            onClick = {
+                                if (busyAny) return@GalleryActionPill
+                                view.tickHaptic()
+                                saving = true
+                                downloadPct = -1
+                                scope.launch {
+                                    io {
+                                        saveVideoToGallery(
+                                            ctx = ctx,
+                                            api = api,
+                                            ref = ref,
+                                            onCall = { activeCall = it },
+                                            onProgress = { p -> if (p >= 0f) downloadPct = (p * 100f).toInt().coerceIn(0, 100) }
+                                        )
+                                    }
+                                        .onSuccess {
+                                            savedDone = true
+                                            viewerToast = "已保存到相册"
+                                        }
+                                        .onFailure { e ->
+                                            if (e !is java.io.InterruptedIOException) {
+                                                viewerToast = "保存失败：${e.message?.take(24) ?: "请重试"}"
+                                            }
+                                        }
+                                    activeCall = null
+                                    downloadPct = -1
+                                    saving = false
+                                }
+                            }
+                        ) {
+                            if (savedDone) {
+                                AppIcons.Check(Brand.Lavender, 16.dp)
+                            } else {
+                                AppIcons.Download(Color.White, 17.dp)
+                            }
+                        }
+
+                        val shareLabel = when {
+                            sharing && downloadPct in 1..99 -> "分享 $downloadPct%"
+                            sharing -> "准备中"
+                            else -> "分享"
+                        }
+                        GalleryActionPill(
+                            label = shareLabel,
+                            busy = sharing,
+                            enabled = !busyAny,
+                            onClick = {
+                                if (busyAny) return@GalleryActionPill
+                                view.tickHaptic()
+                                sharing = true
+                                downloadPct = -1
+                                scope.launch {
+                                    io {
+                                        shareVideoToOtherApps(
+                                            ctx = ctx,
+                                            api = api,
+                                            ref = ref,
+                                            onCall = { activeCall = it },
+                                            onProgress = { p -> if (p >= 0f) downloadPct = (p * 100f).toInt().coerceIn(0, 100) }
+                                        )
+                                    }
+                                        .onSuccess { chooser ->
+                                            runCatching { videoViewRef?.pause() }
+                                            isPlaying = false
+                                            runCatching { ctx.startActivity(chooser) }
+                                                .onFailure { viewerToast = "无法打开系统分享" }
+                                        }
+                                        .onFailure { e ->
+                                            if (e !is java.io.InterruptedIOException) {
+                                                viewerToast = "分享失败：${e.message?.take(24) ?: "请重试"}"
+                                            }
+                                        }
+                                    activeCall = null
+                                    downloadPct = -1
+                                    sharing = false
+                                }
+                            }
+                        ) {
+                            AppIcons.ShareOut(Color.White, 17.dp)
+                        }
+                    }
                 }
             }
         }
