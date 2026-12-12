@@ -42,6 +42,8 @@ object AppState {
     private val recentlyCreatedSessions = java.util.concurrent.ConcurrentHashMap<String, Pair<Session, Long>>()
     /** 刚重命名的会话：10 秒内用本地新标题覆盖并发轮询拿回的旧标题，避免标题闪回。 */
     private val recentlyRenamedSession = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Long>>()
+    /** 刚在本地标已读的会话：12 秒防回弹窗口（记录当时已见 updatedAt，防止并发旧 sessions() 响应把红点闪回）。 */
+    private val recentlyReadSessionAt = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Long>>()
 
     /** 正在运行/排队中的聊天会话映射：chatSessionId -> taskId。 */
     val runningTasks = mutableStateMapOf<String, String>()
@@ -182,7 +184,7 @@ object AppState {
         prefs.edit().putStringSet("muted_sessions", HashSet(next)).apply()
         onMain {
             mutedSessions.value = next
-            unreadCount.intValue = sessions.count { it.unread && it.id !in next }
+            unreadCount.intValue = countUnreadSessions(sessions, next)
             notifyBubble()
         }
         return sessionId in next
@@ -261,9 +263,14 @@ object AppState {
         onMain { otaState.value = block(otaState.value) }
     }
 
+    private fun countUnreadSessions(source: List<Session>, muted: Set<String> = mutedSessionsSnap): Int =
+        source.count { it.unread && it.id !in muted && !runningTasks.containsKey(it.id) }
+
     fun markSessionReadLocally(sessionId: String) {
         if (sessionId.isEmpty()) return
         synchronized(sessionsLock) {
+            val knownUpd = sessionsSnapshot.firstOrNull { it.id == sessionId }?.updatedAt.orEmpty()
+            recentlyReadSessionAt[sessionId] = knownUpd to System.currentTimeMillis()
             sessionsSnapshot = sessionsSnapshot.map { if (it.id == sessionId) it.copy(unread = false) else it }
         }
         onMain {
@@ -271,7 +278,7 @@ object AppState {
             if (idx >= 0 && sessions[idx].unread) {
                 sessions[idx] = sessions[idx].copy(unread = false)
             }
-            unreadCount.intValue = sessions.count { it.unread && it.id !in mutedSessionsSnap }
+            unreadCount.intValue = countUnreadSessions(sessions)
             notifyBubble()
         }
     }
@@ -368,6 +375,7 @@ object AppState {
             recentlyArchivedSessionAt.clear()
             recentlyCreatedSessions.clear()
             recentlyRenamedSession.clear()
+            recentlyReadSessionAt.clear()
         }
         myUserId = ""
         onMain {
@@ -446,14 +454,33 @@ object AppState {
             recentlyArchivedSessionAt.entries.removeIf { now - it.value > 10_000L }
             recentlyCreatedSessions.entries.removeIf { now - it.value.second > 15_000L }
             recentlyRenamedSession.entries.removeIf { now - it.value.second > 10_000L }
+            recentlyReadSessionAt.entries.removeIf { now - it.value.second > 12_000L }
             val kept = if (recentlyArchivedSessionAt.isEmpty()) list else list.filterNot { recentlyArchivedSessionAt.containsKey(it.id) }
             val ids = kept.map { it.id }.toHashSet()
             val pendingCreated = recentlyCreatedSessions.values
                 .map { it.first }
                 .filter { it.id !in ids && !recentlyArchivedSessionAt.containsKey(it.id) }
             val merged = if (pendingCreated.isEmpty()) kept else pendingCreated + kept
-            val out = if (recentlyRenamedSession.isEmpty()) merged else merged.map { s ->
+            val renamed = if (recentlyRenamedSession.isEmpty()) merged else merged.map { s ->
                 recentlyRenamedSession[s.id]?.let { s.copy(title = it.first) } ?: s
+            }
+            val out = if (recentlyReadSessionAt.isEmpty()) renamed else renamed.map { s ->
+                if (!s.unread) {
+                    s
+                } else {
+                    val rec = recentlyReadSessionAt[s.id]
+                    if (rec == null) {
+                        s
+                    } else {
+                        val knownUpd = rec.first
+                        if (knownUpd.isEmpty() || s.updatedAt.isEmpty() || s.updatedAt <= knownUpd) {
+                            s.copy(unread = false)
+                        } else {
+                            recentlyReadSessionAt.remove(s.id)
+                            s
+                        }
+                    }
+                }
             }
             sessionsSnapshot = out
             if (fromServer) sessionsSynced = true
@@ -469,11 +496,11 @@ object AppState {
         return filtered
     }
 
-    /** 按统一口径重算未读数（始终排除已开启免打扰的会话）。 */
+    /** 按统一口径重算未读数（始终排除已开启免打扰及运行中会话，与侧边栏视觉红点完全一致）。 */
     fun recomputeUnreadCount(list: List<Session>? = null) {
         onMain {
             val source = list ?: sessions
-            unreadCount.intValue = source.count { it.unread && it.id !in mutedSessionsSnap }
+            unreadCount.intValue = countUnreadSessions(source)
             notifyBubble()
         }
     }
@@ -503,7 +530,7 @@ object AppState {
         onMain {
             sessions.removeAll { it.id == sessionId }
             runningTasks.remove(sessionId)
-            unreadCount.intValue = sessions.count { it.unread && it.id !in mutedSessionsSnap }
+            unreadCount.intValue = countUnreadSessions(sessions)
             notifyBubble()
         }
         return next
@@ -553,6 +580,7 @@ object AppState {
         onMain {
             runningTasks.clear()
             list.forEach { runningTasks[it.chatSessionId] = it.taskId }
+            unreadCount.intValue = countUnreadSessions(sessions)
             notifyBubble()
         }
     }
@@ -561,6 +589,7 @@ object AppState {
         if (sessionId.isEmpty()) return
         onMain {
             if (taskId.isNullOrEmpty()) runningTasks.remove(sessionId) else runningTasks[sessionId] = taskId
+            unreadCount.intValue = countUnreadSessions(sessions)
             notifyBubble()
         }
     }

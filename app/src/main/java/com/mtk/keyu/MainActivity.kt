@@ -1363,7 +1363,9 @@ fun ChatHome(
 
     val currentAgent = agents.firstOrNull { it.id == agentId }
     val agentName = currentAgent?.name ?: "选择智能体"
-    val unreadSessions = sessions.count { it.unread && it.id != sessionId && it.id !in mutedSessions }
+    val unreadSessions = sessions.count {
+        it.unread && it.id != sessionId && it.id !in mutedSessions && !AppState.runningTasks.containsKey(it.id)
+    }
     val me = AppState.meProfile.value
     val userName = me?.name?.ifEmpty { prefs.getString("email", "")!!.substringBefore("@") } ?: prefs.getString("email", "")!!.substringBefore("@")
     val userAvatar = me?.avatarUrl ?: prefs.getString("user_avatar", "").orEmpty()
@@ -1488,7 +1490,7 @@ fun ChatHome(
                                             overflow = TextOverflow.Ellipsis,
                                             fontSize = 14.5.sp,
                                             color = if (sel) Brand.Navy else Brand.Ink,
-                                            fontWeight = if (s.unread || sel) FontWeight.SemiBold else FontWeight.Medium,
+                                            fontWeight = if ((s.unread && !isTyping) || sel) FontWeight.SemiBold else FontWeight.Medium,
                                             modifier = Modifier.weight(1f)
                                         )
                                         if (isMuted) {
@@ -2674,6 +2676,8 @@ fun ChatHome(
                                 // 发送请求完成后立即释放按钮，允许进行中继续连续插入排队消息
                                 sending = false
                                 sendRes.onSuccess { (sid, created) ->
+                                    AppState.markSessionReadLocally(sid)
+                                    launch { io { api.markRead(sid) } }
                                     if (created) {
                                         launch { io { api.sessions() } }
                                     }

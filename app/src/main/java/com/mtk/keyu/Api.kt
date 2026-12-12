@@ -697,15 +697,17 @@ class Api(private val prefs: SharedPreferences) {
             val sid = it.str("id").trim()
             if (sid.isEmpty()) return@mapNotNull null
             val last = it.optJSONObject("last_message")
+            val lastRole = last?.str("role").orEmpty()
+            val lastContent = last?.str("content").orEmpty()
             Session(
                 id = sid,
                 agentId = it.str("agent_id"),
                 title = it.str("title"),
                 updatedAt = last?.str("created_at")?.takeIf { s -> s.isNotEmpty() } ?: it.str("updated_at"),
-                unread = it.optBoolean("has_unread"),
+                unread = it.optBoolean("has_unread") && !(lastRole == "user" && lastContent.isNotEmpty()),
                 pinned = it.optBoolean("pinned"),
-                lastRole = last?.str("role").orEmpty(),
-                lastContent = last?.str("content").orEmpty(),
+                lastRole = lastRole,
+                lastContent = lastContent,
             )
         }.sortedWith(compareByDescending<Session> { it.pinned }.thenByDescending { it.updatedAt })
             .let { AppState.updateSessions(it, fromServer = true) }

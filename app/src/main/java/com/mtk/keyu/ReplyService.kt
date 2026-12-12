@@ -46,9 +46,10 @@ class ReplyService : Service() {
             api.refresh()
             api.agents()
             val list = api.sessions()
+            val runningIds = api.pendingTasks().map { it.chatSessionId }.toHashSet()
             list.forEach { lastSeenSessionAt[it.id] = it.updatedAt }
             sessionsPrimed = true
-            updateUnread(list.count { it.unread && !AppState.isSessionMuted(prefs, it.id) })
+            updateUnread(list.count { it.unread && it.id !in runningIds && !AppState.isSessionMuted(prefs, it.id) })
         }.onFailure { e ->
             android.util.Log.w("MFLOAT", "ReplyService prime error: ${e.message}")
         }
@@ -95,8 +96,8 @@ class ReplyService : Service() {
                     runCatching { pollInbox() }
                 }
                 val sessions = api.sessions()
-                api.pendingTasks()
-                updateUnread(sessions.count { it.unread && !AppState.isSessionMuted(prefs, it.id) })
+                val runningIds = api.pendingTasks().map { it.chatSessionId }.toHashSet()
+                updateUnread(sessions.count { it.unread && it.id !in runningIds && !AppState.isSessionMuted(prefs, it.id) })
 
                 if (!sessionsPrimed) {
                     sessions.forEach { lastSeenSessionAt[it.id] = it.updatedAt }
