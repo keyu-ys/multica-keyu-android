@@ -2249,6 +2249,7 @@ fun ChatHome(
                 }
                 var busyQueueAction by remember { mutableStateOf<String?>(null) }
                 val canSteerQueued = pendingTask?.status in setOf("running", "dispatched", "waiting_local_directory")
+                val msgsById = remember(msgs) { msgs.associateBy { it.id } }
 
                 AnimatedVisibility(
                     visible = queuedTasks.isNotEmpty(),
@@ -2256,6 +2257,7 @@ fun ChatHome(
                 ) {
                     ChatQueueBar(
                         tasks = queuedTasks,
+                        msgsById = msgsById,
                         canSteer = canSteerQueued,
                         busyKey = busyQueueAction,
                         glassBackdrop = chatBackdrop,
@@ -3479,9 +3481,30 @@ fun ChatHome(
     }
 }
 
+private fun summarizeQueuedAttachments(atts: List<Att>): String {
+    if (atts.isEmpty()) return ""
+    val imgCount = atts.count { it.isImage() }
+    val vidCount = atts.count { it.isVideo() }
+    val fileCount = atts.size - imgCount - vidCount
+    return when {
+        imgCount == atts.size -> if (imgCount == 1) "[图片]" else "[图片] $imgCount 张"
+        vidCount == atts.size -> if (vidCount == 1) "[视频] ${atts[0].name.trim()}".trim() else "[视频] $vidCount 个"
+        atts.size == 1 -> atts[0].name.trim().takeIf { it.isNotEmpty() }?.let { "[文件] $it" } ?: "[附件]"
+        else -> {
+            val parts = buildList {
+                if (imgCount > 0) add("${imgCount}张图片")
+                if (vidCount > 0) add("${vidCount}个视频")
+                if (fileCount > 0) add("${fileCount}个文件")
+            }
+            if (parts.isNotEmpty()) "[${parts.joinToString("、")}]" else "[附件] ${atts.size} 项"
+        }
+    }
+}
+
 @Composable
 private fun ChatQueueBar(
     tasks: List<QueuedTask>,
+    msgsById: Map<String, Msg> = emptyMap(),
     canSteer: Boolean,
     busyKey: String?,
     glassBackdrop: LiquidGlassBackdropState? = null,
@@ -3530,54 +3553,97 @@ private fun ChatQueueBar(
             val removeKey = "remove:${task.taskId}"
             val isBusy = busyKey != null
             var expanded by remember(task.taskId) { mutableStateOf(false) }
+            val linkedMsg = task.messageId.takeIf { it.isNotEmpty() }?.let { msgsById[it] }
+            val resolvedContent = task.content.trim().ifEmpty { linkedMsg?.content?.trim().orEmpty() }
+            val linkedAtts = linkedMsg?.atts.orEmpty()
+            val isWakeup = task.messageKind.equals("wakeup", ignoreCase = true) ||
+                linkedMsg?.isWakeupRow == true ||
+                (resolvedContent.isEmpty() && linkedAtts.isEmpty() && task.attachmentCount == 0 && task.taskId != "local_queued")
+            val timeStr = timeLabel(task.createdAt.ifEmpty { linkedMsg?.createdAt.orEmpty() })
             Row(
                 Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
                     .background(Color.White)
                     .border(0.5.dp, Brand.Border, RoundedCornerShape(10.dp))
-                    .clickable { expanded = !expanded }
+                    .then(if (!isWakeup && resolvedContent.isNotEmpty()) Modifier.clickable { expanded = !expanded } else Modifier)
                     .padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(Modifier.size(5.dp).background(Brand.Lavender, CircleShape))
+                Box(Modifier.size(5.dp).background(if (isWakeup) Brand.Navy else Brand.Lavender, CircleShape))
                 Spacer(Modifier.width(8.dp))
-                val issuePrefix = AppState.workspaceIssuePrefix.value
-                val queueDisplay = remember(task.content, issuePrefix) {
-                    val raw = task.content.trim()
-                    if (raw.isEmpty()) androidx.compose.ui.text.AnnotatedString("排队消息")
-                    else buildMentionStyledText(raw, issuePrefix)
-                }
-                PillText(
-                    queueDisplay,
-                    fontSize = 13.sp,
-                    color = Brand.InkSoft,
-                    maxLines = if (expanded) Int.MAX_VALUE else 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Spacer(Modifier.width(8.dp))
-                // 直接引导按钮（类似 Codex Steer）
-                Box(
-                    Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (canSteer && !isBusy) Brand.LavenderSoft else Brand.Surface)
-                        .clickable(enabled = canSteer && !isBusy) { onSteer(task.taskId) }
-                        .padding(horizontal = 9.dp, vertical = 4.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (busyKey == steerKey) {
-                        CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.6.dp, color = Brand.Navy)
-                    } else {
+                if (isWakeup) {
+                    Row(
+                        Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(Brand.LavenderSoft)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                "自动跟进",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Brand.Navy,
+                                maxLines = 1
+                            )
+                        }
                         Text(
-                            "引导",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = if (canSteer && !isBusy) Brand.Navy else Brand.Subtle
+                            if (timeStr.isNotEmpty()) "后台唤醒 · $timeStr" else "后台唤醒待执行",
+                            fontSize = 12.5.sp,
+                            color = Brand.InkSoft,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
+                } else {
+                    val issuePrefix = AppState.workspaceIssuePrefix.value
+                    val attSummary = remember(linkedAtts, task.attachmentCount) {
+                        summarizeQueuedAttachments(linkedAtts).ifEmpty {
+                            if (task.attachmentCount > 0) "[附件] ${task.attachmentCount} 项" else "排队消息"
+                        }
+                    }
+                    val queueDisplay = remember(resolvedContent, attSummary, issuePrefix) {
+                        if (resolvedContent.isEmpty()) androidx.compose.ui.text.AnnotatedString(attSummary)
+                        else buildMentionStyledText(resolvedContent, issuePrefix)
+                    }
+                    PillText(
+                        queueDisplay,
+                        fontSize = 13.sp,
+                        color = Brand.InkSoft,
+                        maxLines = if (expanded) Int.MAX_VALUE else 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
-                Spacer(Modifier.width(4.dp))
+                Spacer(Modifier.width(8.dp))
+                if (!isWakeup) {
+                    // 直接引导按钮（类似 Codex Steer）
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (canSteer && !isBusy) Brand.LavenderSoft else Brand.Surface)
+                            .clickable(enabled = canSteer && !isBusy) { onSteer(task.taskId) }
+                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (busyKey == steerKey) {
+                            CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.6.dp, color = Brand.Navy)
+                        } else {
+                            Text(
+                                "引导",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (canSteer && !isBusy) Brand.Navy else Brand.Subtle
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(4.dp))
+                }
                 Box(
                     Modifier
                         .size(26.dp)

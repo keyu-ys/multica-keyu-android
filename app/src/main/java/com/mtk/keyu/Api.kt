@@ -142,6 +142,8 @@ data class QueuedTask(
     val content: String,
     val messageId: String = "",
     val createdAt: String = "",
+    val messageKind: String = "",
+    val attachmentCount: Int = 0,
 )
 data class PendingTask(
     val taskId: String,
@@ -1042,13 +1044,17 @@ class Api(private val prefs: SharedPreferences) {
         if (tid.isEmpty()) null else {
             val qArr = o.optJSONArray("queued_tasks") ?: JSONArray()
             val queued = (0 until qArr.length()).map { qArr.getJSONObject(it) }.mapNotNull { q ->
-                val qid = q.optString("task_id")
+                val qid = q.str("task_id").ifEmpty { q.str("id") }
                 if (qid.isEmpty()) null else QueuedTask(
                     taskId = qid,
-                    status = q.optString("status"),
-                    content = q.optString("content"),
-                    messageId = q.optString("message_id"),
-                    createdAt = q.optString("created_at")
+                    status = q.str("status"),
+                    content = q.str("content").ifEmpty { q.str("message") },
+                    messageId = q.str("message_id"),
+                    createdAt = q.str("created_at"),
+                    messageKind = firstNonBlank(q, "message_kind", "kind", "trigger_type", "source"),
+                    attachmentCount = q.optJSONArray("attachments")?.length()
+                        ?: q.optJSONArray("attachment_ids")?.length()
+                        ?: q.optInt("attachment_count", 0)
                 )
             }
             PendingTask(
