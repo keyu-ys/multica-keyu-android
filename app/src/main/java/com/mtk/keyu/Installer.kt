@@ -223,7 +223,7 @@ object Installer {
             ?: error("无法写入下载目录")
         try {
             resolver.openOutputStream(uri)?.use { out ->
-                file.inputStream().use { it.copyTo(out) }
+                file.inputStream().use { it.copyTo(out, 1 shl 17) }
             } ?: error("下载目录写入流打开失败")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 values.clear()
@@ -235,6 +235,55 @@ object Installer {
             throw e
         }
         return safeName
+    }
+
+    /** 清洗 APK 分享/保存文件名并补齐 `.apk` 后缀，避免路径分隔符或空白字符异常。 */
+    fun sanitizeApkFileName(rawName: String, fallbackBase: String = "app"): String {
+        val base = rawName.substringAfterLast('/').substringBefore('#').substringBefore('?')
+            .trim()
+            .replace(Regex("[\\\\/:*?\"<>|\\s]+"), "_")
+            .trim('_')
+            .ifBlank {
+                fallbackBase.trim()
+                    .replace(Regex("[\\\\/:*?\"<>|\\s]+"), "_")
+                    .trim('_')
+                    .ifBlank { "app" }
+            }
+        return if (base.endsWith(".apk", ignoreCase = true)) base else "$base.apk"
+    }
+
+    /**
+     * 通过 FileProvider 唤起系统分享面板发送安装包（适配微信/飞书等）：
+     * - 使用 `application/octet-stream` 避免部分系统分享面板过滤微信；
+     * - 若文件已位于 `cacheDir/files/` 下且同名，则直接共享免二次拷贝大包。
+     */
+    fun shareApk(ctx: Context, file: File, displayName: String): Boolean {
+        val safeName = sanitizeApkFileName(displayName)
+        val filesRoot = File(ctx.cacheDir, "files").canonicalPath
+        val target = if (file.canonicalPath.startsWith(filesRoot) && file.name == safeName) {
+            file
+        } else {
+            val dir = File(ctx.cacheDir, "files/apk_share/direct").apply { mkdirs() }
+            val dst = File(dir, safeName)
+            if (dst.canonicalPath != file.canonicalPath) {
+                file.inputStream().use { input ->
+                    dst.outputStream().use { out -> input.copyTo(out, 1 shl 17) }
+                }
+            }
+            dst
+        }
+        val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", target)
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "application/octet-stream"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_TITLE, safeName)
+            clipData = ClipData.newRawUri(safeName, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(send, "分享安装包").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        return runCatching { ctx.startActivity(chooser); true }.getOrDefault(false)
     }
 
     /** 通过 FileProvider 唤起系统分享面板（保留原文件名）。 */

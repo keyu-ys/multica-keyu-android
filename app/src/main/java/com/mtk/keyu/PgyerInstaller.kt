@@ -212,6 +212,13 @@ object PgyerResolver {
         return hit.first
     }
 
+    /** 读取本机已为该蒲公英短链确认记住的安装密码（未记录或无密码时返回空串）。 */
+    fun rememberedPassword(ctx: Context, rawUrl: String): String {
+        val shortcut = extractPgyerShortcut(rawUrl)?.lowercase() ?: return ""
+        val prefs = ctx.applicationContext.getSharedPreferences("settings", Context.MODE_PRIVATE)
+        return prefs.getString("pgyer_pwd_$shortcut", "").orEmpty().trim()
+    }
+
     /** 轻量拉取公开页元信息（图标 / 应用名 / 版本 / 大小 / 平台 / 当前构建 aKey），不提交密码。 */
     suspend fun fetchPreview(rawUrl: String): PgyerMeta? = withContext(Dispatchers.IO) {
         val shortcut = extractPgyerShortcut(rawUrl) ?: return@withContext null
@@ -631,6 +638,7 @@ fun PgyerApkCard(
     }
     val st = AppState.installs[installKey] ?: AppState.InstallStatus(sizeBytes = meta?.sizeBytes ?: 0L)
     val isNonAndroid = meta?.platform == "ios" || meta?.platform == "harmony"
+    var showActions by remember(url) { mutableStateOf(false) }
 
     fun openInAppWeb() {
         if (onOpenWebFallback != null) onOpenWebFallback()
@@ -720,43 +728,52 @@ fun PgyerApkCard(
             .padding(horizontal = 12.dp, vertical = 10.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
+            Row(
                 Modifier
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(Color(0xFFEEF1F8))
-                    .border(0.5.dp, Color(0x0E141822), RoundedCornerShape(9.dp)),
-                contentAlignment = Alignment.Center
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { showActions = true }
+                    .padding(end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                val bmp = iconBmp
-                if (bmp != null) {
-                    Image(
-                        bitmap = bmp,
-                        contentDescription = title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    AppIcons.PackageBox(Brand.Navy, 17.dp)
+                Box(
+                    Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(Color(0xFFEEF1F8))
+                        .border(0.5.dp, Color(0x0E141822), RoundedCornerShape(9.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val bmp = iconBmp
+                    if (bmp != null) {
+                        Image(
+                            bitmap = bmp,
+                            contentDescription = title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        AppIcons.PackageBox(Brand.Navy, 17.dp)
+                    }
                 }
-            }
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                Text(
-                    title,
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Brand.Ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    metaLine,
-                    fontSize = 11.5.sp,
-                    color = Brand.Muted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        title,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Brand.Ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        metaLine,
+                        fontSize = 11.5.sp,
+                        color = Brand.Muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
             when {
@@ -941,5 +958,81 @@ fun PgyerApkCard(
                 }
             }
         }
+    }
+
+    if (showActions) {
+        val rememberedPwd = remember(url, showActions) { PgyerResolver.rememberedPassword(ctx, url) }
+        ApkActionSheetDialog(
+            api = api,
+            title = title,
+            metaLine = metaLine,
+            cacheKeyHint = installKey,
+            installCacheKeyHint = installKey,
+            installPhase = st.phase,
+            isNonAndroid = isNonAndroid,
+            iconBitmap = iconBmp,
+            copyableUrl = url,
+            rememberedPassword = rememberedPwd,
+            onPrimaryInstallAction = {
+                when (st.phase) {
+                    AppState.InstallPhase.INSTALLED -> {
+                        if (st.pkg.isEmpty() || !Installer.launchApp(ctx, st.pkg)) AppState.showToast("已安装")
+                    }
+                    AppState.InstallPhase.AWAITING_CONFIRM -> {
+                        if (!Installer.launchPendingConfirm(ctx, st.confirmIntent)) {
+                            triggerResolveAndInstall()
+                        }
+                    }
+                    else -> triggerResolveAndInstall()
+                }
+            },
+            onOpenWeb = { openInAppWeb() },
+            resolveDownload = { manualPwd ->
+                when (val res = PgyerResolver.resolveDirectApk(ctx, url, manualPwd)) {
+                    is PgyerResolveResult.Ready -> {
+                        meta = res.meta
+                        activeBuildKey = res.buildKey
+                        needPwd = false
+                        pwdInput = ""
+                        pwdError = ""
+                        val key = "pgyer_${res.buildKey}"
+                        AppState.updateInstall(key) {
+                            it.copy(
+                                label = res.meta.appName.ifBlank { it.label },
+                                version = res.meta.versionDisplay.ifBlank { it.version },
+                                sizeBytes = if (res.meta.sizeBytes > 0L) res.meta.sizeBytes else it.sizeBytes,
+                            )
+                        }
+                        val baseName = res.meta.appName.ifBlank { shortcut.ifBlank { "app" } }
+                        val verSuffix = res.meta.version.trim().trimStart('v', 'V')
+                            .takeIf { it.isNotEmpty() }
+                            ?.let { "_v$it" }
+                            .orEmpty()
+                        ApkDownloadSourceResult.Ready(
+                            cacheKey = key,
+                            url = res.apkUrl,
+                            fileName = Installer.sanitizeApkFileName("$baseName$verSuffix", shortcut.ifBlank { "app" }),
+                            headers = res.headers,
+                            installCacheKey = key,
+                        )
+                    }
+                    is PgyerResolveResult.NeedPassword -> {
+                        meta = res.meta
+                        if (res.meta.buildKey.isNotEmpty()) activeBuildKey = res.meta.buildKey
+                        ApkDownloadSourceResult.NeedPassword(res.message)
+                    }
+                    is PgyerResolveResult.UnsupportedPlatform -> {
+                        meta = res.meta
+                        val msg = if (res.platform == "ios") "该链接为 iOS 安装包，不支持分享安卓 APK" else "该链接为鸿蒙安装包，不支持分享安卓 APK"
+                        ApkDownloadSourceResult.Error(msg)
+                    }
+                    is PgyerResolveResult.Error -> {
+                        if (res.meta != null) meta = res.meta
+                        ApkDownloadSourceResult.Error(res.message)
+                    }
+                }
+            },
+            onDismiss = { showActions = false },
+        )
     }
 }

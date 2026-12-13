@@ -4018,6 +4018,32 @@ fun ApkCard(api: Api, att: Att) {
     val ctx = LocalContext.current
     val st = AppState.installs[att.id] ?: AppState.InstallStatus(sizeBytes = att.size)
     val apkUrl = remember(api.server, att.id) { "${api.server}/api/attachments/${att.id}/download" }
+    val meta = remember(st.version, st.sizeBytes, att.size) {
+        buildList {
+            if (st.version.isNotEmpty()) add(verLabel(st.version))
+            val sz = Installer.formatSize(if (st.sizeBytes > 0) st.sizeBytes else att.size)
+            if (sz.isNotEmpty()) add(sz)
+            if (isEmpty()) add("APK")
+        }.joinToString(" · ")
+    }
+    var showActions by remember(att.id) { mutableStateOf(false) }
+
+    fun triggerPrimaryInstall() {
+        when (st.phase) {
+            AppState.InstallPhase.INSTALLED -> {
+                if (st.pkg.isEmpty() || !Installer.launchApp(ctx, st.pkg)) AppState.showToast("已安装")
+            }
+            AppState.InstallPhase.AWAITING_CONFIRM -> {
+                if (!Installer.launchPendingConfirm(ctx, st.confirmIntent)) {
+                    ApkDownloadManager.start(ctx, api, att.id, apkUrl)
+                }
+            }
+            AppState.InstallPhase.IDLE, AppState.InstallPhase.ERROR -> {
+                ApkDownloadManager.start(ctx, api, att.id, apkUrl)
+            }
+            else -> Unit
+        }
+    }
 
     Column(
         Modifier
@@ -4029,22 +4055,25 @@ fun ApkCard(api: Api, att: Att) {
             .padding(horizontal = 12.dp, vertical = 10.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier.size(34.dp).clip(RoundedCornerShape(9.dp)).background(Color(0xFFEEF1F8)),
-                contentAlignment = Alignment.Center
+            Row(
+                Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { showActions = true }
+                    .padding(end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                AppIcons.PackageBox(Brand.Navy, 17.dp)
-            }
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                Text(st.label.ifEmpty { att.name }, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = Brand.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val meta = buildList {
-                    if (st.version.isNotEmpty()) add(verLabel(st.version))
-                    val sz = Installer.formatSize(if (st.sizeBytes > 0) st.sizeBytes else att.size)
-                    if (sz.isNotEmpty()) add(sz)
-                    if (isEmpty()) add("APK")
-                }.joinToString(" · ")
-                Text(meta, fontSize = 11.5.sp, color = Brand.Muted, maxLines = 1)
+                Box(
+                    Modifier.size(34.dp).clip(RoundedCornerShape(9.dp)).background(Color(0xFFEEF1F8)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    AppIcons.PackageBox(Brand.Navy, 17.dp)
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(st.label.ifEmpty { att.name }, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = Brand.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(meta, fontSize = 11.5.sp, color = Brand.Muted, maxLines = 1)
+                }
             }
 
             when (st.phase) {
@@ -4076,11 +4105,7 @@ fun ApkCard(api: Api, att: Att) {
                     elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                     shape = CircleShape,
-                    onClick = {
-                        if (!Installer.launchPendingConfirm(ctx, st.confirmIntent)) {
-                            ApkDownloadManager.start(ctx, api, att.id, apkUrl)
-                        }
-                    },
+                    onClick = { triggerPrimaryInstall() },
                     modifier = Modifier.height(29.dp)
                 ) { Text("去确认", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
                 AppState.InstallPhase.INSTALLING -> MiniIndigoSpinner(15.dp)
@@ -4088,7 +4113,7 @@ fun ApkCard(api: Api, att: Att) {
                     border = androidx.compose.foundation.BorderStroke(0.7.dp, Color(0xFFDCE1EE)),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                     shape = CircleShape,
-                    onClick = { if (st.pkg.isEmpty() || !Installer.launchApp(ctx, st.pkg)) AppState.showToast("已安装") },
+                    onClick = { triggerPrimaryInstall() },
                     modifier = Modifier.height(29.dp)
                 ) { Text("打开", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Brand.Navy) }
                 AppState.InstallPhase.IDLE, AppState.InstallPhase.ERROR -> Button(
@@ -4096,7 +4121,7 @@ fun ApkCard(api: Api, att: Att) {
                     elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp),
                     contentPadding = PaddingValues(horizontal = 13.dp, vertical = 0.dp),
                     shape = CircleShape,
-                    onClick = { ApkDownloadManager.start(ctx, api, att.id, apkUrl) },
+                    onClick = { triggerPrimaryInstall() },
                     modifier = Modifier.height(29.dp)
                 ) { Text(if (st.phase == AppState.InstallPhase.ERROR) "重试" else "安装", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
             }
@@ -4126,6 +4151,28 @@ fun ApkCard(api: Api, att: Att) {
                 modifier = Modifier.padding(top = 6.dp)
             )
         }
+    }
+
+    if (showActions) {
+        ApkActionSheetDialog(
+            api = api,
+            title = st.label.ifEmpty { att.name },
+            metaLine = meta,
+            cacheKeyHint = "att_${att.id}",
+            installCacheKeyHint = att.id,
+            installPhase = st.phase,
+            copyableUrl = null,
+            onPrimaryInstallAction = { triggerPrimaryInstall() },
+            resolveDownload = {
+                ApkDownloadSourceResult.Ready(
+                    cacheKey = "att_${att.id}",
+                    url = apkUrl,
+                    fileName = Installer.sanitizeApkFileName(att.name, st.label.ifBlank { "app" }),
+                    installCacheKey = att.id,
+                )
+            },
+            onDismiss = { showActions = false },
+        )
     }
 }
 
