@@ -276,3 +276,21 @@ fun rememberSmoothLoadingVisible(
     }
     return visible
 }
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+private val NoAutoScrollBringIntoViewSpec = object : androidx.compose.foundation.gestures.BringIntoViewSpec {
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float = 0f
+}
+
+/**
+ * 禁止仅读区域长按选字/聚焦时触发 BringIntoView 自动回拉滚动位置：
+ * 长文使用 `SelectionContainer` 包裹时，长按底部文字若不屏蔽，焦点会尝试把整块容器顶边拉回视口，造成明显跳动。
+ */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+internal fun DisableFocusAutoScroll(content: @Composable () -> Unit) {
+    androidx.compose.runtime.CompositionLocalProvider(
+        androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides NoAutoScrollBringIntoViewSpec,
+        content = content
+    )
+}

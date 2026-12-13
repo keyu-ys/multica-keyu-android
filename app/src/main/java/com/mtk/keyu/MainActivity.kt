@@ -1942,15 +1942,16 @@ fun ChatHome(
                         animationSpec = tween(durationMillis = if (chatListSettled && !sessionCurtain) 140 else 0),
                         label = "chatListAlpha"
                     )
-                    LazyColumn(
-                        Modifier
-                            .fillMaxSize()
-                            .graphicsLayer { alpha = if (!chatListSettled) 0f else chatListAlpha }
-                            .nestedScroll(dismissOnScroll),
-                        state = listState,
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = mainTopBarDp + chatTopBarDp + 8.dp, bottom = chatBottomBarDp + 16.dp)
-                    ) {
+                    DisableFocusAutoScroll {
+                        LazyColumn(
+                            Modifier
+                                .fillMaxSize()
+                                .graphicsLayer { alpha = if (!chatListSettled) 0f else chatListAlpha }
+                                .nestedScroll(dismissOnScroll),
+                            state = listState,
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = mainTopBarDp + chatTopBarDp + 8.dp, bottom = chatBottomBarDp + 16.dp)
+                        ) {
                         if (hasMoreOlder || loadingOlder) {
                             item(key = "load_older_chat") {
                                 Box(
@@ -2021,6 +2022,7 @@ fun ChatHome(
                         }
                         // 底部锚点：保证长回复/流式回复始终可准确滚动到最底端
                         item(key = "bottom_anchor") { Spacer(Modifier.height(1.dp)) }
+                        }
                     }
                 }
 

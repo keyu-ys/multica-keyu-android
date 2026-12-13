@@ -8,6 +8,7 @@ import android.graphics.Color as AColor
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.Image
@@ -49,9 +50,55 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.SequenceInputStream
+import java.util.Collections
+
+private const val PREVIEW_HOST = "multica.local"
+private const val PREVIEW_DOC_PATH = "/__preview__/document"
+private const val PREVIEW_DOC_URL = "https://$PREVIEW_HOST$PREVIEW_DOC_PATH"
+
+/** 为任意大小的本地 HTML / SVG 提供零内存峰值流式响应，绕过 loadDataWithBaseURL 与 1 MB 截断限制。 */
+private fun openHtmlPreviewResponse(file: File, isSvg: Boolean): WebResourceResponse {
+    val headers = mapOf("Cache-Control" to "no-store")
+    if (isSvg) {
+        return WebResourceResponse("image/svg+xml", "UTF-8", 200, "OK", headers, BufferedInputStream(file.inputStream()))
+    }
+    val headBuf = ByteArray(4096)
+    val headRead = file.inputStream().use { ins ->
+        var off = 0
+        while (off < headBuf.size) {
+            val n = ins.read(headBuf, off, headBuf.size - off)
+            if (n <= 0) break
+            off += n
+        }
+        off
+    }
+    val headStr = String(headBuf, 0, headRead, Charsets.UTF_8)
+    val isFullHtml = Regex("<html[\\s>]|<!doctype", RegexOption.IGNORE_CASE).containsMatchIn(headStr)
+    val stream = if (isFullHtml) {
+        BufferedInputStream(file.inputStream())
+    } else {
+        val prefix = "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,maximum-scale=5\"></head><body>"
+            .toByteArray(Charsets.UTF_8)
+        val suffix = "</body></html>".toByteArray(Charsets.UTF_8)
+        SequenceInputStream(
+            Collections.enumeration(
+                listOf(
+                    ByteArrayInputStream(prefix),
+                    BufferedInputStream(file.inputStream()),
+                    ByteArrayInputStream(suffix)
+                )
+            )
+        )
+    }
+    return WebResourceResponse("text/html", "UTF-8", 200, "OK", headers, stream)
+}
 
 enum class PreviewKind { MARKDOWN, HTML, PDF, CSV, JSON, CODE_OR_TEXT, EXTERNAL }
 
@@ -116,11 +163,13 @@ fun FilePreviewDialog(api: Api, att: Att, file: File, kind: PreviewKind, onDismi
 
     val supportsToggle = kind in setOf(PreviewKind.MARKDOWN, PreviewKind.HTML, PreviewKind.CSV)
     val isTextKind = kind != PreviewKind.PDF
+    val needsTextLoad = isTextKind && (kind != PreviewKind.HTML || showSource)
+    val scope = rememberCoroutineScope()
 
-    LaunchedEffect(file.absolutePath, kind) {
-        if (!isTextKind) return@LaunchedEffect
+    LaunchedEffect(file.absolutePath, kind, showSource) {
+        if (!needsTextLoad || textContent != null) return@LaunchedEffect
         io {
-            val maxBytes = 1024 * 1024 // 单文件预览上限 1MB，超大文件截断防卡顿
+            val maxBytes = 1024 * 1024 // 源码与文本列表上限 1MB，超大文本截断防卡顿；HTML 渲染直走流式加载不受限
             val len = file.length()
             val bytes = if (len > maxBytes) {
                 truncated = true
@@ -191,8 +240,13 @@ fun FilePreviewDialog(api: Api, att: Att, file: File, kind: PreviewKind, onDismi
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (truncated) {
-                        Text("仅预览前 1 MB", fontSize = 11.sp, color = Brand.Subtle, maxLines = 1)
+                    if (truncated && (kind != PreviewKind.HTML || showSource)) {
+                        Text(
+                            if (kind == PreviewKind.HTML) "源码仅预览前 1 MB" else "仅预览前 1 MB",
+                            fontSize = 11.sp,
+                            color = Brand.Subtle,
+                            maxLines = 1
+                        )
                     }
                 }
                 if (supportsToggle) {
@@ -203,13 +257,29 @@ fun FilePreviewDialog(api: Api, att: Att, file: File, kind: PreviewKind, onDismi
                         AppIcons.CodeBrackets(if (showSource) Brand.Navy else Brand.InkSoft, 18.dp)
                     }
                 }
-                if (isTextKind && textContent != null) {
+                if (isTextKind && (textContent != null || (kind == PreviewKind.HTML && !showSource))) {
                     IconButton(onClick = {
                         view.tickHaptic()
-                        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText(att.name, textContent))
-                        copied = true
-                        AppState.showToast("已复制")
+                        val direct = textContent
+                        if (direct != null) {
+                            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText(att.name, direct))
+                            copied = true
+                            AppState.showToast("已复制")
+                        } else if (file.length() > 1024 * 1024) {
+                            AppState.showToast("文件大于 1 MB，请用右上角分享导出", MicroToastIcon.INFO)
+                        } else {
+                            scope.launch {
+                                io { file.readBytes().toString(Charsets.UTF_8) }.onSuccess { fullText ->
+                                    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    cm.setPrimaryClip(ClipData.newPlainText(att.name, fullText))
+                                    copied = true
+                                    AppState.showToast("已复制")
+                                }.onFailure {
+                                    AppState.showToast("复制失败", MicroToastIcon.INFO, danger = true)
+                                }
+                            }
+                        }
                     }, modifier = Modifier.size(40.dp)) {
                         if (copied) AppIcons.Check(Brand.Navy, 16.dp) else AppIcons.CopyDoc(Brand.InkSoft, 18.dp)
                     }
@@ -231,59 +301,90 @@ fun FilePreviewDialog(api: Api, att: Att, file: File, kind: PreviewKind, onDismi
                         Text(loadError, color = Brand.Danger, fontSize = 13.sp)
                     }
                     kind == PreviewKind.PDF -> PdfPreviewBody(file)
+                    kind == PreviewKind.HTML && !showSource -> {
+                        val isSvg = remember(att.name, att.type) {
+                            att.name.endsWith(".svg", ignoreCase = true) || att.type.equals("image/svg+xml", ignoreCase = true)
+                        }
+                        var webLoading by remember(file.absolutePath) { mutableStateOf(true) }
+                        Box(Modifier.fillMaxSize()) {
+                            AndroidView(
+                                factory = { c ->
+                                    WebView(c).apply {
+                                        setBackgroundColor(AColor.WHITE)
+                                        settings.apply {
+                                            javaScriptEnabled = true
+                                            domStorageEnabled = true
+                                            allowFileAccess = false
+                                            allowContentAccess = false
+                                            javaScriptCanOpenWindowsAutomatically = false
+                                            setSupportMultipleWindows(false)
+                                            useWideViewPort = true
+                                            loadWithOverviewMode = true
+                                            setSupportZoom(true)
+                                            builtInZoomControls = true
+                                            displayZoomControls = false
+                                        }
+                                        webViewClient = object : WebViewClient() {
+                                            override fun shouldInterceptRequest(
+                                                view: WebView,
+                                                request: WebResourceRequest
+                                            ): WebResourceResponse? {
+                                                val u = request.url ?: return null
+                                                return if (u.host.equals(PREVIEW_HOST, ignoreCase = true) && u.path == PREVIEW_DOC_PATH) {
+                                                    runCatching { openHtmlPreviewResponse(file, isSvg) }.getOrNull()
+                                                } else null
+                                            }
+
+                                            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                                                val u = request.url ?: return true
+                                                if (u.host.equals(PREVIEW_HOST, ignoreCase = true) && u.path == PREVIEW_DOC_PATH) {
+                                                    return false
+                                                }
+                                                val scheme = u.scheme?.lowercase().orEmpty()
+                                                if ((scheme == "http" || scheme == "https" || scheme == "mailto") &&
+                                                    !u.host.equals(PREVIEW_HOST, ignoreCase = true)
+                                                ) {
+                                                    InAppLinkRouter.open(u.toString())
+                                                }
+                                                return true
+                                            }
+
+                                            override fun onPageFinished(view: WebView, url: String?) {
+                                                webLoading = false
+                                            }
+                                        }
+                                        loadUrl(PREVIEW_DOC_URL)
+                                    }
+                                },
+                                onRelease = { runCatching { it.destroy() } },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            if (webLoading) {
+                                CircularProgressIndicator(
+                                    Modifier.align(Alignment.Center).size(24.dp),
+                                    strokeWidth = 2.dp,
+                                    color = Brand.Lavender
+                                )
+                            }
+                        }
+                    }
                     textContent == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = Brand.Lavender)
                     }
                     kind == PreviewKind.MARKDOWN && !showSource -> {
-                        Column(
-                            Modifier
-                                .fillMaxSize()
-                                .verticalScroll(rememberScrollState())
-                                .padding(horizontal = 16.dp, vertical = 14.dp)
-                        ) {
-                            SelectionContainer {
-                                Markdown(textContent!!, api = api)
-                            }
-                            Spacer(Modifier.height(24.dp))
-                        }
-                    }
-                    kind == PreviewKind.HTML && !showSource -> {
-                        val doc = remember(textContent) { wrapHtmlDocument(textContent!!) }
-                        AndroidView(
-                            factory = { c ->
-                                WebView(c).apply {
-                                    setBackgroundColor(AColor.WHITE)
-                                    settings.apply {
-                                        javaScriptEnabled = true
-                                        domStorageEnabled = false
-                                        allowFileAccess = false
-                                        allowContentAccess = false
-                                        javaScriptCanOpenWindowsAutomatically = false
-                                        setSupportMultipleWindows(false)
-                                        useWideViewPort = true
-                                        loadWithOverviewMode = true
-                                        setSupportZoom(true)
-                                        builtInZoomControls = true
-                                        displayZoomControls = false
-                                    }
-                                    webViewClient = object : WebViewClient() {
-                                        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                                            val u = request.url ?: return true
-                                            val scheme = u.scheme?.lowercase().orEmpty()
-                                            if ((scheme == "http" || scheme == "https" || scheme == "mailto") &&
-                                                !u.host.equals("multica.local", ignoreCase = true)
-                                            ) {
-                                                InAppLinkRouter.open(u.toString())
-                                            }
-                                            return true
-                                        }
-                                    }
-                                    loadDataWithBaseURL("https://multica.local/", doc, "text/html", "utf-8", null)
+                        DisableFocusAutoScroll {
+                            Column(
+                                Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                            ) {
+                                SelectionContainer {
+                                    Markdown(textContent!!, api = api)
                                 }
-                            },
-                            onRelease = { runCatching { it.destroy() } },
-                            modifier = Modifier.fillMaxSize()
-                        )
+                                Spacer(Modifier.height(24.dp))
+                            }
+                        }
                     }
                     kind == PreviewKind.CSV && !showSource -> {
                         CsvTablePreview(textContent!!, delimiter = if (att.name.endsWith(".tsv", true)) '\t' else ',')
@@ -303,36 +404,38 @@ fun FilePreviewDialog(api: Api, att: Att, file: File, kind: PreviewKind, onDismi
 private fun CodeOrTextPreview(text: String) {
     val lines = remember(text) { text.lines() }
     val hScroll = rememberScrollState()
-    SelectionContainer {
-        LazyColumn(
-            Modifier
-                .fillMaxSize()
-                .background(Color(0xFFFAFAFC)),
-            contentPadding = PaddingValues(vertical = 10.dp)
-        ) {
-            itemsIndexed(lines) { idx, line ->
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(hScroll)
-                        .padding(horizontal = 12.dp, vertical = 1.dp),
-                    verticalAlignment = Alignment.Top
-                ) {
-                    Text(
-                        "${idx + 1}".padStart(4, ' '),
-                        fontSize = 11.5.sp,
-                        lineHeight = 19.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = Brand.Subtle
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        line,
-                        fontSize = 12.5.sp,
-                        lineHeight = 19.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = Brand.Ink
-                    )
+    DisableFocusAutoScroll {
+        SelectionContainer {
+            LazyColumn(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFFFAFAFC)),
+                contentPadding = PaddingValues(vertical = 10.dp)
+            ) {
+                itemsIndexed(lines) { idx, line ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(hScroll)
+                            .padding(horizontal = 12.dp, vertical = 1.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Text(
+                            "${idx + 1}".padStart(4, ' '),
+                            fontSize = 11.5.sp,
+                            lineHeight = 19.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = Brand.Subtle
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            line,
+                            fontSize = 12.5.sp,
+                            lineHeight = 19.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = Brand.Ink
+                        )
+                    }
                 }
             }
         }
@@ -352,32 +455,34 @@ private fun CsvTablePreview(raw: String, delimiter: Char) {
     }
     val colCount = rows.maxOf { it.size }.coerceAtLeast(1)
     val hScroll = rememberScrollState()
-    SelectionContainer {
-        LazyColumn(
-            Modifier
-                .fillMaxSize()
-                .background(Color.White),
-            contentPadding = PaddingValues(12.dp)
-        ) {
-            itemsIndexed(rows) { rIdx, row ->
-                val isHeader = rIdx == 0
-                Row(
-                    Modifier
-                        .horizontalScroll(hScroll)
-                        .background(if (isHeader) Brand.Surface else if (rIdx % 2 == 0) Color(0xFFFAFAFC) else Color.White)
-                        .border(0.4.dp, Brand.Border)
-                ) {
-                    for (c in 0 until colCount) {
-                        val cell = row.getOrNull(c).orEmpty()
-                        Text(
-                            cell,
-                            fontSize = 12.5.sp,
-                            fontWeight = if (isHeader) FontWeight.SemiBold else FontWeight.Normal,
-                            color = Brand.Ink,
-                            modifier = Modifier
-                                .widthIn(min = 84.dp, max = 220.dp)
-                                .padding(horizontal = 10.dp, vertical = 7.dp)
-                        )
+    DisableFocusAutoScroll {
+        SelectionContainer {
+            LazyColumn(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.White),
+                contentPadding = PaddingValues(12.dp)
+            ) {
+                itemsIndexed(rows) { rIdx, row ->
+                    val isHeader = rIdx == 0
+                    Row(
+                        Modifier
+                            .horizontalScroll(hScroll)
+                            .background(if (isHeader) Brand.Surface else if (rIdx % 2 == 0) Color(0xFFFAFAFC) else Color.White)
+                            .border(0.4.dp, Brand.Border)
+                    ) {
+                        for (c in 0 until colCount) {
+                            val cell = row.getOrNull(c).orEmpty()
+                            Text(
+                                cell,
+                                fontSize = 12.5.sp,
+                                fontWeight = if (isHeader) FontWeight.SemiBold else FontWeight.Normal,
+                                color = Brand.Ink,
+                                modifier = Modifier
+                                    .widthIn(min = 84.dp, max = 220.dp)
+                                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                            )
+                        }
                     }
                 }
             }

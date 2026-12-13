@@ -473,20 +473,22 @@ internal fun ProgressiveDetailSheet(
                     val contentShiftYPx = (fullHeaderExtraPx * barRevealP).roundToInt()
 
                     // 1. 杂志留白精排正文阅读区（padding 恒定不变，零动画帧重排；底部仅补偿全屏顶栏 offset + 32dp 呼吸留白）
-                    Column(
-                        Modifier
-                            .fillMaxSize()
-                            .offset { IntOffset(0, contentShiftYPx) }
-                            .verticalScroll(bodyScroll)
-                            .padding(
-                                start = 22.dp,
-                                end = 22.dp,
-                                top = 30.dp,
-                                bottom = fullHeaderExtraDp + 32.dp
-                            )
-                    ) {
-                        Box(Modifier.fillMaxWidth()) {
-                            content()
+                    DisableFocusAutoScroll {
+                        Column(
+                            Modifier
+                                .fillMaxSize()
+                                .offset { IntOffset(0, contentShiftYPx) }
+                                .verticalScroll(bodyScroll)
+                                .padding(
+                                    start = 22.dp,
+                                    end = 22.dp,
+                                    top = 30.dp,
+                                    bottom = fullHeaderExtraDp + 32.dp
+                                )
+                        ) {
+                            Box(Modifier.fillMaxWidth()) {
+                                content()
+                            }
                         }
                     }
 

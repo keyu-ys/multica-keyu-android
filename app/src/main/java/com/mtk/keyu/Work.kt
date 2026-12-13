@@ -3620,13 +3620,14 @@ fun IssueScreen(
                         TextButton(onClick = { loading = true; triggerReload() }) { Text("重试", color = Brand.Navy) }
                     }
                     else -> {
-                        LazyColumn(
-                            state = listState,
-                            modifier = Modifier.fillMaxSize().nestedScroll(dismissOnScroll),
-                            reverseLayout = true,
-                            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = workTopBarDp + 10.dp, bottom = workBottomBarDp + 16.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
-                        ) {
+                        DisableFocusAutoScroll {
+                            LazyColumn(
+                                state = listState,
+                                modifier = Modifier.fillMaxSize().nestedScroll(dismissOnScroll),
+                                reverseLayout = true,
+                                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = workTopBarDp + 10.dp, bottom = workBottomBarDp + 16.dp),
+                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
                             // 对话流最底端（reverseLayout 顶部项）：实时运行中思考与工具步骤 + 吐字预览（支持多智能体并行）
                             if (activeTasks.isNotEmpty()) {
                                 items(activeTasks.asReversed(), key = { "live_task_${it.taskId}" }) { t ->
@@ -3779,6 +3780,7 @@ fun IssueScreen(
                                         onBeforeOpenSheet = { dismissKeyboard() },
                                     )
                                 }
+                            }
                             }
                         }
                         if (!loading && allWithLocal.isEmpty() && activeTasks.isEmpty() && activeChildTasks.isEmpty() && (iss == null || iss.description.isBlank())) {
@@ -5224,14 +5226,15 @@ private fun IssueRightDrawer(
                 }
                 HorizontalDivider(color = Brand.Hairline, thickness = 0.5.dp)
 
-                Column(
-                    Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 14.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    DisableFocusAutoScroll {
+                        Column(
+                            Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 14.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
                     if (iss != null) {
                         // 状态胶囊 + 一键结单舱（支持 6 态切换、验收秒结与总单未结子单连带收口）
                         val curStatus = iss.status.ifEmpty { "todo" }
@@ -5805,6 +5808,8 @@ private fun IssueRightDrawer(
                                     }
                                 }
                             }
+                        }
+                        }
                         }
                     }
                 }
@@ -7235,17 +7240,19 @@ private fun FreeTextSelectSheet(
                 )
             }
             Spacer(Modifier.height(12.dp))
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 100.dp, max = 380.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFFF7F8FA))
-                    .verticalScroll(rememberScrollState())
-                    .padding(14.dp)
-            ) {
-                SelectionContainer {
-                    Text(text, fontSize = 14.5.sp, lineHeight = 22.sp, color = Brand.Ink)
+            DisableFocusAutoScroll {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 100.dp, max = 380.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFFF7F8FA))
+                        .verticalScroll(rememberScrollState())
+                        .padding(14.dp)
+                ) {
+                    SelectionContainer {
+                        Text(text, fontSize = 14.5.sp, lineHeight = 22.sp, color = Brand.Ink)
+                    }
                 }
             }
         }
