@@ -76,6 +76,9 @@ fun SettingsScreen(
     var showServerConfig by remember { mutableStateOf(false) }
     var autoInstall by remember { mutableStateOf(prefs.getBoolean("auto_install", false)) }
     var bubbleAlert by remember { mutableStateOf(prefs.getBoolean("bubble_alert", true)) }
+    var inAppBanner by remember { mutableStateOf(NotifPrefs.isInAppBannerEnabled(prefs)) }
+    var showNotifHealth by remember { mutableStateOf(false) }
+    var autoStartVisited by remember { mutableStateOf(prefs.getBoolean(NotifPrefs.KEY_AUTOSTART_VISITED, false)) }
     val feishuInstalled = remember(ctx) { findInstalledFeishuPackage(ctx) != null }
     var feishuOpenInApp by remember { mutableStateOf(prefs.getBoolean(PREF_FEISHU_OPEN_IN_APP, false)) }
     val smartDigest by AppState.smartDigestEnabled
@@ -89,6 +92,7 @@ fun SettingsScreen(
 
     val overlayOk = remember(permTick) { AndroidSettings.canDrawOverlays(ctx) }
     val notifOk = remember(permTick) { ctx.getSystemService(NotificationManager::class.java).areNotificationsEnabled() }
+    val channelOk = remember(permTick) { Notify.isReplyChannelReady(ctx) }
     val installOk = remember(permTick) { Installer.canInstall(ctx) }
     val batteryOk = remember(permTick) { ctx.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(ctx.packageName) }
 
@@ -274,7 +278,7 @@ fun SettingsScreen(
                     busy = true; result = "登录中…"; resultError = false
                     scope.launch {
                         io { api.verify(email, code); api.meProfile() }
-                            .onSuccess { loggedIn = true; result = ""; onDone() }
+                            .onSuccess { loggedIn = true; result = ""; control.ensureDefaultNotif(); onDone() }
                             .onFailure { result = it.message ?: "登录失败"; resultError = true }
                         busy = false
                     }
@@ -433,6 +437,46 @@ fun SettingsScreen(
                         title = "后台通知",
                         checked = control.notif
                     ) { control.toggleNotif(it) }
+                    GroupDivider()
+                    val healthDone = listOf(notifOk, channelOk, batteryOk, autoStartVisited).count { it }
+                    val healthAllOk = healthDone == 4
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .pressOutset { showNotifHealth = true }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RowLead { AppIcons.ShieldCheck(Brand.InkSoft, ROW_ICON) }
+                        Text(
+                            "通知达标体检",
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Brand.Ink,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            if (healthAllOk) "已就绪" else "${4 - healthDone} 项待完善",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (healthAllOk) Brand.Success else Brand.Navy,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(if (healthAllOk) Brand.SuccessSoft else Brand.LavenderSoft)
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        AppIcons.ChevronRight(Brand.Subtle, 16.dp)
+                    }
+                    GroupDivider()
+                    FeatureRow(
+                        icon = { AppIcons.BubbleChat(Brand.InkSoft, ROW_ICON) },
+                        title = "应用内新消息横幅",
+                        checked = inAppBanner
+                    ) { on ->
+                        inAppBanner = on
+                        prefs.edit().putBoolean(NotifPrefs.KEY_INAPP_BANNER, on).apply()
+                    }
                     GroupDivider()
                     FeatureRow(
                         icon = { AppIcons.BubbleChat(Brand.InkSoft, ROW_ICON) },
@@ -616,7 +660,7 @@ fun SettingsScreen(
                         .background(Color.White)
                         .border(0.6.dp, Brand.Border, RoundedCornerShape(16.dp))
                         .clickable(enabled = !busy) {
-                            control.toggleNotif(false)
+                            ReplyService.stop(ctx)
                             control.toggleBubble(false)
                             RealtimeClient.stop()
                             WorkCache.clear()
@@ -636,6 +680,15 @@ fun SettingsScreen(
             }
 
             Spacer(Modifier.height(16.dp))
+        }
+
+        if (showNotifHealth) {
+            NotifHealthSheetDialog(
+                permTick = permTick,
+                prefs = prefs,
+                onVisitedAutoStart = { autoStartVisited = true },
+                onDismiss = { showNotifHealth = false }
+            )
         }
     }
 }

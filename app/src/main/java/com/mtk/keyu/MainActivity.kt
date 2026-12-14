@@ -149,18 +149,34 @@ class MainActivity : ComponentActivity() {
             )
         }
 
-        if (api.loggedIn && (prefs.getBoolean("notif", false) || AppState.bubbleRunning.value || prefs.getBoolean("bubble", false)) && !AppState.notifRunning.value) {
-            runCatching { ReplyService.start(this) }
-        }
-
         val notifPerm = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
             if (ok) {
-                prefs.edit().putBoolean("notif", true).apply()
-                ReplyService.start(this)
+                NotifPrefs.markExplicitChoice(prefs, true)
+                runCatching { ReplyService.start(this) }
             } else {
-                AppState.showToast("请在设置中开启通知权限", MicroToastIcon.INFO)
+                AppState.showToast("可在设置 → 通知达标体检中开启权限", MicroToastIcon.INFO)
             }
         }
+        fun ensureDefaultNotif() {
+            if (!Api(prefs).loggedIn || !NotifPrefs.isNotifDesired(prefs)) return
+            if (Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
+                if (!prefs.getBoolean(NotifPrefs.KEY_NOTIF_AUTO_PROMPTED, false)) {
+                    prefs.edit().putBoolean(NotifPrefs.KEY_NOTIF_AUTO_PROMPTED, true).apply()
+                    notifPerm.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                }
+                return
+            }
+            if (!prefs.contains(NotifPrefs.KEY_NOTIF)) {
+                prefs.edit().putBoolean(NotifPrefs.KEY_NOTIF, true).apply()
+            }
+            if (!AppState.notifRunning.value) {
+                runCatching { ReplyService.start(this) }
+            }
+        }
+        ensureDefaultNotif()
+
         val capture = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
             android.util.Log.i("MFLOAT", "capture result code=${r.resultCode} data=${r.data != null}")
             if (r.resultCode == Activity.RESULT_OK && r.data != null) {
@@ -192,13 +208,17 @@ class MainActivity : ComponentActivity() {
                     ) {
                         notifPerm.launch(android.Manifest.permission.POST_NOTIFICATIONS)
                     } else {
-                        prefs.edit().putBoolean("notif", true).apply()
-                        ReplyService.start(this@MainActivity)
+                        NotifPrefs.markExplicitChoice(prefs, true)
+                        runCatching { ReplyService.start(this@MainActivity) }
                     }
                 } else {
-                    prefs.edit().putBoolean("notif", false).apply()
+                    NotifPrefs.markExplicitChoice(prefs, false)
                     ReplyService.stop(this@MainActivity)
                 }
+            }
+
+            override fun ensureDefaultNotif() {
+                ensureDefaultNotif()
             }
 
             override fun toggleBubble(on: Boolean) {
@@ -230,6 +250,14 @@ class MainActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxSize(), color = Color.White) {
                     Box(Modifier.fillMaxSize()) {
                         App(api, prefs, openSession, control)
+                        InAppNoticeBannerHost(
+                            onOpenSession = { sid ->
+                                openSession.value = sid to SystemClock.uptimeMillis()
+                            },
+                            onOpenIssue = { iid ->
+                                AppState.openIssueReq.value = AppState.OpenIssueRequest(issueId = iid, switchToWorkTab = true)
+                            }
+                        )
                         MicroToastHost()
                     }
                 }
@@ -252,7 +280,10 @@ class MainActivity : ComponentActivity() {
         }
         if (Api(prefs).loggedIn) {
             RealtimeClient.start(prefs, force = fromBackground)
-            if ((prefs.getBoolean("notif", false) || AppState.bubbleRunning.value) && !AppState.notifRunning.value) {
+            val wantNotif = NotifPrefs.isNotifDesired(prefs) || AppState.bubbleRunning.value || prefs.getBoolean("bubble", false)
+            val permOk = Build.VERSION.SDK_INT < 33 ||
+                checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            if (wantNotif && permOk && !AppState.notifRunning.value) {
                 runCatching { ReplyService.start(this) }
             }
         }
@@ -306,6 +337,7 @@ interface Control {
     val bubble: Boolean
     fun toggleNotif(on: Boolean)
     fun toggleBubble(on: Boolean)
+    fun ensureDefaultNotif()
 }
 
 @Composable
@@ -675,7 +707,7 @@ fun ChatHome(
     }
     DisposableEffect(Unit) { onDispose { AppState.foregroundSessionId = null } }
 
-    // 回到前台查看当前聊天会话时，自动清除对应悬浮完成提醒并标记已读
+    // 回到前台查看当前聊天会话时，自动清除对应悬浮完成提醒、系统通知历史并标记已读
     val appInFg = AppState.appInForegroundState.value
     LaunchedEffect(appInFg, sessionId, tab, openIssue) {
         if (appInFg && tab == "chat" && openIssue == null && sessionId.isNotEmpty()) {
@@ -684,6 +716,7 @@ fun ChatHome(
                 AppState.completionNotice.value = null
                 AppState.notifyBubble()
             }
+            Notify.clearConversation(ctx, sessionId = sessionId)
             AppState.markSessionReadLocally(sessionId)
             io { api.markRead(sessionId) }
         }

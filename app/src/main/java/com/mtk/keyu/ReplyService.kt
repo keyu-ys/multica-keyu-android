@@ -5,15 +5,20 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.os.Build
 import android.os.IBinder
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import java.io.File
 
 /**
- * 常驻前台服务：智能自适应轮询会话。
- * - 发现新的未读智能体回复时，推送干净的系统通知（前台正浏览该会话时免打扰）；
- * - 若悬浮球开启且开启了气泡提醒，悬浮球变身翠绿 ✓ 并弹出视频同款白色完成提醒气泡；
+ * 常驻前台服务：实时长连接 + 网络自愈 + Doze 兜底唤醒 + 强提醒调度。
+ * - Android 14+ 升级为 `remoteMessaging` 前台服务类型，突破 `dataSync` 6 小时限制；
+ * - 注册 NetworkCallback 在切网/断网恢复时秒级重连 WebSocket 并补拉未读；
+ * - 发现新的智能体回复或工作动态时，按前后台分流：App 内看别处弹应用内横幅，后台/锁屏发 `MessagingStyle` 强横幅通知；
+ * - 若悬浮球开启且开启了气泡提醒，悬浮球同步展示完成状态与提醒气泡；
  * - 若开启「同签名应用自动更新」，安全校验通过后自动下载并拉起覆盖更新。
  */
 class ReplyService : Service() {
@@ -29,6 +34,11 @@ class ReplyService : Service() {
     private val wake = Channel<Unit>(Channel.CONFLATED)
     @Volatile private var inboxDirty = true
 
+    private var connectivityManager: ConnectivityManager? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var lastNetworkHandle: Long? = null
+    @Volatile private var networkLostSeen = false
+
     override fun onCreate() {
         super.onCreate()
         android.util.Log.i("MFLOAT", "ReplyService onCreate")
@@ -36,9 +46,59 @@ class ReplyService : Service() {
         prefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
         AppState.hydrateMuted(prefs)
         api = Api(prefs)
+        activeInstance = this
         AppState.notifRunning.value = true
-        startForeground(1, Notify.ongoing(this, "后台接收智能体回复"), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        val fgType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
+        } else {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        }
+        startForeground(1, Notify.ongoing(this, "后台接收智能体回复"), fgType)
+        registerNetworkWatcher()
+        KeepAliveScheduler.schedule(this)
         loop()
+    }
+
+    private fun registerNetworkWatcher() {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        connectivityManager = cm
+        lastNetworkHandle = runCatching { cm.activeNetwork?.networkHandle }.getOrNull()
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                val handle = runCatching { network.networkHandle }.getOrNull()
+                val switched = networkLostSeen || (lastNetworkHandle != null && handle != lastNetworkHandle)
+                lastNetworkHandle = handle
+                networkLostSeen = false
+                if (!switched) return
+                android.util.Log.i("MFLOAT", "Network switched/restored -> reconnect & poll")
+                Api.resetConnections()
+                if (::prefs.isInitialized && ::api.isInitialized && api.loggedIn) {
+                    RealtimeClient.start(prefs, force = true)
+                    inboxDirty = true
+                    wake.trySend(Unit)
+                }
+            }
+
+            override fun onLost(network: Network) {
+                val handle = runCatching { network.networkHandle }.getOrNull()
+                if (lastNetworkHandle == null || handle == lastNetworkHandle) {
+                    networkLostSeen = true
+                }
+            }
+        }
+        if (runCatching { cm.registerDefaultNetworkCallback(cb); true }.getOrDefault(false)) {
+            networkCallback = cb
+        }
+    }
+
+    internal fun onWakeSignal(forceReconnect: Boolean = false) {
+        if (!::prefs.isInitialized || !::api.isInitialized || !api.loggedIn) return
+        if (forceReconnect || !RealtimeClient.connected.value) {
+            Api.resetConnections()
+            RealtimeClient.start(prefs, force = true)
+        }
+        inboxDirty = true
+        wake.trySend(Unit)
     }
 
     private fun loop() = scope.launch {
@@ -123,24 +183,46 @@ class ReplyService : Service() {
                     val lastMsg = runCatching { api.messages(s.id).lastOrNull { it.role == "assistant" } }.getOrNull()
                     val apkAtt = lastMsg?.atts?.firstOrNull { it.name.endsWith(".apk", true) }
                     val imgCount = lastMsg?.atts?.count { it.isImage() } ?: 0
-                    val agentName = AppState.agentName(s.agentId)
-                        ?: runCatching { api.agents(); AppState.agentName(s.agentId) }.getOrNull()
-                        ?: "智能体"
+                    val agentObj = AppState.agent(s.agentId) ?: runCatching { api.agents(); AppState.agent(s.agentId) }.getOrNull()
+                    val agentName = agentObj?.name?.takeIf { it.isNotBlank() } ?: "智能体"
+                    val avatarUrl = agentObj?.avatarUrl.orEmpty()
                     val rawSummary = lastMsg?.content?.ifBlank { s.lastContent } ?: s.lastContent
                     val summary = Notify.cleanSummary(rawSummary, apkAtt != null, imgCount)
 
                     android.util.Log.i("MFLOAT", "New reply detected sid=${s.id} bubble=${AppState.bubbleRunning.value} fg=${AppState.appInForeground} unread=${s.unread}")
                     AppState.workingStatus.value = null
-                    runCatching { Notify.reply(this@ReplyService, s.id, agentName, stripMentionProtocolForDisplay(s.title), summary) }
+
+                    if (AppState.appInForeground && NotifPrefs.isInAppBannerEnabled(prefs)) {
+                        AppState.showInAppBanner(
+                            title = agentName,
+                            tag = "聊天",
+                            summary = summary,
+                            avatarUrl = avatarUrl,
+                            sessionId = s.id,
+                        )
+                    } else {
+                        val avatarBmp = withTimeoutOrNull(1_500L) {
+                            if (avatarUrl.isNotBlank()) AvatarLoader.load(this@ReplyService, api, avatarUrl) else null
+                        }
+                        runCatching {
+                            Notify.reply(
+                                ctx = this@ReplyService,
+                                sessionId = s.id,
+                                agentName = agentName,
+                                sessionTitle = stripMentionProtocolForDisplay(s.title),
+                                summary = summary,
+                                avatarBitmap = avatarBmp,
+                            )
+                        }
+                    }
 
                     // 悬浮球开启且开启了气泡提醒 → 球变翠绿 ✓ 并弹出完成提醒气泡（切到其他 App 时也能即时看到）
                     if (AppState.bubbleRunning.value && prefs.getBoolean("bubble_alert", true) && !AppState.appInForeground) {
-                        val agentObj = AppState.agent(s.agentId)
                         val notice = AppState.CompletionNotice(
                             sessionId = s.id,
                             agentId = s.agentId,
                             agentName = agentName,
-                            avatarUrl = agentObj?.avatarUrl.orEmpty(),
+                            avatarUrl = avatarUrl,
                             summary = summary,
                             hasApk = apkAtt != null
                         )
@@ -161,7 +243,7 @@ class ReplyService : Service() {
     }
 
     /** 收件箱：只对「与我相关」的新动态发通知与悬浮提醒；首轮只记录基线不刷屏。 */
-    private fun pollInbox() {
+    private suspend fun pollInbox() {
         runCatching { api.members() }
         val items = WorkCache.applyRecentReads(api.inbox())
         WorkCache.items = items
@@ -183,22 +265,42 @@ class ReplyService : Service() {
         val maxAt = items.maxOfOrNull { it.createdAt }.orEmpty()
         if (maxAt > newestInboxAt) newestInboxAt = maxAt
         if (!prefs.getBoolean("work_notify", true)) return
-        fresh.groupBy { it.issueId.ifEmpty { it.id } }.values.forEach { group ->
+        for (group in fresh.groupBy { it.issueId.ifEmpty { it.id } }.values) {
             val latest = group.maxBy { it.createdAt }
-            if (AppState.appInForeground && AppState.foregroundIssueId == latest.issueId && latest.issueId.isNotEmpty()) return@forEach
-            if (AppState.isIssueMuted(prefs, latest.issueId.ifEmpty { latest.id })) return@forEach
+            if (AppState.appInForeground && AppState.foregroundIssueId == latest.issueId && latest.issueId.isNotEmpty()) continue
+            if (AppState.isIssueMuted(prefs, latest.issueId.ifEmpty { latest.id })) continue
             android.util.Log.i("MFLOAT", "New work event issue=${latest.issueId} bubble=${AppState.bubbleRunning.value} fg=${AppState.appInForeground}")
-            runCatching { Notify.work(this, latest) }
+
+            val actor = WorkText.actorName(latest.actorType, latest.actorId).ifBlank { "工作同事" }
+            val avatar = WorkText.actorAvatar(latest.actorType, latest.actorId).orEmpty()
+            val title = listOf(latest.issueIdentifier, latest.title).filter { it.isNotEmpty() }.joinToString(" · ").ifEmpty { "工作动态" }
+            val bodyText = if (latest.body.isNotBlank() && latest.type in setOf("new_comment", "mentioned")) {
+                Notify.cleanSummary(latest.body, false, 0)
+            } else {
+                WorkText.inboxVerb(latest)
+            }
+
+            if (AppState.appInForeground && NotifPrefs.isInAppBannerEnabled(prefs)) {
+                AppState.showInAppBanner(
+                    title = title,
+                    tag = if (latest.type == "mentioned") "@我" else "工作",
+                    summary = "$actor：$bodyText",
+                    avatarUrl = avatar,
+                    issueId = latest.issueId,
+                )
+            } else {
+                val avatarBmp = withTimeoutOrNull(1_500L) {
+                    if (avatar.isNotBlank()) AvatarLoader.load(this@ReplyService, api, avatar) else null
+                }
+                runCatching { Notify.work(this, latest, avatarBmp) }
+            }
 
             // 悬浮助手运行且在后台时，工作模块的新回复/@我也同步弹出悬浮提醒卡片
             if (AppState.bubbleRunning.value && prefs.getBoolean("bubble_alert", true) && !AppState.appInForeground) {
-                val actor = WorkText.actorName(latest.actorType, latest.actorId)
-                val avatar = WorkText.actorAvatar(latest.actorType, latest.actorId).orEmpty()
-                val title = latest.title.ifEmpty { "工作动态" }
                 val summary = if (latest.body.isNotBlank() && latest.type in setOf("new_comment", "mentioned")) {
-                    "$title · " + Notify.cleanSummary(latest.body, false, 0)
+                    "${latest.title.ifEmpty { "工作动态" }} · " + Notify.cleanSummary(latest.body, false, 0)
                 } else {
-                    "$title · ${WorkText.inboxVerb(latest)}"
+                    "${latest.title.ifEmpty { "工作动态" }} · ${WorkText.inboxVerb(latest)}"
                 }
                 val notice = AppState.CompletionNotice(
                     issueId = latest.issueId,
@@ -259,9 +361,17 @@ class ReplyService : Service() {
         }
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int) = START_STICKY
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.getBooleanExtra("wake_poll", false) == true) {
+            onWakeSignal(forceReconnect = false)
+        }
+        return START_STICKY
+    }
 
     override fun onDestroy() {
+        if (activeInstance === this) activeInstance = null
+        networkCallback?.let { cb -> runCatching { connectivityManager?.unregisterNetworkCallback(cb) } }
+        networkCallback = null
         AppState.notifRunning.value = false
         if (!AppState.appInForeground) RealtimeClient.stop()
         scope.cancel()
@@ -271,7 +381,24 @@ class ReplyService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
-        fun start(ctx: Context) { ctx.startForegroundService(Intent(ctx, ReplyService::class.java)) }
-        fun stop(ctx: Context) { ctx.stopService(Intent(ctx, ReplyService::class.java)) }
+        @Volatile private var activeInstance: ReplyService? = null
+
+        fun start(ctx: Context) {
+            ctx.startForegroundService(Intent(ctx, ReplyService::class.java))
+        }
+
+        fun stop(ctx: Context) {
+            KeepAliveScheduler.cancel(ctx)
+            ctx.stopService(Intent(ctx, ReplyService::class.java))
+        }
+
+        fun triggerWakePoll(ctx: Context) {
+            val inst = activeInstance
+            if (inst != null) {
+                inst.onWakeSignal(forceReconnect = false)
+            } else {
+                runCatching { start(ctx) }
+            }
+        }
     }
 }

@@ -28,6 +28,48 @@ object AppState {
         val msg = MicroToastMsg(toastSeq.incrementAndGet(), text, icon, danger)
         onMain { microToast.value = msg }
     }
+
+    data class InAppBannerMsg(
+        val id: Long,
+        val title: String,
+        val tag: String,
+        val summary: String,
+        val avatarUrl: String = "",
+        val sessionId: String = "",
+        val issueId: String = "",
+    )
+
+    val inAppBanner = mutableStateOf<InAppBannerMsg?>(null)
+    private val bannerSeq = java.util.concurrent.atomic.AtomicLong(1L)
+
+    fun showInAppBanner(
+        title: String,
+        tag: String,
+        summary: String,
+        avatarUrl: String = "",
+        sessionId: String = "",
+        issueId: String = "",
+    ) {
+        val msg = InAppBannerMsg(
+            id = bannerSeq.incrementAndGet(),
+            title = title,
+            tag = tag,
+            summary = summary,
+            avatarUrl = avatarUrl,
+            sessionId = sessionId,
+            issueId = issueId,
+        )
+        onMain { inAppBanner.value = msg }
+    }
+
+    fun dismissInAppBanner(id: Long? = null) {
+        onMain {
+            val cur = inAppBanner.value
+            if (id == null || cur?.id == id) {
+                inAppBanner.value = null
+            }
+        }
+    }
     val unreadCount = mutableIntStateOf(0)
     val meProfile = mutableStateOf<UserProfile?>(null)
 

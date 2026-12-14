@@ -2802,7 +2802,13 @@ fun IssueScreen(
 
     DisposableEffect(issueId) {
         AppState.foregroundIssueId = issueId
+        Notify.clearConversation(ctx, issueId = issueId)
         onDispose { if (AppState.foregroundIssueId == issueId) AppState.foregroundIssueId = null }
+    }
+    LaunchedEffect(AppState.appInForegroundState.value, issueId) {
+        if (AppState.appInForegroundState.value && issueId.isNotEmpty()) {
+            Notify.clearConversation(ctx, issueId = issueId)
+        }
     }
 
     var showPhotoSheet by remember { mutableStateOf(false) }
