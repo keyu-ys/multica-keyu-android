@@ -154,7 +154,7 @@ class MainActivity : ComponentActivity() {
                 NotifPrefs.markExplicitChoice(prefs, true)
                 runCatching { ReplyService.start(this) }
             } else {
-                AppState.showToast("可在设置 → 通知达标体检中开启权限", MicroToastIcon.INFO)
+                AppState.showToast("可在设置 → 通知与提醒中开启", MicroToastIcon.INFO)
             }
         }
         fun ensureDefaultNotif() {
@@ -162,10 +162,6 @@ class MainActivity : ComponentActivity() {
             if (Build.VERSION.SDK_INT >= 33 &&
                 checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
             ) {
-                if (!prefs.getBoolean(NotifPrefs.KEY_NOTIF_AUTO_PROMPTED, false)) {
-                    prefs.edit().putBoolean(NotifPrefs.KEY_NOTIF_AUTO_PROMPTED, true).apply()
-                    notifPerm.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-                }
                 return
             }
             if (!prefs.contains(NotifPrefs.KEY_NOTIF)) {
@@ -347,8 +343,20 @@ fun App(
     openSession: MutableState<Pair<String, Long>?>,
     control: Control
 ) {
+    val appCtx = LocalContext.current
     var screen by remember { mutableStateOf(if (api.loggedIn) "chat" else "settings") }
     var notice by remember { mutableStateOf("") }
+    var openNotifSubPage by remember { mutableStateOf(false) }
+    var showNotifGuide by remember { mutableStateOf(false) }
+
+    LaunchedEffect(screen, api.loggedIn) {
+        if (screen == "chat" && api.loggedIn && !showNotifGuide) {
+            delay(700L)
+            if (NotifInstallGuide.needsGuide(appCtx, prefs)) {
+                showNotifGuide = true
+            }
+        }
+    }
 
     // 无论当前停留在设置页还是对话页，点击系统通知或悬浮提醒都立即回到对话并打开目标会话
     LaunchedEffect(openSession.value) {
@@ -369,11 +377,12 @@ fun App(
                 prefs = prefs,
                 openSession = openSession,
                 control = control,
-                onSettings = { screen = "settings" },
+                onSettings = { openNotifSubPage = false; screen = "settings" },
                 onQuota = { screen = "quota" },
                 onAuthExpired = {
                     prefs.edit().remove("token").apply()
                     notice = "登录已失效，请重新登录"
+                    openNotifSubPage = false
                     screen = "settings"
                 }
             )
@@ -386,16 +395,39 @@ fun App(
                     onAuthExpired = {
                         prefs.edit().remove("token").apply()
                         notice = "登录已失效，请重新登录"
+                        openNotifSubPage = false
                         screen = "settings"
                     }
                 )
             }
             else -> {
-                BackHandler(api.loggedIn) { screen = "chat" }
+                BackHandler(api.loggedIn) { openNotifSubPage = false; screen = "chat" }
                 Box(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
-                    SettingsScreen(api, prefs, notice, control, onDone = { notice = ""; screen = "chat" })
+                    SettingsScreen(
+                        api = api,
+                        prefs = prefs,
+                        notice = notice,
+                        control = control,
+                        initialOpenNotif = openNotifSubPage,
+                        onDone = { notice = ""; openNotifSubPage = false; screen = "chat" }
+                    )
                 }
             }
+        }
+        if (showNotifGuide) {
+            NotifEnableGuideDialog(
+                onDismiss = {
+                    NotifInstallGuide.markShown(appCtx)
+                    showNotifGuide = false
+                },
+                onEnable = {
+                    NotifInstallGuide.markShown(appCtx)
+                    showNotifGuide = false
+                    control.toggleNotif(true)
+                    openNotifSubPage = true
+                    screen = "settings"
+                }
+            )
         }
     }
 }

@@ -1,6 +1,7 @@
 package com.mtk.keyu
 
 import android.app.AlarmManager
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.ComponentName
@@ -47,6 +48,35 @@ object NotifPrefs {
 
     fun isWorkNotifyEnabled(prefs: SharedPreferences): Boolean =
         prefs.getBoolean(KEY_WORK_NOTIFY, true)
+}
+
+/**
+ * 安装生命周期级一次通知开启引导标记：
+ * 独立存放在 `install_lifetime_flags`，退出登录、切工作区、清业务缓存均不清理，仅卸载重装重置。
+ */
+object NotifInstallGuide {
+    private const val PREF_NAME = "install_lifetime_flags"
+    private const val KEY_SHOWN = "notif_enable_guide_shown"
+
+    fun hasShown(ctx: Context): Boolean =
+        ctx.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_SHOWN, false)
+
+    fun markShown(ctx: Context) {
+        ctx.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_SHOWN, true)
+            .apply()
+    }
+
+    fun needsGuide(ctx: Context, prefs: SharedPreferences): Boolean {
+        if (hasShown(ctx)) return false
+        val nm = ctx.getSystemService(NotificationManager::class.java)
+        val sysOn = nm.areNotificationsEnabled()
+        val appOn = NotifPrefs.isNotifDesired(prefs)
+        val chOk = Notify.isReplyChannelReady(ctx)
+        return !sysOn || !appOn || !chOk
+    }
 }
 
 /**

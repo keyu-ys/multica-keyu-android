@@ -51,6 +51,7 @@ fun SettingsScreen(
     prefs: android.content.SharedPreferences,
     notice: String,
     control: Control,
+    initialOpenNotif: Boolean = false,
     onDone: () -> Unit
 ) {
     val ctx = LocalContext.current
@@ -77,7 +78,7 @@ fun SettingsScreen(
     var showServerConfig by remember { mutableStateOf(false) }
     var autoInstall by remember { mutableStateOf(prefs.getBoolean("auto_install", false)) }
     var bubbleAlert by remember { mutableStateOf(prefs.getBoolean("bubble_alert", true)) }
-    var showNotifPage by remember { mutableStateOf(false) }
+    var showNotifPage by remember(initialOpenNotif) { mutableStateOf(initialOpenNotif) }
     val feishuInstalled = remember(ctx) { findInstalledFeishuPackage(ctx) != null }
     var feishuOpenInApp by remember { mutableStateOf(prefs.getBoolean(PREF_FEISHU_OPEN_IN_APP, false)) }
     val smartDigest by AppState.smartDigestEnabled

@@ -6,9 +6,12 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -19,11 +22,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.delay
 
 /**
@@ -237,6 +243,91 @@ private fun SystemReachRow(
         if (showChevron) {
             Spacer(Modifier.width(2.dp))
             AppIcons.ChevronRight(if (highlight) Brand.Navy else Brand.Subtle, 16.dp)
+        }
+    }
+}
+
+/** 首次未开启通知时的单次轻引导弹窗（实色高对比，仅展示一次，除非卸载重装）。 */
+@Composable
+fun NotifEnableGuideDialog(
+    onDismiss: () -> Unit,
+    onEnable: () -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnBackPress = true, dismissOnClickOutside = false)
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp))
+                .background(Color.White)
+                .border(0.6.dp, Brand.Border, RoundedCornerShape(20.dp))
+                .padding(22.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(Brand.LavenderSoft),
+                    contentAlignment = Alignment.Center
+                ) {
+                    AppIcons.Bell(Brand.Navy, 18.dp)
+                }
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    "开启消息通知",
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Brand.Ink
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            Text(
+                "仅在聊天或工作有新未读消息时提醒，屏蔽过程进度不打扰。开启后后台与锁屏也能及时收到回复。",
+                fontSize = 13.5.sp,
+                lineHeight = 20.sp,
+                color = Brand.InkSoft
+            )
+            Spacer(Modifier.height(20.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Brand.Surface)
+                        .clickable { onDismiss() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        "暂不开启",
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Brand.InkSoft
+                    )
+                }
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Brand.Navy)
+                        .clickable { onEnable() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        "去开启",
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White
+                    )
+                }
+            }
         }
     }
 }
