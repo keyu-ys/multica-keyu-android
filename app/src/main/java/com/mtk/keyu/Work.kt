@@ -147,6 +147,15 @@ object WorkText {
 
     fun isRelevant(i: InboxItem) = i.type in relevantTypes
 
+    /** 工作板块允许触发推送提醒的未读消息类型：仅真实评论/@我/派单/验收/阻塞/失败，屏蔽纯进度与状态变更打扰。 */
+    val pushTypes = setOf(
+        "mentioned", "issue_assigned", "new_comment", "task_failed",
+        "agent_blocked", "review_requested", "quick_create_failed",
+        "doc_mentioned", "doc_comment", "share_created"
+    )
+
+    fun isPushWorthy(i: InboxItem) = i.type in pushTypes
+
     fun statusLabel(status: String, name: String = ""): String = name.ifEmpty {
         when (status) {
             "backlog" -> "待规划"

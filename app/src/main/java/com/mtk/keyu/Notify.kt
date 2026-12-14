@@ -63,7 +63,7 @@ object Notify {
                 setShowBadge(true)
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                 setSound(ringUri, audioAttrs)
-                description = "智能体回复与工作 @我 强触达提醒（支持横幅、响铃与锁屏显示）"
+                description = "聊天与工作新未读消息提醒（支持横幅、响铃与锁屏显示）"
             }
         )
         nm.createNotificationChannel(

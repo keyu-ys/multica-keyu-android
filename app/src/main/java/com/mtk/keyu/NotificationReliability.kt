@@ -56,7 +56,7 @@ object NotifPrefs {
 object NotifWatermark {
     private const val PREF_NAME = "notif_watermark"
     private const val MAX_SESSIONS = 60
-    private const val MAX_INBOX_IDS = 80
+    private const val MAX_INBOX_IDS = 200
 
     private fun prefs(ctx: Context): SharedPreferences =
         ctx.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
@@ -100,6 +100,53 @@ object NotifWatermark {
         val h = scopeHash(scopeKey)
         prefs(ctx).edit()
             .putString("s_$h", obj.toString())
+            .putBoolean("sp_$h", true)
+            .apply()
+    }
+
+    fun loadNewestSessionAt(ctx: Context, scopeKey: String): String =
+        prefs(ctx).getString("sn_${scopeHash(scopeKey)}", "").orEmpty()
+
+    fun loadNotifiedMsgIds(ctx: Context, scopeKey: String): MutableMap<String, String> {
+        val raw = prefs(ctx).getString("sm_${scopeHash(scopeKey)}", "").orEmpty()
+        val out = LinkedHashMap<String, String>()
+        if (raw.isEmpty()) return out
+        runCatching {
+            val obj = JSONObject(raw)
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = obj.optString(k)
+                if (k.isNotEmpty() && v.isNotEmpty()) out[k] = v
+            }
+        }
+        return out
+    }
+
+    fun saveSessionWatermarks(
+        ctx: Context,
+        scopeKey: String,
+        map: Map<String, String>,
+        newestAt: String,
+        notifiedMsgIds: Map<String, String>,
+    ) {
+        val trimmed = map.entries
+            .filter { it.key.isNotEmpty() && it.value.isNotEmpty() }
+            .sortedByDescending { it.value }
+            .take(MAX_SESSIONS)
+        val obj = JSONObject()
+        trimmed.forEach { (k, v) -> obj.put(k, v) }
+        val keptIds = trimmed.map { it.key }.toHashSet()
+        val msgObj = JSONObject()
+        notifiedMsgIds.entries
+            .filter { it.key.isNotEmpty() && it.value.isNotEmpty() && (keptIds.isEmpty() || it.key in keptIds) }
+            .take(MAX_SESSIONS)
+            .forEach { (k, v) -> msgObj.put(k, v) }
+        val h = scopeHash(scopeKey)
+        prefs(ctx).edit()
+            .putString("s_$h", obj.toString())
+            .putString("sn_$h", newestAt)
+            .putString("sm_$h", msgObj.toString())
             .putBoolean("sp_$h", true)
             .apply()
     }

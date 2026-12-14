@@ -96,7 +96,7 @@ fun NotificationSettingsScreen(
                 GroupDivider()
                 FeatureRow(
                     icon = { AppIcons.Layers(Brand.InkSoft, ROW_ICON) },
-                    title = "工作动态提醒",
+                    title = "工作未读提醒",
                     checked = workNotify
                 ) { on ->
                     workNotify = on

@@ -29,6 +29,8 @@ class ReplyService : Service() {
     private lateinit var api: Api
     private var activeScopeKey = ""
     private val lastSeenSessionAt = mutableMapOf<String, String>()
+    private var newestSessionAt = ""
+    private val lastNotifiedChatMsgId = mutableMapOf<String, String>()
     private var sessionsPrimed = false
     private val autoInstalled = mutableSetOf<String>()
     private val seenInbox = LinkedHashSet<String>()
@@ -74,8 +76,13 @@ class ReplyService : Service() {
     private fun loadWatermarksForCurrentScope() {
         val sk = currentScopeKey()
         activeScopeKey = sk
+        WorkCache.hydrateTopology(prefs, sk)
         lastSeenSessionAt.clear()
         lastSeenSessionAt.putAll(NotifWatermark.loadSessionTimestamps(this, sk))
+        newestSessionAt = NotifWatermark.loadNewestSessionAt(this, sk)
+            .ifEmpty { lastSeenSessionAt.values.maxOrNull().orEmpty() }
+        lastNotifiedChatMsgId.clear()
+        lastNotifiedChatMsgId.putAll(NotifWatermark.loadNotifiedMsgIds(this, sk))
         sessionsPrimed = NotifWatermark.isSessionsPrimed(this, sk)
 
         val (newest, ids) = NotifWatermark.loadInboxWatermark(this, sk)
@@ -145,8 +152,15 @@ class ReplyService : Service() {
                 val list = api.sessions()
                 val runningIds = api.pendingTasks().map { it.chatSessionId }.toHashSet()
                 list.forEach { lastSeenSessionAt[it.id] = it.updatedAt }
+                newestSessionAt = list.maxOfOrNull { it.updatedAt }.orEmpty()
                 sessionsPrimed = true
-                NotifWatermark.saveSessionTimestamps(this@ReplyService, currentScopeKey(), lastSeenSessionAt)
+                NotifWatermark.saveSessionWatermarks(
+                    this@ReplyService,
+                    currentScopeKey(),
+                    lastSeenSessionAt,
+                    newestSessionAt,
+                    lastNotifiedChatMsgId,
+                )
                 updateUnread(list.count { it.unread && it.id !in runningIds && !AppState.isSessionMuted(prefs, it.id) })
             }.onFailure { e ->
                 android.util.Log.w("MFLOAT", "ReplyService prime error: ${e.message}")
@@ -211,27 +225,39 @@ class ReplyService : Service() {
 
                 if (!sessionsPrimed) {
                     sessions.forEach { lastSeenSessionAt[it.id] = it.updatedAt }
+                    newestSessionAt = sessions.maxOfOrNull { it.updatedAt }.orEmpty()
                     sessionsPrimed = true
-                    NotifWatermark.saveSessionTimestamps(this@ReplyService, sk, lastSeenSessionAt)
+                    NotifWatermark.saveSessionWatermarks(
+                        this@ReplyService,
+                        sk,
+                        lastSeenSessionAt,
+                        newestSessionAt,
+                        lastNotifiedChatMsgId,
+                    )
                     continue
                 }
 
                 val changed = mutableListOf<Session>()
                 var watermarkChanged = false
+                val prevNewestSessionAt = newestSessionAt
                 for (s in sessions) {
+                    // 正在执行中的会话属于中间进度，不推进水位线也不推送，待真正结束且仍未读时再推一次
+                    if (s.id in runningIds) continue
                     val prevAt = lastSeenSessionAt[s.id]
                     if (prevAt == s.updatedAt) continue
                     lastSeenSessionAt[s.id] = s.updatedAt
+                    if (s.updatedAt > newestSessionAt) newestSessionAt = s.updatedAt
                     watermarkChanged = true
+
+                    // 硬门禁：必须是未读会话（已读 / 跨端已读绝不推送）
+                    if (!s.unread) continue
+                    // 跳过自己刚发的消息
                     val isNewAssistantReply = s.lastRole == "assistant" || (s.lastRole.isEmpty() && s.unread)
                     if (!isNewAssistantReply) continue
-                    // 超过水位线窗口外的旧已读会话不补发，新出现且未读或较已知时间戳更新的会话触发提醒
-                    if (prevAt == null && !s.unread) continue
+                    // 已有水位线时必须严格新于上次；首次见到（含超 60 条淘汰的老会话）必须新于全局水位线
                     if (prevAt != null && s.updatedAt <= prevAt) continue
+                    if (prevAt == null && prevNewestSessionAt.isNotEmpty() && s.updatedAt < prevNewestSessionAt) continue
                     changed.add(s)
-                }
-                if (watermarkChanged) {
-                    NotifWatermark.saveSessionTimestamps(this@ReplyService, sk, lastSeenSessionAt)
                 }
 
                 // 单轮最多补发最近 3 条，防止停服后恢复刷屏
@@ -241,7 +267,16 @@ class ReplyService : Service() {
                         continue
                     }
 
-                    val lastMsg = runCatching { api.messages(s.id).lastOrNull { it.role == "assistant" } }.getOrNull()
+                    val allMsgs = runCatching { api.messages(s.id) }.getOrDefault(emptyList())
+                    val latestReal = allMsgs.lastOrNull { !it.isWakeupRow }
+                    if (latestReal != null && latestReal.role != "assistant") continue
+                    val lastMsg = allMsgs.lastOrNull { it.role == "assistant" }
+                    if (lastMsg != null && lastNotifiedChatMsgId[s.id] == lastMsg.id) continue
+                    if (lastMsg != null) {
+                        lastNotifiedChatMsgId[s.id] = lastMsg.id
+                        watermarkChanged = true
+                    }
+
                     val apkAtt = lastMsg?.atts?.firstOrNull { it.name.endsWith(".apk", true) }
                     val imgCount = lastMsg?.atts?.count { it.isImage() } ?: 0
                     val agentObj = AppState.agent(s.agentId) ?: runCatching { api.agents(); AppState.agent(s.agentId) }.getOrNull()
@@ -253,15 +288,17 @@ class ReplyService : Service() {
                     android.util.Log.i("MFLOAT", "New reply detected sid=${s.id} bubble=${AppState.bubbleRunning.value} fg=${AppState.appInForeground} unread=${s.unread}")
                     AppState.workingStatus.value = null
 
-                    if (AppState.appInForeground && NotifPrefs.isInAppBannerEnabled(prefs)) {
-                        AppState.showInAppBanner(
-                            title = agentName,
-                            tag = "聊天",
-                            summary = summary,
-                            avatarUrl = avatarUrl,
-                            sessionId = s.id,
-                        )
-                    } else {
+                    if (AppState.appInForeground) {
+                        if (NotifPrefs.isInAppBannerEnabled(prefs)) {
+                            AppState.showInAppBanner(
+                                title = agentName,
+                                tag = "聊天",
+                                summary = summary,
+                                avatarUrl = avatarUrl,
+                                sessionId = s.id,
+                            )
+                        }
+                    } else if (NotifPrefs.isNotifDesired(prefs)) {
                         val avatarBmp = withTimeoutOrNull(1_500L) {
                             if (avatarUrl.isNotBlank()) AvatarLoader.load(this@ReplyService, api, avatarUrl) else null
                         }
@@ -297,6 +334,15 @@ class ReplyService : Service() {
                         scope.launch { tryAutoInstall(apkAtt, s.id, agentName) }
                     }
                 }
+                if (watermarkChanged) {
+                    NotifWatermark.saveSessionWatermarks(
+                        this@ReplyService,
+                        sk,
+                        lastSeenSessionAt,
+                        newestSessionAt,
+                        lastNotifiedChatMsgId,
+                    )
+                }
             } catch (e: Throwable) {
                 android.util.Log.w("MFLOAT", "ReplyService poll error: ${e.message}")
             } finally {
@@ -305,11 +351,12 @@ class ReplyService : Service() {
         }
     }
 
-    /** 收件箱：只对「与我相关」的新动态发通知与悬浮提醒；使用持久化水位线防杀进程丢消息。 */
+    /** 收件箱：严格仅在有新的「可推送未读消息」时发通知与悬浮提醒；已读/进度/状态变更绝不打扰。 */
     private suspend fun pollInbox(scopeKey: String) {
+        WorkCache.hydrateTopology(prefs, scopeKey)
         runCatching { api.members() }
         val items = WorkCache.applyRecentReads(api.inbox())
-        WorkCache.items = items
+        WorkCache.setInbox(scopeKey, items)
         AppState.workUnread.intValue = workUnreadOf(items)
         val myUserId = prefs.getString("user_id", "").orEmpty()
         if (!inboxPrimed) {
@@ -319,11 +366,16 @@ class ReplyService : Service() {
             NotifWatermark.saveInboxWatermark(this, scopeKey, newestInboxAt, seenInbox)
             return
         }
+        val prevNewestInboxAt = newestInboxAt
         val fresh = items.filter { item ->
-            item.id !in seenInbox &&
-                WorkText.isRelevant(item) &&
-                !(item.actorType == "member" && myUserId.isNotEmpty() && item.actorId == myUserId) &&
-                (!item.read || (newestInboxAt.isNotEmpty() && item.createdAt > newestInboxAt))
+            !item.read &&
+                !item.archived &&
+                !item.isSynthShare() &&
+                !item.isSynthWorkspace() &&
+                item.id !in seenInbox &&
+                (prevNewestInboxAt.isEmpty() || item.createdAt >= prevNewestInboxAt) &&
+                WorkText.isPushWorthy(item) &&
+                !(item.actorType == "member" && myUserId.isNotEmpty() && item.actorId == myUserId)
         }
         var inboxChanged = false
         items.forEach { if (seenInbox.add(it.id)) inboxChanged = true }
@@ -341,8 +393,10 @@ class ReplyService : Service() {
             .sortedByDescending { it.createdAt }
             .take(3)
         for (latest in grouped) {
-            if (AppState.appInForeground && AppState.foregroundIssueId == latest.issueId && latest.issueId.isNotEmpty()) continue
-            if (AppState.isIssueMuted(prefs, latest.issueId.ifEmpty { latest.id })) continue
+            if (AppState.appInForeground && latest.issueId.isNotEmpty() && AppState.foregroundIssueId == latest.issueId) continue
+            val issueKey = latest.issueId.ifEmpty { latest.id }
+            val rootKey = if (latest.issueId.isNotEmpty()) WorkCache.resolveRootIssueId(latest.issueId) else ""
+            if (AppState.isIssueMuted(prefs, issueKey) || (rootKey.isNotEmpty() && AppState.isIssueMuted(prefs, rootKey))) continue
             android.util.Log.i("MFLOAT", "New work event issue=${latest.issueId} bubble=${AppState.bubbleRunning.value} fg=${AppState.appInForeground}")
 
             val actor = WorkText.actorName(latest.actorType, latest.actorId).ifBlank { "工作同事" }
@@ -354,15 +408,17 @@ class ReplyService : Service() {
                 WorkText.inboxVerb(latest)
             }
 
-            if (AppState.appInForeground && NotifPrefs.isInAppBannerEnabled(prefs)) {
-                AppState.showInAppBanner(
-                    title = title,
-                    tag = if (latest.type == "mentioned") "@我" else "工作",
-                    summary = "$actor：$bodyText",
-                    avatarUrl = avatar,
-                    issueId = latest.issueId,
-                )
-            } else {
+            if (AppState.appInForeground) {
+                if (NotifPrefs.isInAppBannerEnabled(prefs)) {
+                    AppState.showInAppBanner(
+                        title = title,
+                        tag = if (latest.type == "mentioned") "@我" else "工作",
+                        summary = "$actor：$bodyText",
+                        avatarUrl = avatar,
+                        issueId = latest.issueId,
+                    )
+                }
+            } else if (NotifPrefs.isNotifDesired(prefs)) {
                 val avatarBmp = withTimeoutOrNull(1_500L) {
                     if (avatar.isNotBlank()) AvatarLoader.load(this@ReplyService, api, avatar) else null
                 }
