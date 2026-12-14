@@ -278,7 +278,7 @@ object AppState {
     val installs = mutableStateMapOf<String, InstallStatus>()
     val thinkingNodes = mutableStateMapOf<String, List<ThinkingNode>>()
 
-    enum class OtaPhase { IDLE, CHECKING, AVAILABLE, DOWNLOADING, VERIFYING, INSTALLING, UP_TO_DATE, ERROR }
+    enum class OtaPhase { IDLE, CHECKING, AVAILABLE, READY_SILENT, DOWNLOADING, VERIFYING, INSTALLING, UP_TO_DATE, ERROR }
     data class OtaStatus(
         val phase: OtaPhase = OtaPhase.IDLE,
         val manifest: OtaManifest? = null,

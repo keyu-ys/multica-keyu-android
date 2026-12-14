@@ -301,6 +301,7 @@ class CaptureService : Service() {
             promptReauthorize("截屏通道未就绪", "正在拉起屏幕授权…")
             return
         }
+        Outbox.pendingScreenContext = ScreenContextService.captureCurrentScreen(applicationContext)
 
         val token = ++captureToken
         captureArmed = false
@@ -416,6 +417,7 @@ class CaptureService : Service() {
             return
         }
         if (recording) return
+        Outbox.pendingScreenContext = ScreenContextService.captureCurrentScreen(applicationContext)
         captureArmed = false
         captureToken++
         mainHandler.removeCallbacks(recTicker)

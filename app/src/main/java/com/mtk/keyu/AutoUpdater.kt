@@ -41,6 +41,12 @@ object AutoUpdater {
     }.getOrDefault("0.1.2")
 
     private const val STALE_MS = 24L * 60 * 60 * 1000
+    const val PREF_OTA_AUTO_INSTALL = "ota_auto_install"
+    @Volatile private var stagedSilentInfo: Pair<OtaManifest, Pair<Installer.ApkInfo, File>>? = null
+
+    fun canSilentSelfInstall(ctx: Context): Boolean =
+        ShizukuHelper.isReady() ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && Installer.canInstall(ctx) && Installer.isSelfInstalled(ctx))
 
     /** 记录检查结果：成功则清除提示；距上次成功超过 24 小时仍失败则点亮淡提示。 */
     private fun noteCheckResult(prefs: SharedPreferences, ok: Boolean) {
@@ -96,6 +102,7 @@ object AutoUpdater {
                 return msg
             }
             if (manifest.pkg != ctx.packageName || !manifest.hasDownload || manifest.versionCode <= curVc) {
+                stagedSilentInfo = null
                 AppState.updateOta {
                     AppState.OtaStatus(
                         phase = if (manual) AppState.OtaPhase.UP_TO_DATE else AppState.OtaPhase.IDLE,
@@ -103,6 +110,30 @@ object AutoUpdater {
                     )
                 }
                 return "已是最新版本 v$curVn"
+            }
+
+            if (!manual && prefs.getBoolean(PREF_OTA_AUTO_INSTALL, true) && canSilentSelfInstall(ctx)) {
+                val silentPrepared = prepareApkFile(ctx, api, manifest, emitProgress = false)
+                if (silentPrepared.isSuccess) {
+                    val (info, apkFile) = silentPrepared.getOrThrow()
+                    if (!AppState.appInForeground) {
+                        stagedSilentInfo = null
+                        withContext(Dispatchers.IO) {
+                            Installer.install(ctx.applicationContext, apkFile, "ota_${manifest.versionCode}", info)
+                        }
+                    } else {
+                        stagedSilentInfo = manifest to (info to apkFile)
+                        AppState.updateOta {
+                            it.copy(
+                                phase = AppState.OtaPhase.READY_SILENT,
+                                manifest = manifest,
+                                message = "新版本已就绪，离开应用后自动安装",
+                                dismissed = false
+                            )
+                        }
+                    }
+                    return "发现新版本 ${verLabel(manifest.versionName)}（已静默准备）"
+                }
             }
 
             AppState.updateOta {
@@ -119,11 +150,68 @@ object AutoUpdater {
         }
     }
 
+    /** 退回后台且不存在配置重建时，安装已静默就绪的新版本，确保下次启动直接生效。 */
+    fun applyStagedSilentUpdateIfReady(ctx: Context) {
+        val staged = stagedSilentInfo ?: return
+        if (AppState.appInForeground || !canSilentSelfInstall(ctx)) return
+        val appCtx = ctx.applicationContext
+        val prefs = appCtx.getSharedPreferences("settings", Context.MODE_PRIVATE)
+        if (!prefs.getBoolean(PREF_OTA_AUTO_INSTALL, true)) return
+        stagedSilentInfo = null
+        val (manifest, pair) = staged
+        val (info, apkFile) = pair
+        DownloadCacheCleaner.runOffMain {
+            if (!apkFile.exists() || apkFile.length() < 1024) return@runOffMain
+            if (currentVersionCode(appCtx) >= manifest.versionCode) return@runOffMain
+            runCatching {
+                Installer.install(appCtx, apkFile, "ota_${manifest.versionCode}", info)
+            }
+        }
+    }
+
+    private suspend fun prepareApkFile(
+        ctx: Context,
+        api: Api,
+        manifest: OtaManifest,
+        emitProgress: Boolean,
+    ): Result<Pair<Installer.ApkInfo, File>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val apkFile = File(ctx.cacheDir, "ota/keyu_${manifest.versionCode}.apk")
+            DownloadCacheCleaner.clearOtherOtasBlocking(ctx, keepPath = apkFile.absolutePath)
+            val needDownload = !apkFile.exists() || apkFile.length() < 1024 ||
+                (manifest.sha256.isNotEmpty() && !sha256(apkFile).equals(manifest.sha256, ignoreCase = true))
+            if (needDownload) {
+                val targetUrl = manifest.downloadUrl.ifEmpty {
+                    "${api.server}/api/attachments/${manifest.attachmentId}/download"
+                }
+                api.downloadUrl(targetUrl, apkFile) { p ->
+                    if (emitProgress) AppState.updateOta { it.copy(progress = p) }
+                }
+            }
+            if (emitProgress) {
+                AppState.updateOta { it.copy(phase = AppState.OtaPhase.VERIFYING, message = "正在校验安装包…") }
+            }
+            if (manifest.sha256.isNotEmpty()) {
+                val actual = sha256(apkFile)
+                if (!actual.equals(manifest.sha256, ignoreCase = true)) {
+                    apkFile.delete()
+                    error("安装包校验失败，请重试")
+                }
+            }
+            val info = Installer.inspect(ctx, apkFile) ?: error("无效的安装包")
+            if (info.pkg != ctx.packageName) error("包名不匹配，已拦截")
+            if (Installer.signatureMatchesInstalled(ctx, apkFile, info.pkg) != true) {
+                error("签名校验未通过，已拦截")
+            }
+            info to apkFile
+        }
+    }
+
     /** 用户点击亮起的下载图标后执行：流式下载 + SHA-256 校验 + 包名/同签名校验 + 拉起覆盖安装。 */
     suspend fun downloadAndInstall(ctx: Context, api: Api, manifest: OtaManifest) {
         if (!mutex.tryLock()) return
         try {
-            if (!Installer.canInstall(ctx)) {
+            if (!Installer.canInstallOrShizuku(ctx)) {
                 AppState.updateOta {
                     it.copy(
                         phase = AppState.OtaPhase.AVAILABLE,
@@ -137,7 +225,6 @@ object AutoUpdater {
                 return
             }
 
-            val apkFile = File(ctx.cacheDir, "ota/keyu_${manifest.versionCode}.apk")
             AppState.updateOta {
                 it.copy(
                     phase = AppState.OtaPhase.DOWNLOADING,
@@ -147,37 +234,10 @@ object AutoUpdater {
                 )
             }
 
-            val res = withContext(Dispatchers.IO) {
-                runCatching {
-                    DownloadCacheCleaner.clearOtherOtasBlocking(ctx, keepPath = apkFile.absolutePath)
-                    val needDownload = !apkFile.exists() || apkFile.length() < 1024 ||
-                        (manifest.sha256.isNotEmpty() && !sha256(apkFile).equals(manifest.sha256, ignoreCase = true))
-                    if (needDownload) {
-                        val targetUrl = manifest.downloadUrl.ifEmpty {
-                            "${api.server}/api/attachments/${manifest.attachmentId}/download"
-                        }
-                        api.downloadUrl(targetUrl, apkFile) { p ->
-                            AppState.updateOta { it.copy(progress = p) }
-                        }
-                    }
-                    AppState.updateOta { it.copy(phase = AppState.OtaPhase.VERIFYING, message = "正在校验安装包…") }
-                    if (manifest.sha256.isNotEmpty()) {
-                        val actual = sha256(apkFile)
-                        if (!actual.equals(manifest.sha256, ignoreCase = true)) {
-                            apkFile.delete()
-                            error("安装包校验失败，请重试")
-                        }
-                    }
-                    val info = Installer.inspect(ctx, apkFile) ?: error("无效的安装包")
-                    if (info.pkg != ctx.packageName) error("包名不匹配，已拦截")
-                    if (Installer.signatureMatchesInstalled(ctx, apkFile, info.pkg) != true) {
-                        error("签名校验未通过，已拦截")
-                    }
-                    info to apkFile
-                }
-            }
+            val res = prepareApkFile(ctx, api, manifest, emitProgress = true)
 
             res.onSuccess { (info, f) ->
+                stagedSilentInfo = null
                 AppState.updateOta {
                     it.copy(phase = AppState.OtaPhase.INSTALLING, manifest = manifest, message = "正在安装 ${verLabel(manifest.versionName)}…")
                 }

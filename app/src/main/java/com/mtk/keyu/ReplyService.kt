@@ -329,7 +329,7 @@ class ReplyService : Service() {
                         FloatPanelOverlay.showCompletion(applicationContext, notice)
                     }
 
-                    if (apkAtt != null && prefs.getBoolean("auto_install", false) && apkAtt.id !in autoInstalled) {
+                    if (apkAtt != null && prefs.getBoolean("auto_install", true) && apkAtt.id !in autoInstalled) {
                         autoInstalled.add(apkAtt.id)
                         scope.launch { tryAutoInstall(apkAtt, s.id, agentName) }
                     }
@@ -453,7 +453,7 @@ class ReplyService : Service() {
     }
 
     private suspend fun tryAutoInstall(att: Att, sessionId: String, agentName: String) {
-        if (!Installer.canInstall(this)) return
+        if (!Installer.canInstallOrShizuku(this)) return
         runCatching {
             val file = File(cacheDir, "apks/${att.id}.apk")
             DownloadCacheCleaner.clearOtherApksBlocking(this, keepPath = file.absolutePath)

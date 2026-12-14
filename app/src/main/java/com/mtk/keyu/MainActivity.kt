@@ -132,6 +132,7 @@ class MainActivity : ComponentActivity() {
         )
         val prefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
         LocalStore.init(this)
+        ShizukuHelper.init()
         val api = Api(prefs)
         intent?.getStringExtra("open_session")?.takeIf { it.isNotEmpty() }?.let {
             openSession.value = it to SystemClock.uptimeMillis()
@@ -298,6 +299,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         if (!isChangingConfigurations) {
+            AutoUpdater.applyStagedSilentUpdateIfReady(applicationContext)
             IconRefresher.applyIfNeeded(applicationContext)
         }
     }
@@ -1673,6 +1675,14 @@ fun ChatHome(
                                         color = Brand.Navy,
                                         maxLines = 1
                                     )
+                                } else if (ota.phase == AppState.OtaPhase.READY_SILENT) {
+                                    Text(
+                                        "新版已就绪 · 下次启动生效",
+                                        fontSize = 11.sp,
+                                        color = Brand.Subtle,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 } else if (!hasUpdate && AppState.otaCheckStale.value) {
                                     Text(
                                         "暂时无法检查更新",
@@ -1730,6 +1740,8 @@ fun ChatHome(
                                         scope.launch {
                                             val manifest = ota.manifest
                                             if (hasUpdate) {
+                                                AutoUpdater.downloadAndInstall(ctx, api, manifest)
+                                            } else if (ota.phase == AppState.OtaPhase.READY_SILENT && manifest != null) {
                                                 AutoUpdater.downloadAndInstall(ctx, api, manifest)
                                             } else {
                                                 val msg = AutoUpdater.check(ctx, api, prefs, manual = true)

@@ -940,6 +940,14 @@ private fun SendConfirmSheet(
     }
 
     var bubbleAlert by remember { mutableStateOf(prefs.getBoolean("bubble_alert", true)) }
+    val ctxSnapshots = items.mapNotNull { it.screenContext }
+    val latestCtx = ctxSnapshots.lastOrNull()
+    val targetPkg = latestCtx?.pkg.orEmpty().ifEmpty { ScreenContextService.lastExternalPkg }
+    val shizukuVer = ShizukuHelper.statusVersion.intValue
+    val shizukuReady = remember(shizukuVer) { ShizukuHelper.isReady() }
+    var attachScreenCtx by remember(latestCtx?.capturedAtMs) { mutableStateOf(latestCtx != null) }
+    var attachCrashLog by remember { mutableStateOf(false) }
+    var previewCtxOpen by remember { mutableStateOf(false) }
     var sending by remember { mutableStateOf(false) }
     var sentDone by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf("") }
@@ -1417,6 +1425,79 @@ private fun SendConfirmSheet(
                     }
                 }
 
+                if (latestCtx != null || (shizukuReady && targetPkg.isNotEmpty())) {
+                    Spacer(Modifier.height(10.dp))
+                    FlowRow(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        if (latestCtx != null) {
+                            ContextToggleChip(
+                                label = if (latestCtx.text.isNotBlank()) "附页面上下文 · ${latestCtx.text.length} 字" else "附页面标识",
+                                checked = attachScreenCtx,
+                                enabled = !sending,
+                                onClick = { attachScreenCtx = !attachScreenCtx }
+                            )
+                        }
+                        if (shizukuReady && targetPkg.isNotEmpty()) {
+                            ContextToggleChip(
+                                label = "附崩溃日志（近 2 分钟）",
+                                checked = attachCrashLog,
+                                enabled = !sending,
+                                onClick = { attachCrashLog = !attachCrashLog }
+                            )
+                        }
+                        if (latestCtx != null) {
+                            Row(
+                                Modifier
+                                    .clip(CircleShape)
+                                    .border(0.8.dp, Brand.Border, CircleShape)
+                                    .background(Color.White)
+                                    .clickable(enabled = !sending) { previewCtxOpen = !previewCtxOpen }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    if (previewCtxOpen) "收起预览" else "预览",
+                                    fontSize = 12.sp,
+                                    color = Brand.InkSoft
+                                )
+                            }
+                        }
+                    }
+                    if (previewCtxOpen && latestCtx != null) {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Brand.SurfaceAlt)
+                                .border(0.6.dp, Brand.Border, RoundedCornerShape(10.dp))
+                                .padding(10.dp)
+                        ) {
+                            Text(
+                                listOf(latestCtx.pkg, latestCtx.activity).filter { it.isNotBlank() }.joinToString(" / "),
+                                fontSize = 11.sp,
+                                color = Brand.Navy,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (latestCtx.text.isNotBlank()) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    latestCtx.text,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 16.sp,
+                                    color = Brand.InkSoft,
+                                    maxLines = 4,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+
                 Spacer(Modifier.height(12.dp))
                 HorizontalDivider(color = Brand.Border, thickness = 0.6.dp)
                 Spacer(Modifier.height(6.dp))
@@ -1468,9 +1549,17 @@ private fun SendConfirmSheet(
                             val sendSel = workSelection
                             val sendMentions = extraMentions.toList()
                             val sendSuppress = suppressedAgentIds.toSet()
+                            val wantCtx = if (attachScreenCtx && latestCtx != null) latestCtx.formatForAgent() else ""
+                            val wantCrashPkg = if (attachCrashLog && shizukuReady && targetPkg.isNotEmpty()) targetPkg else ""
                             sending = true
                             scope.launch {
                                 val r = runCatching {
+                                    val logFiles = if (wantCrashPkg.isNotEmpty()) {
+                                        val dump = withContext(Dispatchers.IO) { ShizukuHelper.dumpCrashLogs(ctx, wantCrashPkg, 120) }
+                                        if (dump.isNotBlank()) {
+                                            listOf("crash_${wantCrashPkg.substringAfterLast('.')}.txt" to dump)
+                                        } else emptyList()
+                                    } else emptyList()
                                     sendOutboxToWork(
                                         api = api,
                                         prefs = prefs,
@@ -1479,6 +1568,8 @@ private fun SendConfirmSheet(
                                         snapshot = snapshot,
                                         extraMentions = sendMentions,
                                         suppressedAgentIds = sendSuppress,
+                                        extraContextText = wantCtx,
+                                        extraTextFiles = logFiles,
                                     )
                                 }
                                 sending = false
@@ -1509,6 +1600,8 @@ private fun SendConfirmSheet(
                         val sendAgentId = agentId
                         val sendAgentName = agentName
                         val sendTargetSid = targetSessionId
+                        val wantCtx = if (attachScreenCtx && latestCtx != null) latestCtx.formatForAgent() else ""
+                        val wantCrashPkg = if (attachCrashLog && shizukuReady && targetPkg.isNotEmpty()) targetPkg else ""
                         scope.launch {
                             val r = withContext(Dispatchers.IO) {
                                 runCatching {
@@ -1527,6 +1620,7 @@ private fun SendConfirmSheet(
                                     if (created) {
                                         sid = api.createSession(sendAgentId, titleHint)
                                     }
+                                    val crashDump = if (wantCrashPkg.isNotEmpty()) ShizukuHelper.dumpCrashLogs(ctx, wantCrashPkg, 120) else ""
                                     fun uploadAndSendFloat(targetSid: String) {
                                         val notes = StringBuilder()
                                         val ids = mutableListOf<String>()
@@ -1539,6 +1633,14 @@ private fun SendConfirmSheet(
                                                 if (notes.isNotEmpty()) notes.append("\n")
                                                 notes.append(if (snapshot.size > 1) "${i + 1}. ${it.note}" else it.note)
                                             }
+                                        }
+                                        if (crashDump.isNotBlank()) {
+                                            val logName = "crash_${wantCrashPkg.substringAfterLast('.')}.txt"
+                                            ids.add(api.upload(targetSid, logName, "text/plain", crashDump.toByteArray(Charsets.UTF_8)))
+                                        }
+                                        if (wantCtx.isNotBlank()) {
+                                            if (notes.isNotEmpty()) notes.append("\n\n")
+                                            notes.append(wantCtx)
                                         }
                                         api.send(targetSid, notes.toString().ifEmpty { if (hasCollage) "（见连续操作录帧拼图）" else "（见截图）" }, ids)
                                     }
@@ -1606,6 +1708,44 @@ private fun SendConfirmSheet(
         previewShot?.let { (file, title) ->
             LocalFileImageOverlay(file = file, title = title, onDismiss = { previewShot = null })
         }
+    }
+}
+
+@Composable
+private fun ContextToggleChip(
+    label: String,
+    checked: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier
+            .clip(CircleShape)
+            .background(if (checked) Brand.LavenderSoft else Color.White)
+            .border(0.8.dp, if (checked) Color(0xFFCFD8F0) else Brand.Border, CircleShape)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Box(
+            Modifier
+                .size(14.dp)
+                .clip(CircleShape)
+                .background(if (checked) Brand.Navy else Color.Transparent)
+                .border(1.2.dp, if (checked) Brand.Navy else Brand.Subtle, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            if (checked) {
+                Icon(Icons.Default.Check, null, tint = Color.White, modifier = Modifier.size(9.dp))
+            }
+        }
+        Text(
+            label,
+            fontSize = 12.sp,
+            fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (checked) Brand.Navy else Brand.InkSoft
+        )
     }
 }
 

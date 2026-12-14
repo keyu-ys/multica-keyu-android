@@ -535,7 +535,7 @@ private fun resolveInlineMentions(rawText: String): String {
     return out.trim()
 }
 
-/** 将 Outbox 打包发送到指定工作任务（上传截图附件 + 评论 + 可选单次跳过触发）。 */
+/** 将 Outbox 打包发送到指定工作任务（上传截图/崩溃日志附件 + 评论 + 页面上下文 + 可选单次跳过触发）。 */
 suspend fun sendOutboxToWork(
     api: Api,
     prefs: SharedPreferences,
@@ -544,6 +544,8 @@ suspend fun sendOutboxToWork(
     snapshot: List<Outbox.Item>,
     extraMentions: List<FloatMentionItem>,
     suppressedAgentIds: Set<String>,
+    extraContextText: String = "",
+    extraTextFiles: List<Pair<String, String>> = emptyList(),
 ): CommentPostResult = withContext(Dispatchers.IO) {
     val attachmentIds = ArrayList<String>()
     snapshot.forEach { it ->
@@ -552,7 +554,19 @@ suspend fun sendOutboxToWork(
             attachmentIds.add(api.uploadForIssue(targetIssueId, f.name, mime, f.readBytes()))
         }
     }
-    val text = buildFloatWorkCommentText(snapshot, extraMentions)
+    extraTextFiles.forEach { (fileName, content) ->
+        if (content.isNotBlank()) {
+            attachmentIds.add(api.uploadForIssue(targetIssueId, fileName, "text/plain", content.toByteArray(Charsets.UTF_8)))
+        }
+    }
+    val baseText = buildFloatWorkCommentText(snapshot, extraMentions)
+    val text = buildString {
+        append(baseText)
+        if (extraContextText.isNotBlank()) {
+            if (isNotEmpty()) append("\n\n")
+            append(extraContextText)
+        }
+    }
     val res = api.comment(
         issueId = targetIssueId,
         text = text,

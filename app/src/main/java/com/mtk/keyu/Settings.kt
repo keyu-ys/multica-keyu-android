@@ -76,7 +76,7 @@ fun SettingsScreen(
     var busy by remember { mutableStateOf(false) }
     var cooldown by remember { mutableIntStateOf(0) }
     var showServerConfig by remember { mutableStateOf(false) }
-    var autoInstall by remember { mutableStateOf(prefs.getBoolean("auto_install", false)) }
+    var autoInstall by remember { mutableStateOf(prefs.getBoolean("auto_install", true)) }
     var bubbleAlert by remember { mutableStateOf(prefs.getBoolean("bubble_alert", true)) }
     var showNotifPage by remember(initialOpenNotif) { mutableStateOf(initialOpenNotif) }
     val feishuInstalled = remember(ctx) { findInstalledFeishuPackage(ctx) != null }
@@ -95,6 +95,9 @@ fun SettingsScreen(
     val channelOk = remember(permTick) { Notify.isReplyChannelReady(ctx) }
     val installOk = remember(permTick) { Installer.canInstall(ctx) }
     val batteryOk = remember(permTick) { ctx.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(ctx.packageName) }
+    val shizukuVer = ShizukuHelper.statusVersion.intValue
+    val shizukuStatus = remember(permTick, shizukuVer) { ShizukuHelper.status(ctx) }
+    val a11yOk = remember(permTick) { ScreenContextService.isEnabled(ctx) }
 
     LaunchedEffect(cooldown) { if (cooldown > 0) { delay(1000); cooldown-- } }
 
@@ -377,10 +380,15 @@ fun SettingsScreen(
                 modifier = Modifier.weight(1f)
             )
             Text(
-                if (otaState.manifest != null && otaState.phase == AppState.OtaPhase.AVAILABLE)
-                    "更新 ${verLabel(otaState.manifest.versionName)}" else verLabel(appVersion),
+                when {
+                    otaState.manifest != null && otaState.phase == AppState.OtaPhase.AVAILABLE ->
+                        "更新 ${verLabel(otaState.manifest.versionName)}"
+                    otaState.manifest != null && otaState.phase == AppState.OtaPhase.READY_SILENT ->
+                        "已就绪 · 下次生效"
+                    else -> verLabel(appVersion)
+                },
                 fontSize = 12.sp,
-                color = if (otaState.manifest != null && otaState.phase == AppState.OtaPhase.AVAILABLE) Brand.Navy else Brand.Subtle,
+                color = if (otaState.manifest != null && otaState.phase in setOf(AppState.OtaPhase.AVAILABLE, AppState.OtaPhase.READY_SILENT)) Brand.Navy else Brand.Subtle,
                 fontWeight = FontWeight.Medium,
                 modifier = Modifier
                     .padding(end = 10.dp)
@@ -388,7 +396,7 @@ fun SettingsScreen(
                     .clickable(enabled = !busy) {
                         scope.launch {
                             val m = otaState.manifest
-                            if (m != null && otaState.phase in setOf(AppState.OtaPhase.AVAILABLE, AppState.OtaPhase.ERROR)) {
+                            if (m != null && otaState.phase in setOf(AppState.OtaPhase.AVAILABLE, AppState.OtaPhase.READY_SILENT, AppState.OtaPhase.ERROR)) {
                                 AutoUpdater.downloadAndInstall(ctx, api, m)
                             } else {
                                 result = AutoUpdater.check(ctx, api, prefs, manual = true)
@@ -496,7 +504,7 @@ fun SettingsScreen(
                         title = "自动更新聊天安装包",
                         checked = autoInstall
                     ) { on ->
-                        if (on && !Installer.canInstall(ctx)) {
+                        if (on && !Installer.canInstallOrShizuku(ctx)) {
                             Installer.openInstallPermissionSettings(ctx)
                             result = "请先开启安装应用权限"
                             resultError = false
@@ -534,6 +542,28 @@ fun SettingsScreen(
                         title = "安装应用",
                         granted = installOk
                     ) { Installer.openInstallPermissionSettings(ctx) }
+                    GroupDivider()
+                    ShizukuPermLine(status = shizukuStatus) {
+                        when (shizukuStatus) {
+                            ShizukuHelper.Status.NEED_PERMISSION -> ShizukuHelper.requestPermission()
+                            ShizukuHelper.Status.NOT_RUNNING -> {
+                                AppState.showToast("请先在 Shizuku 中启动服务", MicroToastIcon.INFO)
+                                ShizukuHelper.openShizukuApp(ctx)
+                            }
+                            ShizukuHelper.Status.NOT_INSTALLED -> {
+                                AppState.showToast("未安装 Shizuku（安装后支持静默装包与抓崩溃日志）", MicroToastIcon.INFO)
+                            }
+                            ShizukuHelper.Status.READY -> {
+                                AppState.showToast("Shizuku 已就绪：支持零点击静默装包与抓崩溃日志", MicroToastIcon.INFO)
+                            }
+                        }
+                    }
+                    GroupDivider()
+                    PermLine(
+                        icon = { AppIcons.DocLines(Brand.InkSoft, ROW_ICON) },
+                        title = "无障碍读屏",
+                        granted = a11yOk
+                    ) { ScreenContextService.openSettings(ctx) }
                 }
             }
 
@@ -757,6 +787,43 @@ private fun PermLine(
         } else {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("去开启", fontSize = 13.sp, color = Brand.Navy, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.width(2.dp))
+                AppIcons.ChevronRight(Brand.Navy, 16.dp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShizukuPermLine(
+    status: ShizukuHelper.Status,
+    onClick: () -> Unit
+) {
+    val label = when (status) {
+        ShizukuHelper.Status.READY -> "已就绪"
+        ShizukuHelper.Status.NEED_PERMISSION -> "去授权"
+        ShizukuHelper.Status.NOT_RUNNING -> "去启动"
+        ShizukuHelper.Status.NOT_INSTALLED -> "未安装"
+    }
+    val highlight = status == ShizukuHelper.Status.NEED_PERMISSION || status == ShizukuHelper.Status.NOT_RUNNING
+    Row(
+        Modifier.fillMaxWidth().pressOutset(onClick = onClick).padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        RowLead { AppIcons.Bolt(Brand.InkSoft, ROW_ICON) }
+        Text("Shizuku 增强", fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = Brand.Ink, modifier = Modifier.weight(1f))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                label,
+                fontSize = 13.sp,
+                fontWeight = if (highlight) FontWeight.Medium else FontWeight.Normal,
+                color = when {
+                    highlight -> Brand.Navy
+                    status == ShizukuHelper.Status.NOT_INSTALLED -> Brand.Muted
+                    else -> Brand.Subtle
+                }
+            )
+            if (highlight) {
                 Spacer(Modifier.width(2.dp))
                 AppIcons.ChevronRight(Brand.Navy, 16.dp)
             }

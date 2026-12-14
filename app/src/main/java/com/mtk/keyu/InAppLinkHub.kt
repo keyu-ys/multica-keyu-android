@@ -349,7 +349,7 @@ object ApkDownloadManager {
         extraHeaders: Map<String, String> = emptyMap(),
     ) {
         val appCtx = ctx.applicationContext
-        if (!Installer.canInstall(appCtx)) {
+        if (!Installer.canInstallOrShizuku(appCtx)) {
             AppState.updateInstall(installKey) {
                 it.copy(phase = AppState.InstallPhase.ERROR, message = "需开启安装应用权限")
             }

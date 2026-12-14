@@ -28,6 +28,11 @@ class InstallReceiver : BroadcastReceiver() {
                 val launched = if (AppState.appInForeground && confirm != null) {
                     runCatching { ctx.startActivity(confirm); true }.getOrDefault(false)
                 } else false
+                if (attId.startsWith("ota_") && !AppState.appInForeground) {
+                    AppState.updateOta {
+                        it.copy(phase = AppState.OtaPhase.AVAILABLE, message = "请点击更新确认安装")
+                    }
+                }
                 if (attId.isNotEmpty()) {
                     AppState.updateInstall(attId) {
                         it.copy(

@@ -1,0 +1,3 @@
+<resources>
+    <string name="a11y_screen_context_desc">仅在点击悬浮球截屏或录帧时读取当前页面可见文本与页面名，自动跳过密码框，不后台留存。</string>
+</resources>
