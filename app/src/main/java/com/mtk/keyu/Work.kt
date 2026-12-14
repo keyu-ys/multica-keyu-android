@@ -1578,6 +1578,9 @@ private fun InboxGroupActionSheet(
 /** 二级工作缓存（进程内存 + SQLite 磁盘持久化 + 热任务静默预取）。 */
 object WorkCache {
     @Volatile var items: List<InboxItem> = emptyList()
+    val rawUnreadCount = mutableIntStateOf(0)
+    private fun countRawUnread(list: List<InboxItem>): Int =
+        list.count { !it.read && !it.archived && !it.isSynthShare() && !it.isSynthWorkspace() }
     @Volatile var snoozedItems: List<SnoozedInboxItem> = emptyList()
     /** 我从聊天发起的分享（工作 id 集合用于「我发起」标签；列表用于拉取失败时沿用）。 */
     @Volatile var myShares: List<ChatShare> = emptyList()
@@ -1833,12 +1836,16 @@ object WorkCache {
     fun getInbox(scope: String): List<InboxItem> {
         if (items.isNotEmpty()) return items
         val disk = LocalStore.loadInbox(scope)
-        if (disk.isNotEmpty()) items = disk
+        if (disk.isNotEmpty()) {
+            items = disk
+            rawUnreadCount.intValue = countRawUnread(disk)
+        }
         return disk
     }
 
     fun setInbox(scope: String, list: List<InboxItem>) {
         items = list
+        rawUnreadCount.intValue = countRawUnread(list)
         LocalStore.saveInbox(scope, list)
     }
 
@@ -2941,17 +2948,26 @@ fun IssueScreen(
         }
     }
 
-    // 精确判断是否在最底部（reverseLayout 下 index 0 的底部对齐视口底端；长卡片上滑半屏即视为离开底部）
-    val isAtBottom by remember {
+    // 精确判断是否在最底部（reverseLayout 下以 index 0 的实际底端偏移为准，避免短尾项被划出就误判离开底部）
+    val scrollDensity = LocalDensity.current
+    val atBottomPx = remember(scrollDensity) { with(scrollDensity) { 56.dp.roundToPx() } }
+    val showJumpPx = remember(scrollDensity) { with(scrollDensity) { 140.dp.roundToPx() } }
+    val isAtBottom by remember(atBottomPx) {
         derivedStateOf {
-            !listState.canScrollBackward ||
-                (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset <= 48)
+            if (!listState.canScrollBackward) return@derivedStateOf true
+            val info = listState.layoutInfo
+            if (info.totalItemsCount == 0) return@derivedStateOf true
+            val item0 = info.visibleItemsInfo.firstOrNull { it.index == 0 } ?: return@derivedStateOf false
+            (-item0.offset).coerceAtLeast(0) <= atBottomPx
         }
     }
-    val showJumpBottom by remember {
+    val showJumpBottom by remember(showJumpPx) {
         derivedStateOf {
-            listState.canScrollBackward &&
-                (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 120)
+            if (!listState.canScrollBackward) return@derivedStateOf false
+            val info = listState.layoutInfo
+            if (info.totalItemsCount == 0) return@derivedStateOf false
+            val item0 = info.visibleItemsInfo.firstOrNull { it.index == 0 } ?: return@derivedStateOf true
+            (-item0.offset).coerceAtLeast(0) > showJumpPx
         }
     }
     LaunchedEffect(isAtBottom) {
@@ -3500,6 +3516,18 @@ fun IssueScreen(
     val workGlassVer = allWithLocal.size * 31 + activeTasks.size * 7 + (if (pendingLocalComment != null) 13 else 0) +
         (liveMsgsByTask.values.flatten().lastOrNull()?.content?.length ?: 0)
     val liveHeaderCount = activeTasks.size + (if (activeChildTasks.isNotEmpty()) 1 else 0)
+    var prevLiveHeaderCount by remember(issueId) { mutableIntStateOf(liveHeaderCount) }
+    LaunchedEffect(liveHeaderCount) {
+        val grew = liveHeaderCount > prevLiveHeaderCount
+        val delta = (liveHeaderCount - prevLiveHeaderCount).coerceAtLeast(0)
+        prevLiveHeaderCount = liveHeaderCount
+        if (grew && !listState.isScrollInProgress &&
+            listState.firstVisibleItemIndex <= delta + 1 &&
+            listState.firstVisibleItemScrollOffset <= showJumpPx
+        ) {
+            listState.scrollToItem(0, 0)
+        }
+    }
     val workChapters = remember(allWithLocal, myId) {
         buildWorkChapters(allWithLocal, myId)
     }
@@ -3861,8 +3889,8 @@ fun IssueScreen(
                     .background(
                         Brush.verticalGradient(
                             0.00f to Brand.CanvasWork,
-                            0.82f to Brand.CanvasWork.copy(alpha = 0.97f),
-                            0.94f to Brand.CanvasWork.copy(alpha = 0.72f),
+                            0.88f to Brand.CanvasWork,
+                            0.95f to Brand.CanvasWork.copy(alpha = 0.80f),
                             1.00f to Color.Transparent
                         )
                     )
@@ -3932,7 +3960,7 @@ fun IssueScreen(
                             AppIcons.BellOff(Brand.Subtle, 14.dp)
                         }
                     }
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(10.dp))
                     val stack = participants.take(3)
                     val activeAiCollaborators = remember(iss, entries) {
                         val ids = HashSet<String>()
@@ -4031,24 +4059,16 @@ fun IssueScreen(
                             }
                         }
                     }
-                    Box(
-                        Modifier
-                            .clip(CircleShape)
-                            .clickable {
-                                dismissKeyboard()
-                                drawerOverFlow = false
-                                showRoundtable = false
-                                showDrawer = true
-                            }
-                            .padding(horizontal = 7.dp, vertical = 5.dp),
-                        contentAlignment = Alignment.Center
+                    IconButton(
+                        onClick = {
+                            dismissKeyboard()
+                            drawerOverFlow = false
+                            showRoundtable = false
+                            showDrawer = true
+                        },
+                        modifier = Modifier.size(36.dp)
                     ) {
-                        Text(
-                            "⋯",
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Brand.InkSoft,
-                        )
+                        AppIcons.PanelRight(Brand.InkSoft, 19.dp)
                     }
                 }
                 androidx.compose.animation.AnimatedVisibility(visible = showTopOriginStrip && iss != null) {
@@ -4202,9 +4222,10 @@ fun IssueScreen(
                                     if (unreadEntries.isNotEmpty()) {
                                         val firstUnread = unreadEntries.first()
                                         val allIdx = allWithLocal.indexOfFirst { it.id == firstUnread.id }
-                                        val targetListIdx = if (allIdx >= 0) (allWithLocal.lastIndex - allIdx).coerceAtLeast(0) else 0
-                                        if (targetListIdx >= visibleLimit) {
-                                            visibleLimit = (targetListIdx + 10).coerceAtMost(allWithLocal.size)
+                                        val entryFromEnd = if (allIdx >= 0) (allWithLocal.lastIndex - allIdx).coerceAtLeast(0) else 0
+                                        val targetListIdx = if (allIdx >= 0) liveHeaderCount + entryFromEnd else 0
+                                        if (entryFromEnd >= visibleLimit) {
+                                            visibleLimit = (entryFromEnd + 10).coerceAtMost(allWithLocal.size)
                                             withFrameNanos { }
                                         }
                                         flashEntryId = firstUnread.id
@@ -4213,7 +4234,7 @@ fun IssueScreen(
                                     } else {
                                         val newestCommentAllIdx = allWithLocal.indexOfLast { it.kind == "comment" && !it.deleted }
                                         val newestListIdx = if (newestCommentAllIdx >= 0) {
-                                            (allWithLocal.lastIndex - newestCommentAllIdx).coerceAtLeast(0)
+                                            liveHeaderCount + (allWithLocal.lastIndex - newestCommentAllIdx).coerceAtLeast(0)
                                         } else 0
                                         if (listState.firstVisibleItemIndex <= newestListIdx) {
                                             listState.animateScrollToItem(0, 0)

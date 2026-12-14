@@ -28,6 +28,30 @@ object AppIcons {
         }
     }
 
+    /** 右侧任务信息栏：圆角边框 + 右侧分栏竖线（替代文本「⋯」，彻底避免与长标题省略号撞车）。 */
+    @Composable
+    fun PanelRight(tint: Color = Brand.InkSoft, size: Dp = 20.dp) {
+        Canvas(Modifier.size(size)) {
+            val sw = 1.65.dp.toPx()
+            val w = this.size.width
+            val h = this.size.height
+            drawRoundRect(
+                color = tint,
+                topLeft = Offset(w * 0.14f, h * 0.18f),
+                size = Size(w * 0.72f, h * 0.64f),
+                cornerRadius = CornerRadius(w * 0.16f, w * 0.16f),
+                style = Stroke(sw)
+            )
+            drawLine(
+                color = tint,
+                start = Offset(w * 0.62f, h * 0.18f),
+                end = Offset(w * 0.62f, h * 0.82f),
+                strokeWidth = sw,
+                cap = StrokeCap.Round
+            )
+        }
+    }
+
     /** 思考深度：半圆仪表 + 指针。 */
     @Composable
     fun Gauge(tint: Color = Brand.Muted, size: Dp = 18.dp) {

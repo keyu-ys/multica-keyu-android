@@ -1631,24 +1631,16 @@ internal fun WorkRoundtableOverlay(
                             Spacer(Modifier.width(6.dp))
                             MiniIndigoSpinner(12.dp)
                         }
-                        Spacer(Modifier.width(4.dp))
-                        Box(
-                            Modifier
-                                .clip(CircleShape)
-                                .clickable {
-                                    view.tickHaptic()
-                                    val childBriefs = flattenTreeChildrenBriefs(loadedTree)
-                                    onOpenTaskInfoDrawer(loadedTree.brief, loadedTree.timeline, childBriefs, false)
-                                }
-                                .padding(horizontal = 8.dp, vertical = 5.dp),
-                            contentAlignment = Alignment.Center
+                        Spacer(Modifier.width(10.dp))
+                        IconButton(
+                            onClick = {
+                                view.tickHaptic()
+                                val childBriefs = flattenTreeChildrenBriefs(loadedTree)
+                                onOpenTaskInfoDrawer(loadedTree.brief, loadedTree.timeline, childBriefs, false)
+                            },
+                            modifier = Modifier.size(38.dp)
                         ) {
-                            Text(
-                                "⋯",
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Brand.InkSoft,
-                            )
+                            AppIcons.PanelRight(Brand.InkSoft, 19.dp)
                         }
                     }
 

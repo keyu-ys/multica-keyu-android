@@ -599,21 +599,35 @@ fun ChatHome(
     )
 
     var userScrolledAt by remember { mutableLongStateOf(0L) }
-    val isAtBottom by remember {
+    val chatScrollDensity = LocalDensity.current
+    val chatAtBottomPx = remember(chatScrollDensity) { with(chatScrollDensity) { 48.dp.roundToPx() } }
+    val chatShowJumpPx = remember(chatScrollDensity) { with(chatScrollDensity) { 140.dp.roundToPx() } }
+    val isAtBottom by remember(chatAtBottomPx) {
         derivedStateOf {
+            if (!listState.canScrollForward) return@derivedStateOf true
             val info = listState.layoutInfo
-            if (info.totalItemsCount <= 1) true
-            else {
-                val last = info.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf true
-                last.index >= info.totalItemsCount - 1 &&
-                    (last.offset + last.size) <= info.viewportEndOffset + 96
-            }
+            if (info.totalItemsCount <= 1) return@derivedStateOf true
+            val last = info.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf true
+            val visibleBottom = info.viewportEndOffset - info.afterContentPadding
+            last.index >= info.totalItemsCount - 1 &&
+                ((last.offset + last.size) - visibleBottom).coerceAtLeast(0) <= chatAtBottomPx
+        }
+    }
+    val showJumpBottom by remember(chatShowJumpPx) {
+        derivedStateOf {
+            if (!listState.canScrollForward) return@derivedStateOf false
+            val info = listState.layoutInfo
+            if (info.totalItemsCount <= 1) return@derivedStateOf false
+            val last = info.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf false
+            val visibleBottom = info.viewportEndOffset - info.afterContentPadding
+            last.index < info.totalItemsCount - 1 ||
+                ((last.offset + last.size) - visibleBottom).coerceAtLeast(0) > chatShowJumpPx
         }
     }
 
     suspend fun scrollToBottom(animate: Boolean = false) {
         val lastIdx = maxOf(listState.layoutInfo.totalItemsCount - 1, msgs.size).coerceAtLeast(0)
-        if (animate) listState.animateScrollToItem(lastIdx)
+        if (animate) listState.animateScrollToItem(lastIdx, scrollOffset = 100_000)
         else listState.scrollToItem(lastIdx, scrollOffset = 100_000)
     }
 
@@ -648,9 +662,10 @@ fun ChatHome(
         snapshotFlow {
             val info = listState.layoutInfo
             val last = info.visibleItemsInfo.lastOrNull()
-            val overflow = last != null && (
+            val visibleBottom = info.viewportEndOffset - info.afterContentPadding
+            val overflow = listState.canScrollForward && last != null && (
                 last.index < info.totalItemsCount - 1 ||
-                    (last.offset + last.size) > info.viewportEndOffset + 24
+                    (last.offset + last.size) > visibleBottom + 24
                 )
             Triple(info.totalItemsCount, last?.index ?: -1, overflow)
         }.collect { (_, _, overflow) ->
@@ -1899,7 +1914,7 @@ fun ChatHome(
             }
             val chatListSettled = sessionId.isEmpty() || listSettledForSession == sessionId
             val chatListReady = chatListSettled && !sessionCurtain
-            val showBackToBottom = chatListReady && !isAtBottom && (msgs.isNotEmpty() || waiting)
+            val showBackToBottom = chatListReady && (showJumpBottom || (hasNewBelow && !isAtBottom)) && (msgs.isNotEmpty() || waiting)
             val botView = LocalView.current
 
             Box(Modifier.fillMaxSize().background(Brand.CanvasChat)) {
@@ -2889,18 +2904,20 @@ fun ChatHome(
 
                         Row(Modifier.align(Alignment.CenterEnd), verticalAlignment = Alignment.CenterVertically) {
                             if (tab == "work") {
-                                TextButton(onClick = {
-                                    scope.launch {
-                                        io { api.markAllInboxRead() }.onSuccess {
-                                            val next = WorkCache.items.map { it.copy(read = true) }
-                                            WorkCache.setInbox(scopeKey, next)
-                                            AppState.workUnread.intValue = 0
-                                            workRefreshKey++
-                                            AppState.showToast("已全部标为已读")
+                                if (AppState.workUnread.intValue > 0 || WorkCache.rawUnreadCount.intValue > 0) {
+                                    TextButton(onClick = {
+                                        scope.launch {
+                                            io { api.markAllInboxRead() }.onSuccess {
+                                                val next = WorkCache.items.map { it.copy(read = true) }
+                                                WorkCache.setInbox(scopeKey, next)
+                                                AppState.workUnread.intValue = 0
+                                                workRefreshKey++
+                                                AppState.showToast("已全部标为已读")
+                                            }
                                         }
+                                    }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                        Text("全部已读", fontSize = 12.5.sp, color = Brand.Navy, maxLines = 1, softWrap = false)
                                     }
-                                }, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                                    Text("全部已读", fontSize = 12.5.sp, color = Brand.Navy, maxLines = 1, softWrap = false)
                                 }
                             } else {
                                 IconButton(onClick = { newChat() }) {
