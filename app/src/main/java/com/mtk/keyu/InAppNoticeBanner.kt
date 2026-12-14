@@ -10,7 +10,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -33,9 +32,9 @@ import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 /**
- * App 前台顶部悬浮新消息横幅（Z=30f）：
- * - 当用户留在 App 内查看其他会话或工作页时，实时到达的聊天回复 / 工作 @我从顶部轻巧滑入；
- * - 实色纯白高对比卡片 + 细单边 + 柔和投影，支持点击直跳、上滑 > 24dp 立即收起，4.5 秒自动隐退。
+ * App 前台顶部轻量新消息横幅（Z=30f）：
+ * - 极简素纸纯白高对比卡片（14dp 圆角 + 0.65dp 边框 + 柔影），整卡点击直跳，不放冗余按钮；
+ * - 上滑 > 20dp 立即收起，4 秒自动隐退。
  */
 @Composable
 fun InAppNoticeBannerHost(
@@ -53,7 +52,7 @@ fun InAppNoticeBannerHost(
     LaunchedEffect(cur?.id) {
         val id = cur?.id ?: return@LaunchedEffect
         runCatching { haptic.performHapticFeedback(HapticFeedbackType.LongPress) }
-        delay(4_500L)
+        delay(4_000L)
         AppState.dismissInAppBanner(id)
     }
 
@@ -67,26 +66,26 @@ fun InAppNoticeBannerHost(
     ) {
         AnimatedVisibility(
             visible = cur != null,
-            enter = slideInVertically(initialOffsetY = { -it - 48 }) + fadeIn(),
-            exit = slideOutVertically(targetOffsetY = { -it - 48 }) + fadeOut()
+            enter = slideInVertically(initialOffsetY = { -it - 40 }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { -it - 40 }) + fadeOut()
         ) {
             if (shown != null) {
-                val dismissThresholdPx = with(density) { 24.dp.toPx() }
-                val shape = RoundedCornerShape(16.dp)
+                val dismissThresholdPx = with(density) { 20.dp.toPx() }
+                val shape = RoundedCornerShape(14.dp)
                 Row(
                     Modifier
                         .fillMaxWidth()
                         .widthIn(max = 420.dp)
                         .offset { IntOffset(0, dragOffsetPx.roundToInt()) }
                         .shadow(
-                            elevation = 8.dp,
+                            elevation = 6.dp,
                             shape = shape,
                             ambientColor = Brand.CardAmbient,
                             spotColor = Brand.CardSpot
                         )
                         .clip(shape)
                         .background(Color.White)
-                        .border(0.8.dp, Color(0xFFE2E6F0), shape)
+                        .border(0.65.dp, Brand.Border, shape)
                         .pointerInput(shown.id) {
                             detectVerticalDragGestures(
                                 onDragEnd = {
@@ -100,7 +99,7 @@ fun InAppNoticeBannerHost(
                                 onVerticalDrag = { _, dragAmount ->
                                     val next = (dragOffsetPx + dragAmount).coerceAtMost(0f)
                                     dragOffsetPx = next
-                                    if (next < -dismissThresholdPx * 1.6f) {
+                                    if (next < -dismissThresholdPx * 1.5f) {
                                         AppState.dismissInAppBanner(shown.id)
                                     }
                                 }
@@ -113,10 +112,10 @@ fun InAppNoticeBannerHost(
                                 shown.issueId.isNotEmpty() -> onOpenIssue(shown.issueId)
                             }
                         }
-                        .padding(horizontal = 12.dp, vertical = 11.dp),
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Avatar(name = shown.title, avatarUrl = shown.avatarUrl, size = 36.dp)
+                    Avatar(name = shown.title, avatarUrl = shown.avatarUrl, size = 34.dp)
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Row(
@@ -132,16 +131,18 @@ fun InAppNoticeBannerHost(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false)
                             )
-                            Text(
-                                shown.tag,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Brand.Navy,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(5.dp))
-                                    .background(Brand.LavenderSoft)
-                                    .padding(horizontal = 6.dp, vertical = 1.dp)
-                            )
+                            if (shown.tag == "@我" || shown.tag == "工作") {
+                                Text(
+                                    shown.tag,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Brand.AgentBadgeFg,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(Brand.AgentBadgeBg)
+                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                )
+                            }
                         }
                         Spacer(Modifier.height(2.dp))
                         Text(
@@ -152,17 +153,6 @@ fun InAppNoticeBannerHost(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        "查看",
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Brand.Navy,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(Brand.LavenderSoft)
-                            .padding(horizontal = 10.dp, vertical = 5.dp)
-                    )
                 }
             }
         }

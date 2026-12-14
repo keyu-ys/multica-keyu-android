@@ -11,9 +11,12 @@ import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings as AndroidSettings
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.MessageDigest
 
 // ============================================================
-// 消息触达可靠性：默认开启策略、开机自启、Doze 定时兜底、国产 ROM 引导
+// 消息触达可靠性：默认开启策略、持久化水位线、开机自启、Doze 定时兜底、ROM 跳转
 // ============================================================
 
 object NotifPrefs {
@@ -21,10 +24,10 @@ object NotifPrefs {
     const val KEY_NOTIF_EXPLICIT_OFF = "notif_explicit_off"
     const val KEY_NOTIF_AUTO_PROMPTED = "notif_auto_prompted"
     const val KEY_INAPP_BANNER = "inapp_banner"
-    const val KEY_AUTOSTART_VISITED = "notif_autostart_visited"
+    const val KEY_WORK_NOTIFY = "work_notify"
 
     /**
-     * 默认开启后台通知：只要用户未在设置页主动关闭过，即视为期望开启；
+     * 默认开启后台通知：只要用户未主动关闭过，即视为期望开启；
      * 老版本从未碰过设置的用户升级上来也会自动启用。
      */
     fun isNotifDesired(prefs: SharedPreferences): Boolean {
@@ -41,6 +44,103 @@ object NotifPrefs {
 
     fun isInAppBannerEnabled(prefs: SharedPreferences): Boolean =
         prefs.getBoolean(KEY_INAPP_BANNER, true)
+
+    fun isWorkNotifyEnabled(prefs: SharedPreferences): Boolean =
+        prefs.getBoolean(KEY_WORK_NOTIFY, true)
+}
+
+/**
+ * 通知已读水位线持久化（按 `server|slug` 隔离）：
+ * 解决系统杀进程或服务重启后把已到未看的新消息重新当成基线吞掉的问题。
+ */
+object NotifWatermark {
+    private const val PREF_NAME = "notif_watermark"
+    private const val MAX_SESSIONS = 60
+    private const val MAX_INBOX_IDS = 80
+
+    private fun prefs(ctx: Context): SharedPreferences =
+        ctx.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+
+    private fun scopeHash(scopeKey: String): String {
+        if (scopeKey.isBlank()) return "default"
+        return runCatching {
+            MessageDigest.getInstance("SHA-256")
+                .digest(scopeKey.toByteArray())
+                .take(8)
+                .joinToString("") { "%02x".format(it) }
+        }.getOrElse { scopeKey.hashCode().toUInt().toString(16) }
+    }
+
+    fun isSessionsPrimed(ctx: Context, scopeKey: String): Boolean =
+        prefs(ctx).getBoolean("sp_${scopeHash(scopeKey)}", false)
+
+    fun loadSessionTimestamps(ctx: Context, scopeKey: String): MutableMap<String, String> {
+        val raw = prefs(ctx).getString("s_${scopeHash(scopeKey)}", "").orEmpty()
+        val out = LinkedHashMap<String, String>()
+        if (raw.isEmpty()) return out
+        runCatching {
+            val obj = JSONObject(raw)
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = obj.optString(k)
+                if (k.isNotEmpty() && v.isNotEmpty()) out[k] = v
+            }
+        }
+        return out
+    }
+
+    fun saveSessionTimestamps(ctx: Context, scopeKey: String, map: Map<String, String>) {
+        val trimmed = map.entries
+            .filter { it.key.isNotEmpty() && it.value.isNotEmpty() }
+            .sortedByDescending { it.value }
+            .take(MAX_SESSIONS)
+        val obj = JSONObject()
+        trimmed.forEach { (k, v) -> obj.put(k, v) }
+        val h = scopeHash(scopeKey)
+        prefs(ctx).edit()
+            .putString("s_$h", obj.toString())
+            .putBoolean("sp_$h", true)
+            .apply()
+    }
+
+    fun isInboxPrimed(ctx: Context, scopeKey: String): Boolean =
+        prefs(ctx).getBoolean("ip_${scopeHash(scopeKey)}", false)
+
+    fun loadInboxWatermark(ctx: Context, scopeKey: String): Pair<String, MutableSet<String>> {
+        val p = prefs(ctx)
+        val h = scopeHash(scopeKey)
+        val newest = p.getString("in_$h", "").orEmpty()
+        val rawIds = p.getString("ii_$h", "").orEmpty()
+        val set = LinkedHashSet<String>()
+        if (rawIds.isNotEmpty()) {
+            runCatching {
+                val arr = JSONArray(rawIds)
+                for (i in 0 until arr.length()) {
+                    val id = arr.optString(i)
+                    if (id.isNotEmpty()) set.add(id)
+                }
+            }
+        }
+        return newest to set
+    }
+
+    fun saveInboxWatermark(ctx: Context, scopeKey: String, newestAt: String, seenIds: Collection<String>) {
+        val list = seenIds.filter { it.isNotEmpty() }
+        val tail = if (list.size > MAX_INBOX_IDS) list.drop(list.size - MAX_INBOX_IDS) else list
+        val arr = JSONArray()
+        tail.forEach { arr.put(it) }
+        val h = scopeHash(scopeKey)
+        prefs(ctx).edit()
+            .putString("in_$h", newestAt)
+            .putString("ii_$h", arr.toString())
+            .putBoolean("ip_$h", true)
+            .apply()
+    }
+
+    fun clear(ctx: Context) {
+        prefs(ctx).edit().clear().apply()
+    }
 }
 
 /**
@@ -115,27 +215,27 @@ enum class RomKind(val displayName: String, val autoStartLabel: String, val guid
     HUAWEI_HONOR(
         displayName = "华为 / 鸿蒙",
         autoStartLabel = "应用启动管理",
-        guideText = "关闭「自动管理」，打开允许自启动、后台活动与关联启动"
+        guideText = "在「应用信息 → 耗电详情 → 应用启动管理」中关闭自动管理，允许自启动与后台活动"
     ),
     XIAOMI(
         displayName = "小米 / HyperOS",
-        autoStartLabel = "自启动与防杀",
-        guideText = "打开「自启动」，省电策略选「无限制」，多任务卡片下拉加锁"
+        autoStartLabel = "自启动管理",
+        guideText = "请开启自启动、省电策略选无限制，并在多任务界面下拉加锁"
     ),
     OPPO_FAMILY(
         displayName = "OPPO / 一加 / 真我",
-        autoStartLabel = "自启动与耗电管理",
-        guideText = "开启「允许自启动」，电池管理设为「允许完全后台行为」"
+        autoStartLabel = "自启动管理",
+        guideText = "开启允许自启动，并将电池管理设为允许完全后台行为"
     ),
     VIVO_FAMILY(
         displayName = "vivo / iQOO",
-        autoStartLabel = "后台高耗电与自启动",
-        guideText = "开启「允许自启动」与「后台高耗电」白名单"
+        autoStartLabel = "自启动与后台高耗电",
+        guideText = "开启允许自启动，并将本应用加入后台高耗电白名单"
     ),
     GENERIC(
         displayName = "安卓系统",
-        autoStartLabel = "后台与自启动权限",
-        guideText = "在应用权限/电池管理中允许后台运行与开机自启动"
+        autoStartLabel = "后台与自启动管理",
+        guideText = "在应用权限与电池管理中允许后台运行和开机自启动"
     ),
 }
 

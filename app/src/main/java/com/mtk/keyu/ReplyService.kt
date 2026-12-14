@@ -9,15 +9,17 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import java.io.File
 
 /**
- * 常驻前台服务：实时长连接 + 网络自愈 + Doze 兜底唤醒 + 强提醒调度。
+ * 常驻前台服务：实时长连接 + 网络自愈 + 持久化水位线 + Doze 兜底唤醒 + 强提醒调度。
  * - Android 14+ 升级为 `remoteMessaging` 前台服务类型，突破 `dataSync` 6 小时限制；
+ * - 使用 `NotifWatermark` 持久化已读基线，系统杀进程重启后仍可补发断档期间到达的新消息；
  * - 注册 NetworkCallback 在切网/断网恢复时秒级重连 WebSocket 并补拉未读；
- * - 发现新的智能体回复或工作动态时，按前后台分流：App 内看别处弹应用内横幅，后台/锁屏发 `MessagingStyle` 强横幅通知；
+ * - 按前后台分流：App 内看别处弹应用内横幅，后台/锁屏发强横幅系统通知；
  * - 若悬浮球开启且开启了气泡提醒，悬浮球同步展示完成状态与提醒气泡；
  * - 若开启「同签名应用自动更新」，安全校验通过后自动下载并拉起覆盖更新。
  */
@@ -25,10 +27,11 @@ class ReplyService : Service() {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private lateinit var prefs: SharedPreferences
     private lateinit var api: Api
+    private var activeScopeKey = ""
     private val lastSeenSessionAt = mutableMapOf<String, String>()
     private var sessionsPrimed = false
     private val autoInstalled = mutableSetOf<String>()
-    private val seenInbox = mutableSetOf<String>()
+    private val seenInbox = LinkedHashSet<String>()
     private var newestInboxAt = ""
     private var inboxPrimed = false
     private val wake = Channel<Unit>(Channel.CONFLATED)
@@ -38,6 +41,7 @@ class ReplyService : Service() {
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     @Volatile private var lastNetworkHandle: Long? = null
     @Volatile private var networkLostSeen = false
+    private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -54,9 +58,31 @@ class ReplyService : Service() {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
         }
         startForeground(1, Notify.ongoing(this, "后台接收智能体回复"), fgType)
+        wakeLock = runCatching {
+            getSystemService(PowerManager::class.java)
+                ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Multica:KeepAliveWake")
+                ?.apply { setReferenceCounted(false) }
+        }.getOrNull()
+        loadWatermarksForCurrentScope()
         registerNetworkWatcher()
         KeepAliveScheduler.schedule(this)
         loop()
+    }
+
+    private fun currentScopeKey(): String = "${api.server}|${api.slug}"
+
+    private fun loadWatermarksForCurrentScope() {
+        val sk = currentScopeKey()
+        activeScopeKey = sk
+        lastSeenSessionAt.clear()
+        lastSeenSessionAt.putAll(NotifWatermark.loadSessionTimestamps(this, sk))
+        sessionsPrimed = NotifWatermark.isSessionsPrimed(this, sk)
+
+        val (newest, ids) = NotifWatermark.loadInboxWatermark(this, sk)
+        newestInboxAt = newest
+        seenInbox.clear()
+        seenInbox.addAll(ids)
+        inboxPrimed = NotifWatermark.isInboxPrimed(this, sk)
     }
 
     private fun registerNetworkWatcher() {
@@ -91,8 +117,11 @@ class ReplyService : Service() {
         }
     }
 
-    internal fun onWakeSignal(forceReconnect: Boolean = false) {
+    internal fun onWakeSignal(forceReconnect: Boolean = false, holdWakeLock: Boolean = false) {
         if (!::prefs.isInitialized || !::api.isInitialized || !api.loggedIn) return
+        if (holdWakeLock) {
+            runCatching { wakeLock?.acquire(15_000L) }
+        }
         if (forceReconnect || !RealtimeClient.connected.value) {
             Api.resetConnections()
             RealtimeClient.start(prefs, force = true)
@@ -101,26 +130,40 @@ class ReplyService : Service() {
         wake.trySend(Unit)
     }
 
-    private fun loop() = scope.launch {
+    private fun releaseWakeLockQuietly() {
         runCatching {
-            api.refresh()
-            api.agents()
-            val list = api.sessions()
-            val runningIds = api.pendingTasks().map { it.chatSessionId }.toHashSet()
-            list.forEach { lastSeenSessionAt[it.id] = it.updatedAt }
-            sessionsPrimed = true
-            updateUnread(list.count { it.unread && it.id !in runningIds && !AppState.isSessionMuted(prefs, it.id) })
-        }.onFailure { e ->
-            android.util.Log.w("MFLOAT", "ReplyService prime error: ${e.message}")
+            val wl = wakeLock
+            if (wl != null && wl.isHeld) wl.release()
         }
-        // 实时通道收到聊天/任务/收件箱事件时立刻唤醒，平时只做低频兜底轮询
+    }
+
+    private fun loop() = scope.launch {
+        if (!sessionsPrimed && api.loggedIn) {
+            runCatching {
+                api.refresh()
+                api.agents()
+                val list = api.sessions()
+                val runningIds = api.pendingTasks().map { it.chatSessionId }.toHashSet()
+                list.forEach { lastSeenSessionAt[it.id] = it.updatedAt }
+                sessionsPrimed = true
+                NotifWatermark.saveSessionTimestamps(this@ReplyService, currentScopeKey(), lastSeenSessionAt)
+                updateUnread(list.count { it.unread && it.id !in runningIds && !AppState.isSessionMuted(prefs, it.id) })
+            }.onFailure { e ->
+                android.util.Log.w("MFLOAT", "ReplyService prime error: ${e.message}")
+            }
+        }
+
+        // 实时通道收到聊天/任务/收件箱/评论事件时立刻唤醒，平时做低频兜底轮询
         launch {
             RealtimeClient.events.collect { ev ->
                 val t = ev.type
-                if (t.startsWith("inbox:")) inboxDirty = true
-                if (t.startsWith("chat:") || t.startsWith("task:") || t.startsWith("inbox:")) wake.trySend(Unit)
+                if (t.startsWith("inbox:") || t.startsWith("comment:")) inboxDirty = true
+                if (t.startsWith("chat:") || t.startsWith("task:") || t.startsWith("inbox:") || t.startsWith("comment:")) {
+                    wake.trySend(Unit)
+                }
             }
         }
+
         var round = 0
         var lastPollMs = 0L
         var lastAgentsMs = System.currentTimeMillis()
@@ -136,13 +179,20 @@ class ReplyService : Service() {
             // 实时通道在线：30 秒兜底；不在线：沿用原来的 4 / 12 秒轮询
             val wait = if (live) 30_000L else if (fast) 4_000L else 12_000L
             val woke = withTimeoutOrNull(wait) { wake.receive() } != null
-            if (woke) delay(800L) // 合并一串连发事件，只拉一次
+            if (woke) delay(300L) // 合并短时连发事件，同时保证秒级触达
             val gap = System.currentTimeMillis() - lastPollMs
-            if (gap < 2_000L) delay(2_000L - gap)
+            if (gap < 1_200L) delay(1_200L - gap)
             lastPollMs = System.currentTimeMillis()
             round++
-            if (!api.loggedIn) continue
-            runCatching {
+            if (!api.loggedIn) {
+                releaseWakeLockQuietly()
+                continue
+            }
+            try {
+                val sk = currentScopeKey()
+                if (sk != activeScopeKey) {
+                    loadWatermarksForCurrentScope()
+                }
                 val now = System.currentTimeMillis()
                 if (now - lastAgentsMs >= 5 * 60_000L) { lastAgentsMs = now; api.agents() }
                 if (lastOtaMs == 0L || now - lastOtaMs >= 5 * 60_000L) {
@@ -153,7 +203,7 @@ class ReplyService : Service() {
                 if (needInbox) {
                     inboxDirty = false
                     lastInboxMs = now
-                    runCatching { pollInbox() }
+                    runCatching { pollInbox(sk) }
                 }
                 val sessions = api.sessions()
                 val runningIds = api.pendingTasks().map { it.chatSessionId }.toHashSet()
@@ -162,19 +212,30 @@ class ReplyService : Service() {
                 if (!sessionsPrimed) {
                     sessions.forEach { lastSeenSessionAt[it.id] = it.updatedAt }
                     sessionsPrimed = true
-                    return@runCatching
+                    NotifWatermark.saveSessionTimestamps(this@ReplyService, sk, lastSeenSessionAt)
+                    continue
                 }
 
+                val changed = mutableListOf<Session>()
+                var watermarkChanged = false
                 for (s in sessions) {
                     val prevAt = lastSeenSessionAt[s.id]
                     if (prevAt == s.updatedAt) continue
                     lastSeenSessionAt[s.id] = s.updatedAt
-
-                    // 只要本设备观测到新的智能体回复（lastRole == "assistant"），即使网页端或其他设备已标已读，
-                    // 只要本机未停留在前台查看该会话且未免打扰，仍照常触发本机通知与悬浮弹窗
+                    watermarkChanged = true
                     val isNewAssistantReply = s.lastRole == "assistant" || (s.lastRole.isEmpty() && s.unread)
                     if (!isNewAssistantReply) continue
+                    // 超过水位线窗口外的旧已读会话不补发，新出现且未读或较已知时间戳更新的会话触发提醒
+                    if (prevAt == null && !s.unread) continue
+                    if (prevAt != null && s.updatedAt <= prevAt) continue
+                    changed.add(s)
+                }
+                if (watermarkChanged) {
+                    NotifWatermark.saveSessionTimestamps(this@ReplyService, sk, lastSeenSessionAt)
+                }
 
+                // 单轮最多补发最近 3 条，防止停服后恢复刷屏
+                for (s in changed.sortedByDescending { it.updatedAt }.take(3)) {
                     if ((AppState.appInForeground && AppState.foregroundSessionId == s.id) || AppState.isSessionMuted(prefs, s.id)) {
                         AppState.workingStatus.value = null
                         continue
@@ -236,14 +297,16 @@ class ReplyService : Service() {
                         scope.launch { tryAutoInstall(apkAtt, s.id, agentName) }
                     }
                 }
-            }.onFailure { e ->
+            } catch (e: Throwable) {
                 android.util.Log.w("MFLOAT", "ReplyService poll error: ${e.message}")
+            } finally {
+                releaseWakeLockQuietly()
             }
         }
     }
 
-    /** 收件箱：只对「与我相关」的新动态发通知与悬浮提醒；首轮只记录基线不刷屏。 */
-    private suspend fun pollInbox() {
+    /** 收件箱：只对「与我相关」的新动态发通知与悬浮提醒；使用持久化水位线防杀进程丢消息。 */
+    private suspend fun pollInbox(scopeKey: String) {
         runCatching { api.members() }
         val items = WorkCache.applyRecentReads(api.inbox())
         WorkCache.items = items
@@ -253,6 +316,7 @@ class ReplyService : Service() {
             items.forEach { seenInbox.add(it.id) }
             newestInboxAt = items.maxOfOrNull { it.createdAt }.orEmpty()
             inboxPrimed = true
+            NotifWatermark.saveInboxWatermark(this, scopeKey, newestInboxAt, seenInbox)
             return
         }
         val fresh = items.filter { item ->
@@ -261,12 +325,22 @@ class ReplyService : Service() {
                 !(item.actorType == "member" && myUserId.isNotEmpty() && item.actorId == myUserId) &&
                 (!item.read || (newestInboxAt.isNotEmpty() && item.createdAt > newestInboxAt))
         }
-        items.forEach { seenInbox.add(it.id) }
+        var inboxChanged = false
+        items.forEach { if (seenInbox.add(it.id)) inboxChanged = true }
         val maxAt = items.maxOfOrNull { it.createdAt }.orEmpty()
-        if (maxAt > newestInboxAt) newestInboxAt = maxAt
-        if (!prefs.getBoolean("work_notify", true)) return
-        for (group in fresh.groupBy { it.issueId.ifEmpty { it.id } }.values) {
-            val latest = group.maxBy { it.createdAt }
+        if (maxAt > newestInboxAt) {
+            newestInboxAt = maxAt
+            inboxChanged = true
+        }
+        if (inboxChanged) {
+            NotifWatermark.saveInboxWatermark(this, scopeKey, newestInboxAt, seenInbox)
+        }
+        if (!NotifPrefs.isWorkNotifyEnabled(prefs)) return
+        val grouped = fresh.groupBy { it.issueId.ifEmpty { it.id } }.values
+            .map { it.maxBy { item -> item.createdAt } }
+            .sortedByDescending { it.createdAt }
+            .take(3)
+        for (latest in grouped) {
             if (AppState.appInForeground && AppState.foregroundIssueId == latest.issueId && latest.issueId.isNotEmpty()) continue
             if (AppState.isIssueMuted(prefs, latest.issueId.ifEmpty { latest.id })) continue
             android.util.Log.i("MFLOAT", "New work event issue=${latest.issueId} bubble=${AppState.bubbleRunning.value} fg=${AppState.appInForeground}")
@@ -363,13 +437,14 @@ class ReplyService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.getBooleanExtra("wake_poll", false) == true) {
-            onWakeSignal(forceReconnect = false)
+            onWakeSignal(forceReconnect = false, holdWakeLock = true)
         }
         return START_STICKY
     }
 
     override fun onDestroy() {
         if (activeInstance === this) activeInstance = null
+        releaseWakeLockQuietly()
         networkCallback?.let { cb -> runCatching { connectivityManager?.unregisterNetworkCallback(cb) } }
         networkCallback = null
         AppState.notifRunning.value = false
@@ -395,7 +470,7 @@ class ReplyService : Service() {
         fun triggerWakePoll(ctx: Context) {
             val inst = activeInstance
             if (inst != null) {
-                inst.onWakeSignal(forceReconnect = false)
+                inst.onWakeSignal(forceReconnect = false, holdWakeLock = true)
             } else {
                 runCatching { start(ctx) }
             }

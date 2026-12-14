@@ -12,6 +12,7 @@ import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
+import android.graphics.Typeface
 import android.media.AudioAttributes
 import android.media.RingtoneManager
 import androidx.core.app.NotificationCompat
@@ -30,7 +31,7 @@ object Notify {
         val senderKey: String,
         val text: String,
         val timeMs: Long,
-        val avatar: Bitmap?,
+        val avatar: Bitmap,
     )
 
     private val conversationHistory = ConcurrentHashMap<String, ArrayDeque<MsgLine>>()
@@ -51,7 +52,7 @@ object Notify {
         }
         val ringUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
         val audioAttrs = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_NOTIFICATION_COMMUNICATION_INSTANT)
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
             .build()
         nm.createNotificationChannel(
@@ -158,6 +159,31 @@ object Notify {
         return out
     }
 
+    /** 无网络头像时绘制深靛圆形纯白首字头像，保证通知栏与锁屏精致统一。 */
+    private fun renderInitialAvatar(name: String): Bitmap {
+        val size = 128
+        val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF1B2550.toInt()
+        }
+        canvas.drawCircle(size / 2f, size / 2f, size / 2f, bgPaint)
+        val ch = name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "M"
+        val txtPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            textSize = 54f
+            typeface = Typeface.DEFAULT_BOLD
+            textAlign = Paint.Align.CENTER
+        }
+        val fm = txtPaint.fontMetrics
+        val baseline = size / 2f - (fm.ascent + fm.descent) / 2f
+        canvas.drawText(ch, size / 2f, baseline, txtPaint)
+        return out
+    }
+
+    private fun resolveAvatar(name: String, avatar: Bitmap?): Bitmap =
+        avatar?.let { runCatching { toCircleBitmap(it) }.getOrNull() } ?: renderInitialAvatar(name)
+
     private fun appendHistory(
         convKey: String,
         senderName: String,
@@ -165,7 +191,7 @@ object Notify {
         text: String,
         avatar: Bitmap?,
     ): List<MsgLine> {
-        val circle = avatar?.let { runCatching { toCircleBitmap(it) }.getOrNull() }
+        val circle = resolveAvatar(senderName, avatar)
         val deque = conversationHistory.computeIfAbsent(convKey) { ArrayDeque(4) }
         synchronized(deque) {
             if (deque.size >= 3) deque.removeFirst()
@@ -174,50 +200,52 @@ object Notify {
         }
     }
 
-    private fun buildMessagingNotification(
+    private fun buildMessageNotification(
         ctx: Context,
         lines: List<MsgLine>,
         fallbackTitle: String,
         conversationTitle: String?,
-        subText: String?,
+        singleSubText: String?,
         intent: PendingIntent,
     ): Notification {
         val latest = lines.last()
-        val style = NotificationCompat.MessagingStyle(mePerson)
-        if (!conversationTitle.isNullOrBlank() && conversationTitle != fallbackTitle) {
-            style.setConversationTitle(conversationTitle)
-            style.setGroupConversation(true)
-        } else {
-            style.setGroupConversation(false)
-        }
-        for (line in lines) {
-            val pb = Person.Builder()
-                .setName(line.senderName)
-                .setKey(line.senderKey)
-            if (line.avatar != null) {
-                pb.setIcon(IconCompat.createWithBitmap(line.avatar))
-            }
-            style.addMessage(line.text, line.timeMs, pb.build())
-        }
+        val singleBody = if (singleSubText == "工作") "${latest.senderName}：${latest.text}" else latest.text
         val b = NotificationCompat.Builder(ctx, CH_REPLY_V2)
             .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle(fallbackTitle)
-            .setContentText(latest.text)
-            .setStyle(style)
+            .setContentText(singleBody)
+            .setLargeIcon(latest.avatar)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setOnlyAlertOnce(false)
             .setAutoCancel(true)
             .setWhen(latest.timeMs)
             .setShowWhen(true)
             .setContentIntent(intent)
-        if (latest.avatar != null) {
-            b.setLargeIcon(latest.avatar)
-        }
-        if (!subText.isNullOrBlank() && subText != fallbackTitle) {
-            b.setSubText(subText.take(24))
+
+        if (lines.size <= 1) {
+            b.setStyle(NotificationCompat.BigTextStyle().bigText(singleBody))
+            if (!singleSubText.isNullOrBlank() && singleSubText != fallbackTitle) {
+                b.setSubText(singleSubText.take(20))
+            }
+        } else {
+            val style = NotificationCompat.MessagingStyle(mePerson)
+            if (!conversationTitle.isNullOrBlank() && conversationTitle != fallbackTitle) {
+                style.setConversationTitle(conversationTitle)
+                style.setGroupConversation(true)
+            } else {
+                style.setGroupConversation(false)
+            }
+            for (line in lines) {
+                val sender = Person.Builder()
+                    .setName(line.senderName)
+                    .setKey(line.senderKey)
+                    .setIcon(IconCompat.createWithBitmap(line.avatar))
+                    .build()
+                style.addMessage(line.text, line.timeMs, sender)
+            }
+            b.setStyle(style)
         }
         return b.build()
     }
@@ -233,62 +261,64 @@ object Notify {
         ensure(ctx)
         val title = agentName.ifEmpty { "智能体" }
         val lines = appendHistory("s:$sessionId", title, "agent:$title", summary, avatarBitmap)
-        val convTitle = sessionTitle.takeIf { it.isNotBlank() && it != title }?.take(28)
-        val n = buildMessagingNotification(
+        val convTitle = sessionTitle.takeIf { it.isNotBlank() && it != title }?.take(24)
+        val n = buildMessageNotification(
             ctx = ctx,
             lines = lines,
             fallbackTitle = title,
             conversationTitle = convTitle,
-            subText = convTitle,
+            singleSubText = convTitle,
             intent = openAppIntent(ctx, sessionId),
         )
         ctx.getSystemService(NotificationManager::class.java).notify(sessionId.hashCode(), n)
     }
 
-    /** 工作（收件箱）提醒：同一任务叠行展示最近动态，同任务再来新消息依然强提醒。 */
+    /** 工作（收件箱）提醒：单条用清晰 BigTextStyle，连续多条自动叠行 MessagingStyle。 */
     fun work(ctx: Context, item: InboxItem, avatarBitmap: Bitmap? = null) {
         ensure(ctx)
         val actor = WorkText.actorName(item.actorType, item.actorId).ifBlank { "工作同事" }
         val issueTitle = listOf(item.issueIdentifier, item.title).filter { it.isNotEmpty() }.joinToString(" · ").ifEmpty { "工作动态" }
-        val text = if (item.body.isNotBlank() && item.type in setOf("new_comment", "mentioned")) {
+        val bodyText = if (item.body.isNotBlank() && item.type in setOf("new_comment", "mentioned")) {
             cleanSummary(item.body, false, 0)
         } else {
             WorkText.inboxVerb(item) + (item.body.takeIf { it.isNotBlank() }?.let { "：" + cleanSummary(it, false, 0) } ?: "")
         }
         val key = item.issueId.ifEmpty { item.id }
-        val lines = appendHistory("i:$key", actor, "actor:${item.actorType}:${item.actorId}", text, avatarBitmap)
-        val n = buildMessagingNotification(
+        val lines = appendHistory("i:$key", actor, "actor:${item.actorType}:${item.actorId}", bodyText, avatarBitmap)
+        val n = buildMessageNotification(
             ctx = ctx,
             lines = lines,
             fallbackTitle = issueTitle,
             conversationTitle = issueTitle,
-            subText = "工作",
+            singleSubText = "工作",
             intent = if (item.issueId.isNotEmpty()) openIssueIntent(ctx, item.issueId) else openAppIntent(ctx),
         )
         ctx.getSystemService(NotificationManager::class.java).notify(("issue:$key").hashCode(), n)
     }
 
-    /** 在体检抽屉发送一条测试强提醒，用来实地验证横幅、响铃与震动是否畅通。 */
+    /** 延迟测试强提醒：干净 BigTextStyle + 深靛首字头像，验证横幅、响铃与锁屏送达。 */
     fun sendTestAlert(ctx: Context): Boolean {
         ensure(ctx)
         val nm = ctx.getSystemService(NotificationManager::class.java)
         if (!nm.areNotificationsEnabled()) return false
         val now = System.currentTimeMillis()
-        val line = MsgLine(
-            senderName = "Multica 通知体检",
-            senderKey = "test_check",
-            text = "收到这条横幅并伴有响铃或震动，说明强提醒通道已通畅",
-            timeMs = now,
-            avatar = null,
-        )
-        val n = buildMessagingNotification(
-            ctx = ctx,
-            lines = listOf(line),
-            fallbackTitle = "Multica 通知体检",
-            conversationTitle = null,
-            subText = "强提醒测试",
-            intent = openAppIntent(ctx),
-        )
+        val text = "测试通知已送达，横幅、响铃与锁屏提醒正常"
+        val n = NotificationCompat.Builder(ctx, CH_REPLY_V2)
+            .setSmallIcon(R.drawable.ic_stat)
+            .setContentTitle("Multica 助手")
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setSubText("通知测试")
+            .setLargeIcon(renderInitialAvatar("M"))
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOnlyAlertOnce(false)
+            .setAutoCancel(true)
+            .setWhen(now)
+            .setShowWhen(true)
+            .setContentIntent(openAppIntent(ctx))
+            .build()
         val notifId = (now % 100_000L).toInt() + 90_000
         nm.notify(notifId, n)
         return true

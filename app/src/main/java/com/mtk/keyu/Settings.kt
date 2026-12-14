@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings as AndroidSettings
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -76,9 +77,7 @@ fun SettingsScreen(
     var showServerConfig by remember { mutableStateOf(false) }
     var autoInstall by remember { mutableStateOf(prefs.getBoolean("auto_install", false)) }
     var bubbleAlert by remember { mutableStateOf(prefs.getBoolean("bubble_alert", true)) }
-    var inAppBanner by remember { mutableStateOf(NotifPrefs.isInAppBannerEnabled(prefs)) }
-    var showNotifHealth by remember { mutableStateOf(false) }
-    var autoStartVisited by remember { mutableStateOf(prefs.getBoolean(NotifPrefs.KEY_AUTOSTART_VISITED, false)) }
+    var showNotifPage by remember { mutableStateOf(false) }
     val feishuInstalled = remember(ctx) { findInstalledFeishuPackage(ctx) != null }
     var feishuOpenInApp by remember { mutableStateOf(prefs.getBoolean(PREF_FEISHU_OPEN_IN_APP, false)) }
     val smartDigest by AppState.smartDigestEnabled
@@ -349,6 +348,17 @@ fun SettingsScreen(
         return
     }
 
+    if (showNotifPage) {
+        BackHandler { showNotifPage = false }
+        NotificationSettingsScreen(
+            prefs = prefs,
+            control = control,
+            permTick = permTick,
+            onBack = { showNotifPage = false }
+        )
+        return
+    }
+
     Column(Modifier.fillMaxSize().background(Color(0xFFF6F7FA))) {
         // 极简顶栏
         Row(
@@ -429,53 +439,38 @@ fun SettingsScreen(
                     }
                 }
 
-                // 悬浮与提醒（单色细线图标 + 一行超短副标）
+                // 悬浮与提醒（单色细线图标 + 极简单行）
                 GroupTitle("功能")
                 SettingsGroup {
-                    FeatureRow(
-                        icon = { AppIcons.Bell(Brand.InkSoft, ROW_ICON) },
-                        title = "后台通知",
-                        checked = control.notif
-                    ) { control.toggleNotif(it) }
-                    GroupDivider()
-                    val healthDone = listOf(notifOk, channelOk, batteryOk, autoStartVisited).count { it }
-                    val healthAllOk = healthDone == 4
+                    val notifNeedsConfig = !notifOk || !channelOk || !batteryOk
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .pressOutset { showNotifHealth = true }
+                            .pressOutset { showNotifPage = true }
                             .padding(vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        RowLead { AppIcons.ShieldCheck(Brand.InkSoft, ROW_ICON) }
+                        RowLead { AppIcons.Bell(Brand.InkSoft, ROW_ICON) }
                         Text(
-                            "通知达标体检",
+                            "通知与提醒",
                             fontSize = 14.5.sp,
                             fontWeight = FontWeight.Medium,
                             color = Brand.Ink,
                             modifier = Modifier.weight(1f)
                         )
+                        val statusText = when {
+                            !control.notif -> "已关闭"
+                            notifNeedsConfig -> "待配置"
+                            else -> "已开启"
+                        }
                         Text(
-                            if (healthAllOk) "已就绪" else "${4 - healthDone} 项待完善",
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (healthAllOk) Brand.Success else Brand.Navy,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(99.dp))
-                                .background(if (healthAllOk) Brand.SuccessSoft else Brand.LavenderSoft)
-                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                            statusText,
+                            fontSize = 13.sp,
+                            fontWeight = if (control.notif && notifNeedsConfig) FontWeight.Medium else FontWeight.Normal,
+                            color = if (control.notif && notifNeedsConfig) Brand.Navy else Brand.Subtle
                         )
-                        Spacer(Modifier.width(4.dp))
-                        AppIcons.ChevronRight(Brand.Subtle, 16.dp)
-                    }
-                    GroupDivider()
-                    FeatureRow(
-                        icon = { AppIcons.BubbleChat(Brand.InkSoft, ROW_ICON) },
-                        title = "应用内新消息横幅",
-                        checked = inAppBanner
-                    ) { on ->
-                        inAppBanner = on
-                        prefs.edit().putBoolean(NotifPrefs.KEY_INAPP_BANNER, on).apply()
+                        Spacer(Modifier.width(2.dp))
+                        AppIcons.ChevronRight(if (control.notif && notifNeedsConfig) Brand.Navy else Brand.Subtle, 16.dp)
                     }
                     GroupDivider()
                     FeatureRow(
@@ -522,7 +517,7 @@ fun SettingsScreen(
                     }
                 }
 
-                // 系统权限（极简纯单行列表）
+                // 系统权限（极简纯单行列表，仅保留非通知类系统权限）
                 GroupTitle("权限")
                 SettingsGroup {
                     PermLine(
@@ -534,31 +529,10 @@ fun SettingsScreen(
                     }
                     GroupDivider()
                     PermLine(
-                        icon = { AppIcons.Bell(Brand.InkSoft, ROW_ICON) },
-                        title = "系统通知",
-                        granted = notifOk
-                    ) {
-                        val i = Intent(AndroidSettings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(AndroidSettings.EXTRA_APP_PACKAGE, ctx.packageName)
-                        ctx.startActivity(i)
-                    }
-                    GroupDivider()
-                    PermLine(
                         icon = { AppIcons.ShieldCheck(Brand.InkSoft, ROW_ICON) },
                         title = "安装应用",
                         granted = installOk
                     ) { Installer.openInstallPermissionSettings(ctx) }
-                    GroupDivider()
-                    PermLine(
-                        icon = { AppIcons.Bolt(Brand.InkSoft, ROW_ICON) },
-                        title = "后台保活",
-                        granted = batteryOk
-                    ) {
-                        runCatching {
-                            ctx.startActivity(Intent(AndroidSettings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${ctx.packageName}")))
-                        }.onFailure {
-                            runCatching { ctx.startActivity(Intent(AndroidSettings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
-                        }
-                    }
                 }
             }
 
@@ -665,6 +639,7 @@ fun SettingsScreen(
                             RealtimeClient.stop()
                             WorkCache.clear()
                             AppState.clearAccountCaches()
+                            NotifWatermark.clear(ctx)
                             prefs.edit().remove("token").apply()
                             loggedIn = false; code = ""; result = ""
                         }
@@ -680,15 +655,6 @@ fun SettingsScreen(
             }
 
             Spacer(Modifier.height(16.dp))
-        }
-
-        if (showNotifHealth) {
-            NotifHealthSheetDialog(
-                permTick = permTick,
-                prefs = prefs,
-                onVisitedAutoStart = { autoStartVisited = true },
-                onDismiss = { showNotifHealth = false }
-            )
         }
     }
 }
@@ -720,7 +686,7 @@ private fun CompactFlatField(label: String, value: String, onChange: (String) ->
 }
 
 @Composable
-private fun GroupTitle(text: String) {
+internal fun GroupTitle(text: String) {
     Text(
         text,
         fontSize = 12.sp,
@@ -731,7 +697,7 @@ private fun GroupTitle(text: String) {
 }
 
 @Composable
-private fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
+internal fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()
@@ -744,12 +710,12 @@ private fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-private fun GroupDivider() {
+internal fun GroupDivider() {
     HorizontalDivider(color = Brand.Border, thickness = 0.5.dp, modifier = Modifier.padding(start = ROW_ICON + ROW_GAP, top = 13.dp, bottom = 13.dp))
 }
 
 @Composable
-private fun FeatureRow(
+internal fun FeatureRow(
     icon: @Composable () -> Unit,
     title: String,
     checked: Boolean,
