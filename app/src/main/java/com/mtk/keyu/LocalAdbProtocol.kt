@@ -323,6 +323,7 @@ class LocalAdbPairingClient(
         sslSocket = ssl
         ssl.soTimeout = 10_000
         ssl.startHandshake()
+        android.util.Log.i("MFLOAT", "LocalAdbPairingClient TLS handshake OK port=$port")
 
         input = DataInputStream(ssl.inputStream)
         output = DataOutputStream(ssl.outputStream)
@@ -338,6 +339,7 @@ class LocalAdbPairingClient(
         val (theirType, theirMsg) = readPacket()
         if (theirType != TYPE_SPAKE2_MSG) error("配对响应类型异常($theirType)")
         val shared = session.processMessage(theirMsg)
+        android.util.Log.i("MFLOAT", "LocalAdbPairingClient SPAKE2 OK")
         val cipher = Spake2Ed25519.PairingCipher(shared)
 
         val peerInfo = ByteArray(PEER_INFO_SIZE)
@@ -352,6 +354,7 @@ class LocalAdbPairingClient(
         val plain = runCatching { cipher.decrypt(replyBody) }
             .getOrElse { throw IllegalStateException("配对码有误或已过期，请核对 6 位数字后重试") }
         if (plain.size != PEER_INFO_SIZE) error("配对确认数据长度异常")
+        android.util.Log.i("MFLOAT", "LocalAdbPairingClient PEER_INFO exchange OK")
         return true
     }
 
@@ -431,6 +434,7 @@ class LocalAdbClient(
             tlsSocket = ssl
             ssl.soTimeout = 12_000
             ssl.startHandshake()
+            android.util.Log.i("MFLOAT", "LocalAdbClient TLS A_STLS handshake OK port=$port")
             tlsIn = DataInputStream(ssl.inputStream)
             tlsOut = DataOutputStream(ssl.outputStream)
             useTls = true
@@ -609,7 +613,9 @@ class LocalAdbMdns(
                 ni.inetAddresses.asSequence().any { it.hostAddress == hostAddr }
             } == true
         }.getOrDefault(false)
-        if (isLocal && resolved.port > 0 && isLocalPortBound(resolved.port)) {
+        val bound = isLocalPortBound(resolved.port)
+        android.util.Log.i("MFLOAT", "mDNS resolved $serviceType name=${resolved.serviceName} host=$hostAddr port=${resolved.port} isLocal=$isLocal bound=$bound")
+        if (isLocal && resolved.port > 0 && bound) {
             activeName = resolved.serviceName
             onPort(resolved.port)
         }

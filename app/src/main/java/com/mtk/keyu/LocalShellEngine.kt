@@ -107,6 +107,13 @@ object LocalShellEngine {
             Settings.Global.getInt(ctx.contentResolver, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) != 0
         }.getOrDefault(false)
         if (devEnabled) {
+            val wirelessIntent = Intent()
+                .setClassName("com.android.settings", "com.android.settings.SubSettings")
+                .putExtra(":android:show_fragment", "com.android.settings.development.WirelessDebuggingFragment")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            if (runCatching { ctx.startActivity(wirelessIntent); true }.getOrDefault(false)) {
+                return true
+            }
             val devIntent = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             if (runCatching { ctx.startActivity(devIntent); true }.getOrDefault(false)) {
@@ -176,6 +183,7 @@ object LocalShellEngine {
                 pairingPhase.value = PairingPhase.READY
                 pairingHint.value = "内置引擎已就绪"
             }.onFailure { e ->
+                android.util.Log.w("MFLOAT", "pairAndStart failed port=$port: ${e.message}")
                 if (pairingPhase.value != PairingPhase.ERROR) {
                     pairingPhase.value = PairingPhase.ERROR
                     pairingHint.value = e.message ?: "配对失败"
@@ -199,6 +207,7 @@ object LocalShellEngine {
                 val connectPort = manualConnectPort?.takeIf { it in 1024..65535 }
                     ?: discoverPortOnce(appCtx, LocalAdbMdns.TLS_CONNECT, timeoutMs = 8_000L)
                     ?: error("未发现无线调试服务端口，请确保连接 Wi-Fi 且已开启「无线调试」")
+                android.util.Log.i("MFLOAT", "reconnectAndStartDaemon connectPort=$connectPort")
 
                 val oldPort = prefs.getInt(KEY_PORT, 0)
                 val oldTok = prefs.getString(KEY_TOKEN, "").orEmpty()

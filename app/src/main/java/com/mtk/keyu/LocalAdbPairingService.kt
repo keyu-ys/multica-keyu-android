@@ -20,8 +20,9 @@ import kotlinx.coroutines.launch
 
 /**
  * 无线调试配对前台通知服务：
- * 在用户切到系统「开发者选项 → 无线调试」查看 6 位配对码时，实时探测本机配对端口，
- * 通过通知栏 `RemoteInput` 让用户不离开发现界面直接输入 6 位码完成配对与引擎拉起。
+ * - 前台服务通知（5202）常驻保活并监听本机 `_adb-tls-pairing._tcp` 端口；
+ * - 一旦发现系统弹出 6 位配对码窗口，立即下发独立高优可展开通知（5203，含 `miui.showAction=true` 与 `RemoteInput`），
+ *   让用户在系统设置顶横幅或下拉通知栏直接点击「输入配对码」填写 6 位数字完成配对并启动本地守护进程。
  */
 class LocalAdbPairingService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -32,14 +33,16 @@ class LocalAdbPairingService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        ensureChannel()
+        ensureChannels()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             stopSelf()
             return START_NOT_STICKY
         }
         when (intent?.action) {
             ACTION_STOP -> {
+                android.util.Log.i("MFLOAT", "PairingService ACTION_STOP")
                 stopDiscovery()
+                cancelPromptNotification()
                 if (LocalShellEngine.pairingPhase.value != LocalShellEngine.PairingPhase.READY) {
                     LocalShellEngine.pairingPhase.value = LocalShellEngine.PairingPhase.IDLE
                 }
@@ -51,21 +54,34 @@ class LocalAdbPairingService : Service() {
                 val results = RemoteInput.getResultsFromIntent(intent)
                 val code = results?.getCharSequence(KEY_PAIR_CODE)?.toString()?.trim().orEmpty()
                 val port = intent.getIntExtra(EXTRA_PORT, discoveredPort)
+                android.util.Log.i("MFLOAT", "PairingService ACTION_SUBMIT_CODE port=$port len=${code.length}")
                 if (code.length != 6 || port !in 1024..65535) {
-                    updateNotif("输入格式有误或端口未就绪", "请核对 6 位数字配对码后重试", allowInput = port in 1024..65535)
+                    showPromptNotification(
+                        port = if (port in 1024..65535) port else discoveredPort,
+                        title = "配对码格式有误",
+                        body = "请点「输入配对码」核对并填入 6 位数字"
+                    )
                     return START_NOT_STICKY
                 }
-                updateNotif("正在配对并启动引擎…", "端口 127.0.0.1:$port", allowInput = false)
+                updateServiceNotif("正在配对并启动引擎…", "端口 127.0.0.1:$port")
                 scope.launch {
                     val res = LocalShellEngine.pairAndStart(applicationContext, port, code)
                     if (res.isSuccess) {
                         stopDiscovery()
-                        updateNotif("配对成功，本地引擎已就绪", "切回 Multica 助手即可零点击静默装包", allowInput = false)
-                        stopForeground(STOP_FOREGROUND_DETACH)
+                        cancelPromptNotification()
+                        val reopen = Intent(applicationContext, MainActivity::class.java)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        runCatching { startActivity(reopen) }
+                        stopForeground(STOP_FOREGROUND_REMOVE)
                         stopSelf()
                     } else {
-                        val msg = res.exceptionOrNull()?.message ?: "配对失败，请核对 6 位码"
-                        updateNotif("配对未成功", msg, allowInput = discoveredPort in 1024..65535)
+                        val msg = res.exceptionOrNull()?.message ?: "配对未成功，请核对 6 位码"
+                        updateServiceNotif("等待无线调试配对码", "请在系统配对弹窗处核对 6 位数字")
+                        showPromptNotification(
+                            port = discoveredPort,
+                            title = "配对未成功，请重试",
+                            body = msg.take(60)
+                        )
                     }
                 }
             }
@@ -73,22 +89,29 @@ class LocalAdbPairingService : Service() {
             else -> {
                 if (!started) {
                     started = true
+                    val ongoing = buildServiceNotification(
+                        "正在等待无线调试配对码",
+                        "进入开发者选项开「无线调试」→「使用配对码配对」"
+                    )
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        startForeground(
-                            NOTIF_ID,
-                            buildNotification("正在监听无线调试配对服务…", "请在开发者选项开启「无线调试」并点击「使用配对码配对」", allowInput = false),
-                            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-                        )
+                        startForeground(NOTIF_ID, ongoing, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
                     } else {
-                        startForeground(
-                            NOTIF_ID,
-                            buildNotification("正在监听无线调试配对服务…", "请在开发者选项开启「无线调试」并点击「使用配对码配对」", allowInput = false)
-                        )
+                        startForeground(NOTIF_ID, ongoing)
                     }
                     LocalShellEngine.pairingPhase.value = LocalShellEngine.PairingPhase.SEARCHING
                     LocalShellEngine.pairingPort.intValue = 0
                     LocalShellEngine.pairingHint.value = "正在等待发现本机无线调试配对端口…"
                     startDiscovery()
+                } else {
+                    if (discoveredPort in 1024..65535) {
+                        showPromptNotification(
+                            port = discoveredPort,
+                            title = "已发现无线调试配对服务",
+                            body = "点「输入配对码」填写系统显示的 6 位数字"
+                        )
+                    } else if (mdns == null) {
+                        startDiscovery()
+                    }
                 }
             }
         }
@@ -100,17 +123,25 @@ class LocalAdbPairingService : Service() {
         stopDiscovery()
         mdns = LocalAdbMdns(this, LocalAdbMdns.TLS_PAIRING) { port ->
             if (port > 0) {
+                android.util.Log.i("MFLOAT", "PairingService discovered pairing port=$port")
                 discoveredPort = port
                 LocalShellEngine.pairingPort.intValue = port
                 LocalShellEngine.pairingPhase.value = LocalShellEngine.PairingPhase.PORT_FOUND
-                LocalShellEngine.pairingHint.value = "已发现配对端口 $port，请在通知栏输入 6 位配对码"
-                updateNotif("已发现本机配对端口 $port", "点击下方「输入配对码」填写系统显示的 6 位数字", allowInput = true)
+                LocalShellEngine.pairingHint.value = "已发现配对端口 $port，请在通知栏点「输入配对码」填入 6 位数字"
+                updateServiceNotif("已发现配对端口 :$port", "请查看上方配对通知并填写 6 位配对码")
+                showPromptNotification(
+                    port = port,
+                    title = "已发现配对端口 :$port",
+                    body = "点「输入配对码」填写下方 6 位数字"
+                )
             } else if (port < 0 && LocalShellEngine.pairingPhase.value == LocalShellEngine.PairingPhase.PORT_FOUND) {
+                android.util.Log.i("MFLOAT", "PairingService pairing port lost")
                 discoveredPort = 0
                 LocalShellEngine.pairingPort.intValue = 0
+                cancelPromptNotification()
                 LocalShellEngine.pairingPhase.value = LocalShellEngine.PairingPhase.SEARCHING
                 LocalShellEngine.pairingHint.value = "等待开启无线调试配对窗口…"
-                updateNotif("等待无线调试配对窗口…", "请点击「使用配对码配对」显示 6 位数字", allowInput = false)
+                updateServiceNotif("正在等待无线调试配对码", "请点「使用配对码配对」显示 6 位数字")
             }
         }.also { it.start() }
     }
@@ -122,26 +153,35 @@ class LocalAdbPairingService : Service() {
 
     override fun onDestroy() {
         stopDiscovery()
+        cancelPromptNotification()
         scope.cancel()
         super.onDestroy()
     }
 
-    private fun ensureChannel() {
+    private fun ensureChannels() {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
-            NotificationChannel(CH_PAIRING, "无线调试配对助手", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "用于在系统设置界面直接输入 6 位无线调试配对码"
+            NotificationChannel(CH_PAIRING, "无线调试配对保活", NotificationManager.IMPORTANCE_LOW).apply {
+                description = "用于在切往系统设置期间持续监听本机配对端口"
+                setShowBadge(false)
+            }
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(CH_PAIRING_PROMPT, "无线调试配对输码提示", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "发现 6 位配对码窗口时弹出带输入框的快捷横幅"
+                enableVibration(true)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                 setShowBadge(false)
             }
         )
     }
 
-    private fun updateNotif(title: String, body: String, allowInput: Boolean) {
+    private fun updateServiceNotif(title: String, body: String) {
         val nm = getSystemService(NotificationManager::class.java)
-        nm.notify(NOTIF_ID, buildNotification(title, body, allowInput))
+        nm.notify(NOTIF_ID, buildServiceNotification(title, body))
     }
 
-    private fun buildNotification(title: String, body: String, allowInput: Boolean): Notification {
+    private fun buildServiceNotification(title: String, body: String): Notification {
         val stopIntent = PendingIntent.getService(
             this,
             5210,
@@ -154,41 +194,62 @@ class LocalAdbPairingService : Service() {
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val builder = NotificationCompat.Builder(this, CH_PAIRING)
+        return NotificationCompat.Builder(this, CH_PAIRING)
             .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle(title)
             .setContentText(body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setContentIntent(openAppIntent)
             .setOnlyAlertOnce(true)
             .setOngoing(true)
+            .addAction(0, "取消", stopIntent)
+            .build()
+    }
 
-        if (allowInput && discoveredPort in 1024..65535) {
-            val remoteInput = RemoteInput.Builder(KEY_PAIR_CODE)
-                .setLabel("输入 6 位配对码")
-                .build()
-            val replyIntent = PendingIntent.getService(
-                this,
-                5212,
-                Intent(this, LocalAdbPairingService::class.java)
-                    .setAction(ACTION_SUBMIT_CODE)
-                    .putExtra(EXTRA_PORT, discoveredPort),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
-            )
-            builder.addAction(
+    private fun showPromptNotification(port: Int, title: String, body: String) {
+        val nm = getSystemService(NotificationManager::class.java)
+        if (port !in 1024..65535) {
+            nm.cancel(PROMPT_NOTIF_ID)
+            return
+        }
+        val remoteInput = RemoteInput.Builder(KEY_PAIR_CODE)
+            .setLabel("输入 6 位配对码")
+            .build()
+        val replyIntent = PendingIntent.getForegroundService(
+            this,
+            5212,
+            Intent(this, LocalAdbPairingService::class.java)
+                .setAction(ACTION_SUBMIT_CODE)
+                .putExtra(EXTRA_PORT, port),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+        )
+        val n = NotificationCompat.Builder(this, CH_PAIRING_PROMPT)
+            .setSmallIcon(R.drawable.ic_stat)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setOngoing(false)
+            .setAutoCancel(false)
+            .addAction(
                 NotificationCompat.Action.Builder(R.drawable.ic_stat, "输入配对码", replyIntent)
                     .addRemoteInput(remoteInput)
                     .setAllowGeneratedReplies(false)
                     .build()
             )
-        }
-        builder.addAction(0, "取消", stopIntent)
-        return builder.build()
+            .build()
+        nm.notify(PROMPT_NOTIF_ID, n)
+    }
+
+    private fun cancelPromptNotification() {
+        runCatching { getSystemService(NotificationManager::class.java).cancel(PROMPT_NOTIF_ID) }
     }
 
     companion object {
         private const val CH_PAIRING = "local_adb_pairing"
+        private const val CH_PAIRING_PROMPT = "local_adb_pairing_prompt"
         private const val NOTIF_ID = 5202
+        private const val PROMPT_NOTIF_ID = 5203
         private const val ACTION_START = "com.mtk.keyu.LOCAL_ADB_PAIR_START"
         private const val ACTION_SUBMIT_CODE = "com.mtk.keyu.LOCAL_ADB_PAIR_CODE"
         private const val ACTION_STOP = "com.mtk.keyu.LOCAL_ADB_PAIR_STOP"
