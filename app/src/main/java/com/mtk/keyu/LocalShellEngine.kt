@@ -154,6 +154,13 @@ object LocalShellEngine {
         return false
     }
 
+    fun openWifiSettings(ctx: Context) {
+        val wifi = Intent(Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (!runCatching { ctx.startActivity(wifi); true }.getOrDefault(false)) {
+            runCatching { ctx.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        }
+    }
+
     /** 跳转小米「通知显示方式」或系统通知设置，便于开启原生样式直接回复。 */
     fun openXiaomiNotifStyleSettings(ctx: Context): Boolean {
         val candidates = listOf(

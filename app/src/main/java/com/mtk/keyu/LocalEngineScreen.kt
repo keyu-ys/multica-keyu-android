@@ -1,7 +1,6 @@
 package com.mtk.keyu
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,13 +15,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -51,9 +48,8 @@ import kotlinx.coroutines.launch
 
 /**
  * 「免确认装包与日志」原生二级页：
- * - 全屏未配对态：实时读取 Wi-Fi / 开发者选项 / 无线调试前置条件，已满足自动打勾，仅推进当下待做一步；
- * - 小窗 / 分屏或自动探测到端口态：极简 6 格输码态，免手输端口，输满第 6 位自动提交；
- * - 已就绪 / 待恢复态：素纸微霜原生分组卡片。
+ * - 与「通知与提醒」保持完全一致的素纸微霜原生分组列表（纯白 16dp 圆角组 + 单色细线图标 + 极轻灰分割线）；
+ * - 小窗 / 分屏或自动发现配对端口时切换为极简 6 格数字框，输满第 6 位自动完成配对。
  */
 @Composable
 fun LocalEngineScreen(
@@ -71,7 +67,6 @@ fun LocalEngineScreen(
     val status = remember(permTick, engineVer) { LocalShellEngine.status(ctx) }
     val pairingPhase by LocalShellEngine.pairingPhase
     val discoveredPort by LocalShellEngine.pairingPort
-    val pairingHint by LocalShellEngine.pairingHint
 
     val inMultiWindow = AppState.inMultiWindowMode.value ||
         (ctx as? android.app.Activity)?.isInMultiWindowMode == true
@@ -99,7 +94,7 @@ fun LocalEngineScreen(
     LaunchedEffect(status) {
         feedback = ""
         feedbackErr = false
-        while (status == LocalShellEngine.Status.NOT_PAIRED) {
+        while (status == LocalShellEngine.Status.NOT_PAIRED || status == LocalShellEngine.Status.PAIRED_STOPPED) {
             prereq = LocalShellEngine.readPrereqState(ctx)
             delay(1_200L)
         }
@@ -114,7 +109,7 @@ fun LocalEngineScreen(
         focusManager.clearFocus(force = true)
         keyboard?.hide()
         busy = true
-        feedback = "正在配对并启动本地引擎…"
+        feedback = ""
         feedbackErr = false
         scope.launch {
             val res = LocalShellEngine.pairAndStart(ctx, port, code)
@@ -122,8 +117,8 @@ fun LocalEngineScreen(
             if (res.isSuccess) {
                 LocalAdbPairingService.stop(ctx)
                 manualCode = ""
-                feedback = "配对成功，本地引擎已就绪"
-                feedbackErr = false
+                showManualPair = false
+                AppState.showToast("免确认装包已就绪")
             } else {
                 manualCode = ""
                 feedback = res.exceptionOrNull()?.message ?: "配对失败，请核对 6 位配对码"
@@ -156,25 +151,6 @@ fun LocalEngineScreen(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
-            )
-            Text(
-                if (busy) "检测中" else "检测",
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                color = Brand.Navy,
-                modifier = Modifier
-                    .padding(end = 10.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(enabled = !busy) {
-                        busy = true
-                        scope.launch {
-                            val (ok, ms) = LocalShellEngine.checkAlive(ctx)
-                            busy = false
-                            feedback = if (ok) "本地引擎连接正常（${ms}ms）" else "当前未运行，请完成配对或恢复"
-                            feedbackErr = false
-                        }
-                    }
-                    .padding(horizontal = 8.dp, vertical = 5.dp)
             )
         }
         HorizontalDivider(color = Brand.Border, thickness = 0.5.dp)
@@ -218,41 +194,163 @@ fun LocalEngineScreen(
                         onSubmit = { submitPairing(activePort, manualCode) },
                     )
                 } else {
-                    FullScreenChecklistBody(
-                        isXiaomi = isXiaomi,
-                        prereq = prereq,
-                        pairingPhase = pairingPhase,
-                        pairingHint = pairingHint,
-                        feedback = feedback,
-                        feedbackErr = feedbackErr,
-                        busy = busy,
-                        showManualPair = showManualPair,
-                        onToggleManualPair = { showManualPair = !showManualPair },
-                        portText = manualPort,
-                        onPortChange = { manualPort = it },
-                        code = manualCode,
-                        onCodeChange = { next ->
-                            manualCode = next
-                            val p = manualPort.toIntOrNull() ?: 0
-                            if (next.length == 6 && p in 1024..65535 && !busy) {
-                                submitPairing(p, next)
+                    Column(
+                        Modifier
+                            .fillMaxSize()
+                            .imePadding()
+                            .navigationBarsPadding()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        GroupTitle("准备")
+                        SettingsGroup {
+                            EngineActionRow(
+                                icon = { AppIcons.ServerLink(Brand.InkSoft, ROW_ICON) },
+                                title = "连接 Wi-Fi",
+                                status = if (prereq.wifiConnected) "已连接" else "去连接",
+                                highlight = !prereq.wifiConnected,
+                                showChevron = !prereq.wifiConnected,
+                                onClick = if (prereq.wifiConnected) null else {
+                                    { LocalShellEngine.openWifiSettings(ctx) }
+                                }
+                            )
+                            GroupDivider()
+                            EngineActionRow(
+                                icon = { AppIcons.ShieldCheck(Brand.InkSoft, ROW_ICON) },
+                                title = "开发者选项",
+                                status = if (prereq.devOptionsEnabled) "已开启" else "去开启",
+                                highlight = !prereq.devOptionsEnabled,
+                                showChevron = !prereq.devOptionsEnabled,
+                                onClick = if (prereq.devOptionsEnabled) null else {
+                                    { LocalShellEngine.openDeveloperOptionsOrAbout(ctx) }
+                                }
+                            )
+                            GroupDivider()
+                            EngineActionRow(
+                                icon = { AppIcons.Bolt(Brand.InkSoft, ROW_ICON) },
+                                title = "无线调试",
+                                status = if (prereq.wirelessDebugEnabled) "已开启" else "去开启",
+                                highlight = !prereq.wirelessDebugEnabled,
+                                showChevron = !prereq.wirelessDebugEnabled,
+                                onClick = { LocalShellEngine.openDeveloperOptionsOrAbout(ctx) }
+                            )
+                        }
+
+                        GroupTitle("配对")
+                        SettingsGroup {
+                            EngineActionRow(
+                                icon = { AppIcons.Bolt(Brand.Navy, ROW_ICON) },
+                                title = if (!prereq.devOptionsEnabled) "前往开启开发者选项" else "前往无线调试配对",
+                                status = if (pairingPhase == LocalShellEngine.PairingPhase.SEARCHING) "监听中" else "开始",
+                                highlight = true,
+                                showChevron = true,
+                                onClick = {
+                                    LocalAdbPairingService.start(ctx)
+                                    val opened = LocalShellEngine.openDeveloperOptionsOrAbout(ctx, preferAdjacent = false)
+                                    if (!opened) {
+                                        AppState.showToast("连点版本号 7 次解锁开发者选项", MicroToastIcon.INFO)
+                                    }
+                                }
+                            )
+                            if (isXiaomi) {
+                                GroupDivider()
+                                EngineActionRow(
+                                    icon = { AppIcons.Bell(Brand.InkSoft, ROW_ICON) },
+                                    title = "通知显示样式",
+                                    status = "去切换",
+                                    highlight = false,
+                                    showChevron = true,
+                                    onClick = { LocalShellEngine.openXiaomiNotifStyleSettings(ctx) }
+                                )
                             }
-                        },
-                        onManualSubmit = { submitPairing(manualPort.toIntOrNull() ?: 0, manualCode) },
-                        onOpenNotifStyle = { LocalShellEngine.openXiaomiNotifStyleSettings(ctx) },
-                        onStartPairing = {
-                            LocalAdbPairingService.start(ctx)
-                            val openedDev = LocalShellEngine.openDeveloperOptionsOrAbout(ctx, preferAdjacent = false)
-                            feedback = if (!openedDev) {
-                                "已打开关于手机，连点版本号 7 次解锁后再返回开始"
-                            } else if (isXiaomi) {
-                                "已直达无线调试；点出 6 位配对码后下拉通知栏展开点「输入配对码」"
+                            GroupDivider()
+                            EngineActionRow(
+                                icon = { AppIcons.Pencil(Brand.InkSoft, ROW_ICON) },
+                                title = "手动输入端口与配对码",
+                                status = if (showManualPair) "收起" else "展开",
+                                highlight = false,
+                                showChevron = false,
+                                onClick = { showManualPair = !showManualPair }
+                            )
+                            AnimatedVisibility(visible = showManualPair) {
+                                val manualPortInt = manualPort.toIntOrNull() ?: 0
+                                val manualPortReady = manualPortInt in 1024..65535
+                                Column(
+                                    Modifier.padding(top = 12.dp, bottom = 2.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = manualPort,
+                                        onValueChange = { manualPort = it.filter(Char::isDigit).take(5) },
+                                        label = { Text("配对端口（如 41493）") },
+                                        singleLine = true,
+                                        enabled = !busy,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        shape = RoundedCornerShape(11.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    SixDigitPinInput(
+                                        code = manualCode,
+                                        enabled = !busy,
+                                        focusKey = 0,
+                                        onCodeChange = { next ->
+                                            manualCode = next
+                                            if (next.length == 6 && manualPortReady && !busy) {
+                                                submitPairing(manualPortInt, next)
+                                            }
+                                        },
+                                        onDone = { submitPairing(manualPortInt, manualCode) },
+                                    )
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            if (busy) "正在配对…" else "输满 6 位自动完成",
+                                            fontSize = 12.sp,
+                                            color = Brand.Muted,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        val canTap = !busy && manualPortReady && manualCode.length == 6
+                                        Text(
+                                            if (busy) "配对中…" else "确认配对",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = if (canTap) Brand.Navy else Brand.Subtle,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable(enabled = canTap) { submitPairing(manualPortInt, manualCode) }
+                                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Text(
+                            if (isXiaomi) {
+                                "小米：配对仅需一次，完成后可关闭 Wi-Fi 与无线调试。在「无线调试」点出 6 位配对码后，下拉通知栏展开点「输入配对码」即可（需同时开启「USB 调试（安全设置）」）。"
                             } else {
-                                "已直达无线调试；点「使用配对码配对」后在通知栏点「输入配对码」"
-                            }
-                            feedbackErr = false
-                        },
-                    )
+                                "配对仅需一次，完成后可关闭 Wi-Fi 与无线调试。在「无线调试」点出 6 位配对码后，在通知栏点「输入配对码」即可。"
+                            },
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            color = Brand.Muted,
+                            modifier = Modifier.padding(horizontal = 6.dp)
+                        )
+
+                        if (feedbackErr && feedback.isNotEmpty()) {
+                            Text(
+                                feedback,
+                                fontSize = 12.sp,
+                                color = Brand.Danger,
+                                modifier = Modifier.padding(horizontal = 6.dp)
+                            )
+                        }
+
+                        Spacer(Modifier.height(16.dp))
+                    }
                 }
             }
 
@@ -265,10 +363,22 @@ fun LocalEngineScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     SettingsGroup {
-                        Text("需要 Android 11 及以上系统", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = Brand.Ink)
-                        Spacer(Modifier.height(4.dp))
-                        Text("当前系统暂不支持无线调试配对，已自动保持标准安装方式。", fontSize = 12.5.sp, color = Brand.Muted)
+                        EngineActionRow(
+                            icon = { AppIcons.Info(Brand.InkSoft, ROW_ICON) },
+                            title = "需要 Android 11 及以上系统",
+                            status = "暂不支持",
+                            highlight = false,
+                            showChevron = false,
+                            onClick = null
+                        )
                     }
+                    Text(
+                        "当前系统版本暂不支持本机无线调试配对，已自动保持标准安装方式。",
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        color = Brand.Muted,
+                        modifier = Modifier.padding(horizontal = 6.dp)
+                    )
                 }
             }
 
@@ -280,67 +390,90 @@ fun LocalEngineScreen(
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    GroupTitle("状态")
                     SettingsGroup {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            RowLead { AppIcons.Bolt(Brand.Navy, ROW_ICON) }
-                            Text("内置极速引擎", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Brand.Ink, modifier = Modifier.weight(1f))
-                            Box(Modifier.size(6.dp).clip(CircleShape).background(Brand.Success))
-                            Spacer(Modifier.width(5.dp))
-                            Text("已就绪", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Brand.Navy)
-                        }
+                        EngineActionRow(
+                            icon = { AppIcons.Bolt(Brand.Navy, ROW_ICON) },
+                            title = "本地服务",
+                            status = "已就绪",
+                            highlight = true,
+                            showChevron = false,
+                            leadingDot = true,
+                            onClick = null
+                        )
                         GroupDivider()
-                        EngineMetaRow("常驻通道", "脱离 Wi-Fi 与无线调试可用")
+                        EngineActionRow(
+                            icon = { AppIcons.PackageBox(Brand.InkSoft, ROW_ICON) },
+                            title = "静默装包与后台更新",
+                            status = "已启用",
+                            highlight = false,
+                            showChevron = false,
+                            onClick = null
+                        )
                         GroupDivider()
-                        EngineMetaRow("安全边界", "127.0.0.1 回环 · 256 位随机令牌")
-                        GroupDivider()
-                        EngineMetaRow("开放能力", "静默装包 · 后台更新 · 崩溃日志")
-                    }
-
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedButton(
-                            enabled = !busy,
-                            onClick = {
-                                busy = true
-                                scope.launch {
-                                    val (ok, ms) = LocalShellEngine.checkAlive(ctx)
-                                    busy = false
-                                    feedback = if (ok) "本地引擎连接正常（${ms}ms）" else "守护进程已退出，可重新恢复"
-                                    feedbackErr = !ok
-                                }
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(0.8.dp, Brand.Border),
-                            modifier = Modifier.weight(1f).height(44.dp)
-                        ) {
-                            Text("测试连通性", fontSize = 13.5.sp, color = Brand.InkSoft)
-                        }
-                        OutlinedButton(
-                            enabled = !busy,
-                            onClick = {
-                                busy = true
-                                scope.launch {
-                                    LocalShellEngine.stopDaemon(ctx)
-                                    busy = false
-                                    feedback = "已停止，装包将自动回落到系统安装器"
-                                    feedbackErr = false
-                                }
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(0.8.dp, Brand.Border),
-                            modifier = Modifier.height(44.dp)
-                        ) {
-                            Text("停止引擎", fontSize = 13.5.sp, color = Brand.InkSoft)
-                        }
-                    }
-
-                    if (feedback.isNotEmpty()) {
-                        Text(
-                            feedback,
-                            fontSize = 12.5.sp,
-                            color = if (feedbackErr) Brand.Danger else Brand.Navy,
-                            modifier = Modifier.padding(horizontal = 6.dp)
+                        EngineActionRow(
+                            icon = { AppIcons.DocLines(Brand.InkSoft, ROW_ICON) },
+                            title = "按需抓取崩溃日志",
+                            status = "已启用",
+                            highlight = false,
+                            showChevron = false,
+                            onClick = null
                         )
                     }
+
+                    GroupTitle("管理")
+                    SettingsGroup {
+                        EngineActionRow(
+                            icon = { AppIcons.CheckCircle(Brand.InkSoft, ROW_ICON) },
+                            title = "测试连通性",
+                            status = if (busy) "检测中…" else "检测",
+                            highlight = !busy,
+                            showChevron = false,
+                            onClick = if (busy) null else {
+                                {
+                                    busy = true
+                                    scope.launch {
+                                        val (ok, ms) = LocalShellEngine.checkAlive(ctx)
+                                        busy = false
+                                        AppState.showToast(
+                                            if (ok) "连接正常（${ms}ms）" else "服务未运行，可重新恢复",
+                                            if (ok) MicroToastIcon.CHECK else MicroToastIcon.INFO,
+                                            danger = !ok
+                                        )
+                                    }
+                                }
+                            }
+                        )
+                        GroupDivider()
+                        EngineActionRow(
+                            icon = { AppIcons.LogOut(Brand.Danger, ROW_ICON) },
+                            title = "停止服务",
+                            status = "停止",
+                            highlight = false,
+                            showChevron = false,
+                            danger = true,
+                            onClick = if (busy) null else {
+                                {
+                                    busy = true
+                                    scope.launch {
+                                        LocalShellEngine.stopDaemon(ctx)
+                                        busy = false
+                                        AppState.showToast("已停止，装包将回落系统安装器", MicroToastIcon.INFO)
+                                    }
+                                }
+                            }
+                        )
+                    }
+
+                    Text(
+                        "已脱离 Wi-Fi 与无线调试独立运行；手机重启后需开启一次无线调试即可免密恢复。",
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        color = Brand.Muted,
+                        modifier = Modifier.padding(horizontal = 6.dp)
+                    )
+
+                    Spacer(Modifier.height(16.dp))
                 }
             }
 
@@ -352,77 +485,139 @@ fun LocalEngineScreen(
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    GroupTitle("状态")
                     SettingsGroup {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            RowLead { AppIcons.Bolt(Brand.InkSoft, ROW_ICON) }
-                            Text("已配对 · 待恢复", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Brand.Ink)
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            "无需重新输配对码。连上 Wi-Fi 并保持「无线调试」开启，点下方按钮即可恢复。",
-                            fontSize = 12.5.sp,
-                            lineHeight = 18.sp,
-                            color = Brand.Muted
+                        EngineActionRow(
+                            icon = { AppIcons.Bolt(Brand.InkSoft, ROW_ICON) },
+                            title = "本地服务",
+                            status = "待恢复",
+                            highlight = false,
+                            showChevron = false,
+                            onClick = null
                         )
-                        Spacer(Modifier.height(14.dp))
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Button(
-                                enabled = !busy,
-                                colors = ButtonDefaults.buttonColors(containerColor = Brand.Ink, contentColor = Color.White),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.weight(1f).height(44.dp),
-                                onClick = {
+                        GroupDivider()
+                        EngineActionRow(
+                            icon = { AppIcons.Bolt(Brand.Navy, ROW_ICON) },
+                            title = "免密一键恢复",
+                            status = if (busy) "恢复中…" else "恢复",
+                            highlight = !busy,
+                            showChevron = !busy,
+                            onClick = if (busy) null else {
+                                {
                                     busy = true
-                                    feedback = "正在恢复本地引擎…"
+                                    feedback = ""
                                     feedbackErr = false
                                     scope.launch {
                                         val res = LocalShellEngine.reconnectAndStartDaemon(ctx)
                                         busy = false
                                         if (res.isSuccess) {
-                                            feedback = "已免密重连并启动本地引擎"
-                                            feedbackErr = false
+                                            AppState.showToast("已免密恢复本地服务")
                                         } else {
-                                            feedback = res.exceptionOrNull()?.message ?: "恢复失败"
+                                            feedback = res.exceptionOrNull()?.message ?: "恢复失败，请确认无线调试已开启"
                                             feedbackErr = true
                                         }
                                     }
                                 }
-                            ) {
-                                Text("一键恢复", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                             }
-                            OutlinedButton(
-                                onClick = { LocalShellEngine.openDeveloperOptionsOrAbout(ctx) },
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(0.8.dp, Brand.Border),
-                                modifier = Modifier.height(44.dp)
-                            ) {
-                                Text("开无线调试", fontSize = 13.sp, color = Brand.InkSoft)
+                        )
+                        GroupDivider()
+                        EngineActionRow(
+                            icon = { AppIcons.ShieldCheck(Brand.InkSoft, ROW_ICON) },
+                            title = "无线调试",
+                            status = if (prereq.wirelessDebugEnabled) "已开启" else "去开启",
+                            highlight = !prereq.wirelessDebugEnabled,
+                            showChevron = !prereq.wirelessDebugEnabled,
+                            onClick = { LocalShellEngine.openDeveloperOptionsOrAbout(ctx) }
+                        )
+                    }
+
+                    GroupTitle("其他")
+                    SettingsGroup {
+                        EngineActionRow(
+                            icon = { AppIcons.Plug(Brand.InkSoft, ROW_ICON) },
+                            title = "重新配对",
+                            status = "重置",
+                            highlight = false,
+                            showChevron = false,
+                            onClick = if (busy) null else {
+                                {
+                                    LocalShellEngine.resetPairingState(ctx)
+                                    feedback = ""
+                                    feedbackErr = false
+                                    AppState.showToast("已重置配对记录", MicroToastIcon.INFO)
+                                }
                             }
-                        }
+                        )
                     }
 
                     Text(
-                        "需要换用新配对？点此重置",
-                        fontSize = 12.5.sp,
-                        color = Brand.Navy,
-                        modifier = Modifier
-                            .clickable(enabled = !busy) {
-                                LocalShellEngine.resetPairingState(ctx)
-                                feedback = ""
-                            }
-                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                        "无需重新输入配对码。连上 Wi-Fi 并开启「无线调试」后点「免密一键恢复」即可。",
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        color = Brand.Muted,
+                        modifier = Modifier.padding(horizontal = 6.dp)
                     )
 
-                    if (feedback.isNotEmpty()) {
+                    if (feedbackErr && feedback.isNotEmpty()) {
                         Text(
                             feedback,
-                            fontSize = 12.5.sp,
-                            color = if (feedbackErr) Brand.Danger else Brand.Navy,
+                            fontSize = 12.sp,
+                            color = Brand.Danger,
                             modifier = Modifier.padding(horizontal = 6.dp)
                         )
                     }
+
+                    Spacer(Modifier.height(16.dp))
                 }
             }
+        }
+    }
+}
+
+/** 与通知与提醒页 `SystemReachRow` 同源的原生单行设置项。 */
+@Composable
+private fun EngineActionRow(
+    icon: @Composable () -> Unit,
+    title: String,
+    status: String,
+    highlight: Boolean,
+    showChevron: Boolean,
+    leadingDot: Boolean = false,
+    danger: Boolean = false,
+    onClick: (() -> Unit)?,
+) {
+    val mod = if (onClick != null) {
+        Modifier.fillMaxWidth().pressOutset(onClick = onClick).padding(vertical = 2.dp)
+    } else {
+        Modifier.fillMaxWidth().padding(vertical = 2.dp)
+    }
+    Row(mod, verticalAlignment = Alignment.CenterVertically) {
+        RowLead(icon)
+        Text(
+            title,
+            fontSize = 14.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = if (danger) Brand.Danger else Brand.Ink,
+            modifier = Modifier.weight(1f)
+        )
+        if (leadingDot) {
+            Box(Modifier.size(6.dp).clip(CircleShape).background(Brand.Success))
+            Spacer(Modifier.width(5.dp))
+        }
+        Text(
+            status,
+            fontSize = 13.sp,
+            fontWeight = if (highlight || danger) FontWeight.Medium else FontWeight.Normal,
+            color = when {
+                danger -> Brand.Danger
+                highlight -> Brand.Navy
+                showChevron -> Brand.Muted
+                else -> Brand.Subtle
+            }
+        )
+        if (showChevron) {
+            Spacer(Modifier.width(2.dp))
+            AppIcons.ChevronRight(if (highlight) Brand.Navy else Brand.Subtle, 16.dp)
         }
     }
 }
@@ -511,7 +706,7 @@ private fun CompactPinPairingBody(
                         OutlinedTextField(
                             value = portText,
                             onValueChange = { onPortChange(it.filter(Char::isDigit).take(5)) },
-                            label = { Text("配对端口（如 37421）") },
+                            label = { Text("配对端口（如 41493）") },
                             singleLine = true,
                             enabled = !busy,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -558,262 +753,6 @@ private fun CompactPinPairingBody(
                     }
                 }
             }
-        }
-    }
-}
-
-/** 全屏未配对态：实时前置检查清单 + 直达系统页 + 小米通知样式快捷修复。 */
-@Composable
-private fun FullScreenChecklistBody(
-    isXiaomi: Boolean,
-    prereq: LocalShellEngine.PrereqState,
-    pairingPhase: LocalShellEngine.PairingPhase,
-    pairingHint: String,
-    feedback: String,
-    feedbackErr: Boolean,
-    busy: Boolean,
-    showManualPair: Boolean,
-    onToggleManualPair: () -> Unit,
-    portText: String,
-    onPortChange: (String) -> Unit,
-    code: String,
-    onCodeChange: (String) -> Unit,
-    onManualSubmit: () -> Unit,
-    onOpenNotifStyle: () -> Unit,
-    onStartPairing: () -> Unit,
-) {
-    Column(
-        Modifier
-            .fillMaxSize()
-            .imePadding()
-            .navigationBarsPadding()
-    ) {
-        Column(
-            Modifier
-                .weight(1f)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(horizontal = 4.dp)
-            ) {
-                AppIcons.Bolt(Brand.Muted, 13.5.dp)
-                Spacer(Modifier.width(5.dp))
-                Text("静默装包 · 后台更新 · 崩溃日志", fontSize = 12.5.sp, color = Brand.Muted)
-            }
-
-            SettingsGroup {
-                StepStatusRow(
-                    step = 1,
-                    done = prereq.wifiConnected,
-                    current = !prereq.wifiConnected,
-                    title = "连接 Wi-Fi",
-                    subtitle = "配对仅需一次，完成后可关闭 Wi-Fi",
-                    stateText = if (prereq.wifiConnected) "已满足" else "待连接",
-                )
-                GroupDivider()
-                StepStatusRow(
-                    step = 2,
-                    done = prereq.devOptionsEnabled,
-                    current = prereq.wifiConnected && !prereq.devOptionsEnabled,
-                    title = "开启开发者选项",
-                    subtitle = "未解锁时在关于手机连点版本号 7 次",
-                    stateText = if (prereq.devOptionsEnabled) "已满足" else "待解锁",
-                )
-                GroupDivider()
-                StepStatusRow(
-                    step = 3,
-                    done = prereq.wirelessDebugEnabled,
-                    current = prereq.wifiConnected && prereq.devOptionsEnabled,
-                    title = "开启无线调试并配对",
-                    subtitle = if (isXiaomi) {
-                        "开启「无线调试」与「USB 调试（安全设置）」，弹出 6 位码后下拉通知栏展开点「输入配对码」即可（也支持小窗/分屏自动填码）"
-                    } else {
-                        "点「使用配对码配对」后在通知栏直接输入 6 位码"
-                    },
-                    stateText = if (prereq.wirelessDebugEnabled) "已开启" else "待开启",
-                )
-            }
-
-            val statusText = when {
-                pairingPhase != LocalShellEngine.PairingPhase.IDLE ->
-                    pairingHint.ifEmpty { "正在监听本机无线调试配对端口…" }
-                feedback.isNotEmpty() -> feedback
-                else -> ""
-            }
-            if (statusText.isNotEmpty()) {
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (feedbackErr) Brand.Danger.copy(alpha = 0.08f) else Brand.LavenderSoft)
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
-                ) {
-                    Text(
-                        statusText,
-                        fontSize = 12.sp,
-                        color = if (feedbackErr) Brand.Danger else Brand.Navy,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            }
-
-            AnimatedVisibility(visible = showManualPair) {
-                SettingsGroup {
-                    Text("手动输入端口与配对码", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = Brand.Ink)
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedTextField(
-                        value = portText,
-                        onValueChange = { onPortChange(it.filter(Char::isDigit).take(5)) },
-                        label = { Text("配对端口（如 37421）") },
-                        singleLine = true,
-                        enabled = !busy,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        shape = RoundedCornerShape(11.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    SixDigitPinInput(
-                        code = code,
-                        enabled = !busy,
-                        focusKey = 0,
-                        onCodeChange = onCodeChange,
-                        onDone = onManualSubmit,
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    val manualPortReady = (portText.toIntOrNull() ?: 0) in 1024..65535
-                    Button(
-                        enabled = !busy && manualPortReady && code.length == 6,
-                        colors = ButtonDefaults.buttonColors(containerColor = Brand.Navy, contentColor = Color.White),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth().height(42.dp),
-                        onClick = onManualSubmit
-                    ) {
-                        Text(if (busy) "配对中…" else "确认配对", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
-        }
-
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .background(Color.White)
-        ) {
-            HorizontalDivider(color = Brand.Border, thickness = 0.5.dp)
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Button(
-                    enabled = !busy,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Brand.Ink,
-                        contentColor = Color.White
-                    ),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
-                    onClick = onStartPairing
-                ) {
-                    Text(
-                        if (!prereq.devOptionsEnabled) "去开启开发者选项" else "去无线调试并开始配对",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (isXiaomi) {
-                        Text(
-                            "切换原生通知样式",
-                            fontSize = 12.5.sp,
-                            color = Brand.Navy,
-                            modifier = Modifier
-                                .clickable { onOpenNotifStyle() }
-                                .padding(horizontal = 6.dp, vertical = 4.dp)
-                        )
-                        Box(Modifier.width(1.dp).height(10.dp).background(Brand.Border))
-                    }
-                    Text(
-                        if (showManualPair) "收起手动输入" else if (isXiaomi) "手动输入" else "手动输入端口与配对码",
-                        fontSize = 12.5.sp,
-                        color = Brand.Muted,
-                        modifier = Modifier
-                            .clickable { onToggleManualPair() }
-                            .padding(horizontal = 6.dp, vertical = 4.dp)
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun StepStatusRow(
-    step: Int,
-    done: Boolean,
-    current: Boolean,
-    title: String,
-    subtitle: String,
-    stateText: String,
-) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-        Box(
-            Modifier
-                .padding(top = 2.dp)
-                .size(22.dp)
-                .clip(CircleShape)
-                .background(
-                    when {
-                        done -> Brand.SuccessSoft
-                        current -> Brand.Ink
-                        else -> Brand.Surface
-                    }
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            if (done) {
-                Icon(Icons.Default.Check, null, tint = Brand.Success, modifier = Modifier.size(13.dp))
-            } else {
-                Text(
-                    step.toString(),
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (current) Color.White else Brand.Muted
-                )
-            }
-        }
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    title,
-                    fontSize = 14.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Brand.Ink,
-                    modifier = Modifier.weight(1f)
-                )
-                Text(
-                    stateText,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = if (done) Brand.Success else if (current) Brand.Navy else Brand.Muted
-                )
-            }
-            Spacer(Modifier.height(3.dp))
-            Text(
-                subtitle,
-                fontSize = 12.sp,
-                lineHeight = 17.sp,
-                color = Brand.Muted
-            )
         }
     }
 }
@@ -900,13 +839,5 @@ private fun SixDigitPinInput(
                 }
             }
         )
-    }
-}
-
-@Composable
-private fun EngineMetaRow(label: String, value: String) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, fontSize = 13.5.sp, color = Brand.Muted, modifier = Modifier.weight(1f))
-        Text(value, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Brand.InkSoft)
     }
 }
