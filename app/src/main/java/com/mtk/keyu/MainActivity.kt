@@ -133,7 +133,11 @@ class MainActivity : ComponentActivity() {
         val prefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
         LocalStore.init(this)
         LocalShellEngine.refreshStatusAsync(applicationContext)
+        AppState.inMultiWindowMode.value = isInMultiWindowMode
         val api = Api(prefs)
+        if (intent?.getBooleanExtra(LocalAdbPairingService.EXTRA_OPEN_LOCAL_ENGINE, false) == true) {
+            AppState.openLocalEngineReq.intValue++
+        }
         intent?.getStringExtra("open_session")?.takeIf { it.isNotEmpty() }?.let {
             openSession.value = it to SystemClock.uptimeMillis()
         }
@@ -266,6 +270,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         AppState.appInForeground = true
         AppState.appInForegroundState.value = true
+        AppState.inMultiWindowMode.value = isInMultiWindowMode
         LocalShellEngine.refreshStatusAsync(applicationContext)
         val prefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
         AppState.notifyBubble()
@@ -316,9 +321,17 @@ class MainActivity : ComponentActivity() {
         launcher.launch(intent)
     }
 
+    override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: android.content.res.Configuration) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
+        AppState.inMultiWindowMode.value = isInMultiWindowMode
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (intent.getBooleanExtra(LocalAdbPairingService.EXTRA_OPEN_LOCAL_ENGINE, false)) {
+            AppState.openLocalEngineReq.intValue++
+        }
         intent.getStringExtra("open_session")?.takeIf { it.isNotEmpty() }?.let {
             openSession.value = it to SystemClock.uptimeMillis()
         }
@@ -350,6 +363,7 @@ fun App(
     var screen by remember { mutableStateOf(if (api.loggedIn) "chat" else "settings") }
     var notice by remember { mutableStateOf("") }
     var openNotifSubPage by remember { mutableStateOf(false) }
+    var openLocalEngineSubPage by remember { mutableStateOf(false) }
     var showNotifGuide by remember { mutableStateOf(false) }
 
     LaunchedEffect(screen, api.loggedIn) {
@@ -372,6 +386,14 @@ fun App(
             screen = "chat"
         }
     }
+    val openLocalEngineTick by AppState.openLocalEngineReq
+    LaunchedEffect(openLocalEngineTick) {
+        if (openLocalEngineTick > 0) {
+            openNotifSubPage = false
+            openLocalEngineSubPage = true
+            screen = "settings"
+        }
+    }
 
     Box(Modifier.fillMaxSize()) {
         when (screen) {
@@ -380,12 +402,13 @@ fun App(
                 prefs = prefs,
                 openSession = openSession,
                 control = control,
-                onSettings = { openNotifSubPage = false; screen = "settings" },
+                onSettings = { openNotifSubPage = false; openLocalEngineSubPage = false; screen = "settings" },
                 onQuota = { screen = "quota" },
                 onAuthExpired = {
                     prefs.edit().remove("token").apply()
                     notice = "登录已失效，请重新登录"
                     openNotifSubPage = false
+                    openLocalEngineSubPage = false
                     screen = "settings"
                 }
             )
@@ -399,12 +422,13 @@ fun App(
                         prefs.edit().remove("token").apply()
                         notice = "登录已失效，请重新登录"
                         openNotifSubPage = false
+                        openLocalEngineSubPage = false
                         screen = "settings"
                     }
                 )
             }
             else -> {
-                BackHandler(api.loggedIn) { openNotifSubPage = false; screen = "chat" }
+                BackHandler(api.loggedIn) { openNotifSubPage = false; openLocalEngineSubPage = false; screen = "chat" }
                 Box(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
                     SettingsScreen(
                         api = api,
@@ -412,7 +436,8 @@ fun App(
                         notice = notice,
                         control = control,
                         initialOpenNotif = openNotifSubPage,
-                        onDone = { notice = ""; openNotifSubPage = false; screen = "chat" }
+                        initialOpenLocalEngine = openLocalEngineSubPage,
+                        onDone = { notice = ""; openNotifSubPage = false; openLocalEngineSubPage = false; screen = "chat" }
                     )
                 }
             }

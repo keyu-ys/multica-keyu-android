@@ -1,8 +1,11 @@
 package com.mtk.keyu
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.provider.Settings
 import androidx.compose.runtime.mutableIntStateOf
@@ -33,6 +36,27 @@ object LocalShellEngine {
 
     enum class Status { UNSUPPORTED, NOT_PAIRED, PAIRED_STOPPED, READY }
     enum class PairingPhase { IDLE, SEARCHING, PORT_FOUND, PAIRING, STARTING, READY, ERROR }
+
+    data class PrereqState(
+        val wifiConnected: Boolean,
+        val devOptionsEnabled: Boolean,
+        val wirelessDebugEnabled: Boolean,
+    )
+
+    fun readPrereqState(ctx: Context): PrereqState {
+        val wifi = runCatching {
+            val cm = ctx.getSystemService(ConnectivityManager::class.java)
+            val caps = cm?.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+            caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        }.getOrDefault(false)
+        val dev = runCatching {
+            Settings.Global.getInt(ctx.contentResolver, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) != 0
+        }.getOrDefault(false)
+        val wireless = runCatching {
+            Settings.Global.getInt(ctx.contentResolver, "adb_wifi_enabled", 0) != 0
+        }.getOrDefault(false)
+        return PrereqState(wifiConnected = wifi, devOptionsEnabled = dev, wirelessDebugEnabled = wireless)
+    }
 
     val statusVersion = mutableIntStateOf(0)
     val pairingPhase = mutableStateOf(PairingPhase.IDLE)
@@ -102,20 +126,21 @@ object LocalShellEngine {
         }
     }
 
-    fun openDeveloperOptionsOrAbout(ctx: Context): Boolean {
+    fun openDeveloperOptionsOrAbout(ctx: Context, preferAdjacent: Boolean = false): Boolean {
         val devEnabled = runCatching {
             Settings.Global.getInt(ctx.contentResolver, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) != 0
         }.getOrDefault(false)
+        val adjFlag = if (preferAdjacent) Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT else 0
         if (devEnabled) {
             val wirelessIntent = Intent()
                 .setClassName("com.android.settings", "com.android.settings.SubSettings")
                 .putExtra(":android:show_fragment", "com.android.settings.development.WirelessDebuggingFragment")
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or adjFlag)
             if (runCatching { ctx.startActivity(wirelessIntent); true }.getOrDefault(false)) {
                 return true
             }
             val devIntent = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or adjFlag)
             if (runCatching { ctx.startActivity(devIntent); true }.getOrDefault(false)) {
                 return true
             }
@@ -126,6 +151,26 @@ object LocalShellEngine {
             val sysIntent = Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             runCatching { ctx.startActivity(sysIntent) }
         }
+        return false
+    }
+
+    /** 跳转小米「通知显示方式」或系统通知设置，便于开启原生样式直接回复。 */
+    fun openXiaomiNotifStyleSettings(ctx: Context): Boolean {
+        val candidates = listOf(
+            ComponentName("com.miui.notification", "miui.notification.management.activity.NotificationDisplaySettingsActivity"),
+            ComponentName("com.android.settings", "com.android.settings.Settings\$ConfigureNotificationSettingsActivity"),
+        )
+        for (cn in candidates) {
+            val i = Intent().setComponent(cn).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (runCatching {
+                    val resolved = ctx.packageManager.resolveActivity(i, 0) ?: return@runCatching false
+                    if (!resolved.activityInfo.exported) return@runCatching false
+                    ctx.startActivity(i)
+                    true
+                }.getOrDefault(false)
+            ) return true
+        }
+        RomNotifHelper.openAppNotifSettings(ctx)
         return false
     }
 

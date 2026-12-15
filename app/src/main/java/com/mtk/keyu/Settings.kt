@@ -52,6 +52,7 @@ fun SettingsScreen(
     notice: String,
     control: Control,
     initialOpenNotif: Boolean = false,
+    initialOpenLocalEngine: Boolean = false,
     onDone: () -> Unit
 ) {
     val ctx = LocalContext.current
@@ -79,7 +80,11 @@ fun SettingsScreen(
     var autoInstall by remember { mutableStateOf(prefs.getBoolean("auto_install", true)) }
     var bubbleAlert by remember { mutableStateOf(prefs.getBoolean("bubble_alert", true)) }
     var showNotifPage by remember(initialOpenNotif) { mutableStateOf(initialOpenNotif) }
-    var showLocalEnginePage by remember { mutableStateOf(false) }
+    var showLocalEnginePage by remember(initialOpenLocalEngine) { mutableStateOf(initialOpenLocalEngine) }
+    val openEngineTick by AppState.openLocalEngineReq
+    LaunchedEffect(initialOpenLocalEngine, openEngineTick) {
+        if (initialOpenLocalEngine || openEngineTick > 0) showLocalEnginePage = true
+    }
     val feishuInstalled = remember(ctx) { findInstalledFeishuPackage(ctx) != null }
     var feishuOpenInApp by remember { mutableStateOf(prefs.getBoolean(PREF_FEISHU_OPEN_IN_APP, false)) }
     val smartDigest by AppState.smartDigestEnabled

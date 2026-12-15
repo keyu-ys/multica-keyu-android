@@ -21,6 +21,8 @@ object AppState {
 
     val notifRunning = mutableStateOf(false)
     val bubbleRunning = mutableStateOf(false)
+    val inMultiWindowMode = mutableStateOf(false)
+    val openLocalEngineReq = mutableIntStateOf(0)
     val microToast = mutableStateOf<MicroToastMsg?>(null)
     private val toastSeq = java.util.concurrent.atomic.AtomicLong(1L)
 
