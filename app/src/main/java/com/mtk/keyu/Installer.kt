@@ -91,7 +91,34 @@ object Installer {
     }
 
     fun install(ctx: Context, apk: File, attId: String, info: ApkInfo) {
-        val prevVer = InstalledApkLedger.getInstalledVersionName(ctx, info.pkg)
+        val appCtx = ctx.applicationContext
+        val prevVer = InstalledApkLedger.getInstalledVersionName(appCtx, info.pkg)
+        val isSelfCard = info.pkg == appCtx.packageName && !attId.startsWith("ota_")
+        val wasFg = AppState.appInForeground
+        if (isSelfCard) {
+            InstalledApkLedger.recordInstalled(
+                ctx = appCtx,
+                installKey = attId,
+                pkg = info.pkg,
+                label = info.label,
+                versionName = info.version,
+                versionCode = info.code,
+                prevVersionName = prevVer,
+                sizeBytes = info.sizeBytes,
+                autoUpdated = false,
+                pendingSelfCommit = true,
+                syncCommit = true,
+            )
+            SelfUpdateReopenStore.recordBeforeSelfInstallSync(
+                ctx = appCtx,
+                wasForeground = wasFg,
+                sessionId = AppState.foregroundSessionId.orEmpty(),
+                issueId = AppState.foregroundIssueId.orEmpty(),
+                autoUpdated = false,
+                newVersion = info.version,
+                prevVersion = prevVer,
+            )
+        }
         if (LocalShellEngine.ensureReadyBlocking(ctx)) {
             AppState.updateInstall(attId) {
                 it.copy(
@@ -105,14 +132,15 @@ object Installer {
                     message = "静默安装中…"
                 )
             }
+            val reopenPkg = if (isSelfCard && wasFg) appCtx.packageName else ""
             val silentRes = kotlinx.coroutines.runBlocking {
-                LocalShellEngine.installApk(ctx.applicationContext, apk)
+                LocalShellEngine.installApk(appCtx, apk, reopenSelfPkg = reopenPkg)
             }
             if (silentRes.isSuccess) {
-                deleteCachedApkAsync(ctx.applicationContext, attId)
+                deleteCachedApkAsync(appCtx, attId)
                 if (!attId.startsWith("ota_")) {
                     InstalledApkLedger.recordInstalled(
-                        ctx = ctx.applicationContext,
+                        ctx = appCtx,
                         installKey = attId,
                         pkg = info.pkg,
                         label = info.label,
@@ -150,7 +178,7 @@ object Installer {
                             )
                             AppState.completionNotice.value = notice
                             AppState.notifyBubble()
-                            FloatPanelOverlay.showCompletion(ctx.applicationContext, notice)
+                            FloatPanelOverlay.showCompletion(appCtx, notice)
                         }
                     }
                 }
@@ -172,6 +200,10 @@ object Installer {
             }
         }
         if (!canInstall(ctx)) {
+            if (isSelfCard) {
+                InstalledApkLedger.clearPending(appCtx, attId)
+                SelfUpdateReopenStore.clearSync(appCtx)
+            }
             error("请先开启「安装应用」权限或恢复本地免确认服务")
         }
         val installer = ctx.packageManager.packageInstaller
@@ -192,20 +224,6 @@ object Installer {
                 prevVersion = prevVer,
                 sizeBytes = info.sizeBytes,
                 message = "正在提交系统安装…"
-            )
-        }
-        if (info.pkg == ctx.packageName && !attId.startsWith("ota_")) {
-            InstalledApkLedger.recordInstalled(
-                ctx = ctx.applicationContext,
-                installKey = attId,
-                pkg = info.pkg,
-                label = info.label,
-                versionName = info.version,
-                versionCode = info.code,
-                prevVersionName = prevVer,
-                sizeBytes = info.sizeBytes,
-                autoUpdated = false,
-                pendingSelfCommit = true,
             )
         }
         val sessionId = installer.createSession(params)
@@ -236,6 +254,10 @@ object Installer {
                 session.commit(pi.intentSender)
             }
         } catch (e: Throwable) {
+            if (isSelfCard) {
+                InstalledApkLedger.clearPending(appCtx, attId)
+                SelfUpdateReopenStore.clearSync(appCtx)
+            }
             runCatching { installer.abandonSession(sessionId) }
             throw e
         }
@@ -267,6 +289,10 @@ object Installer {
     }
 
     fun launchApp(ctx: Context, pkg: String): Boolean {
+        if (pkg == ctx.packageName && AppState.appInForeground) {
+            AppState.showToast("当前已在最新版本中")
+            return true
+        }
         val intent = ctx.packageManager.getLaunchIntentForPackage(pkg) ?: return false
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return runCatching { ctx.startActivity(intent); true }.getOrDefault(false)

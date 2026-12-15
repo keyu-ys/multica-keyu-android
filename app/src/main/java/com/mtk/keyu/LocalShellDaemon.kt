@@ -18,7 +18,7 @@ import kotlin.system.exitProcess
  * 3. 严格 5 条白名单指令集（PING / INSTALL / TOP_PKG / CRASH_LOG / SHUTDOWN），不提供任何通用 Shell 执行口。
  */
 object LocalShellDaemon {
-    const val PROTOCOL_VERSION = 2
+    const val PROTOCOL_VERSION = 3
     private val workerPool = Executors.newCachedThreadPool()
 
     @JvmStatic
@@ -101,11 +101,21 @@ object LocalShellDaemon {
 
                 "INSTALL" -> {
                     val sizeBytes = parts.getOrNull(1)?.toLongOrNull() ?: -1L
+                    val reopenPkg = parts.getOrNull(2).orEmpty().trim()
                     if (sizeBytes < 1024L || sizeBytes > 2_000_000_000L) {
                         writeLine(output, "ERR:invalid size")
                         return
                     }
-                    writeLine(output, streamInstallApk(input, sizeBytes))
+                    val res = streamInstallApk(input, sizeBytes)
+                    if (res == "OK" && reopenPkg.isNotEmpty() && reopenPkg.matches(Regex("^[A-Za-z0-9._]+$"))) {
+                        Thread {
+                            runCatching {
+                                Thread.sleep(360)
+                                runCmd("am", "start", "-n", "$reopenPkg/.MainActivity", "--ez", "from_self_update", "true", timeoutSec = 5)
+                            }
+                        }.apply { isDaemon = true; start() }
+                    }
+                    writeLine(output, res)
                 }
 
                 "TOP_PKG" -> {

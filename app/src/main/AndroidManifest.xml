@@ -84,6 +84,7 @@
             </intent-filter>
         </receiver>
         <receiver android:name=".KeepAliveReceiver" android:exported="false" />
+        <receiver android:name=".SelfUpdateReopenReceiver" android:exported="false" />
 
         <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.files"
             android:exported="false" android:grantUriPermissions="true">

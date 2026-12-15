@@ -144,8 +144,24 @@ class MainActivity : ComponentActivity() {
         val prefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
         LocalStore.init(this)
         LocalShellEngine.refreshStatusAsync(applicationContext)
+        DownloadCacheCleaner.runOffMain { InstalledApkLedger.reconcileSelfUpdateFromCache(applicationContext) }
         AppState.inMultiWindowMode.value = isInMultiWindowMode
         val api = Api(prefs)
+        val selfSnap = SelfUpdateReopenStore.consumeIfFresh(applicationContext)
+        if (selfSnap != null && selfSnap.wasForeground) {
+            if (selfSnap.issueId.isNotEmpty()) {
+                AppState.openIssueReq.value = AppState.OpenIssueRequest(issueId = selfSnap.issueId, switchToWorkTab = true)
+            } else if (selfSnap.sessionId.isNotEmpty()) {
+                openSession.value = OpenSessionReq(sessionId = selfSnap.sessionId, agentId = selfSnap.agentId)
+            }
+            val verText = selfSnap.newVersion.trim().takeIf { it.isNotEmpty() }?.let { " v${it.trimStart('v', 'V')}" }.orEmpty()
+            AppState.showToast(if (selfSnap.autoUpdated) "Multica 助手 已自动更新$verText" else "Multica 助手 已更新完成$verText")
+        } else if (intent?.getBooleanExtra("from_self_update", false) == true) {
+            val auto = intent?.getBooleanExtra("self_update_auto", false) == true
+            val verRaw = intent?.getStringExtra("self_update_ver").orEmpty().trim()
+            val verText = verRaw.takeIf { it.isNotEmpty() }?.let { " v${it.trimStart('v', 'V')}" }.orEmpty()
+            AppState.showToast(if (auto) "Multica 助手 已自动更新$verText" else "Multica 助手 已更新完成$verText")
+        }
         if (intent?.getBooleanExtra(LocalAdbPairingService.EXTRA_OPEN_LOCAL_ENGINE, false) == true) {
             AppState.openLocalEngineReq.intValue++
         }
@@ -347,6 +363,13 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (intent.getBooleanExtra("from_self_update", false)) {
+            SelfUpdateReopenStore.cancelReopenAlarms(applicationContext)
+            val auto = intent.getBooleanExtra("self_update_auto", false)
+            val verRaw = intent.getStringExtra("self_update_ver").orEmpty().trim()
+            val verText = verRaw.takeIf { it.isNotEmpty() }?.let { " v${it.trimStart('v', 'V')}" }.orEmpty()
+            AppState.showToast(if (auto) "Multica 助手 已自动更新$verText" else "Multica 助手 已更新完成$verText")
+        }
         if (intent.getBooleanExtra(LocalAdbPairingService.EXTRA_OPEN_LOCAL_ENGINE, false)) {
             AppState.openLocalEngineReq.intValue++
         }
@@ -4434,7 +4457,7 @@ fun ApkCard(api: Api, att: Att) {
                     shape = CircleShape,
                     onClick = { triggerPrimaryInstall() },
                     modifier = Modifier.height(29.dp)
-                ) { Text("打开", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Brand.Navy) }
+                ) { Text(if (resolved.isSelfApp) "已生效" else "打开", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Brand.Navy) }
                 AppState.InstallPhase.IDLE, AppState.InstallPhase.ERROR -> Button(
                     colors = ButtonDefaults.buttonColors(containerColor = Brand.Navy, contentColor = Color.White),
                     elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp),

@@ -436,11 +436,19 @@ object Notify {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         if (launchIntent != null) {
+            val launchOpts = if (android.os.Build.VERSION.SDK_INT >= 34) {
+                android.app.ActivityOptions.makeBasic()
+                    .setPendingIntentCreatorBackgroundActivityStartMode(
+                        android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                    )
+                    .toBundle()
+            } else null
             val launchPi = PendingIntent.getActivity(
                 ctx,
                 ("launch_auto:$pkg").hashCode(),
                 launchIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                launchOpts,
             )
             b.addAction(0, "直接打开", launchPi)
         }

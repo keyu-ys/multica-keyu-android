@@ -856,7 +856,7 @@ fun PgyerApkCard(
                         if (targetPkg.isEmpty() || !Installer.launchApp(ctx, targetPkg)) AppState.showToast("已安装")
                     },
                     modifier = Modifier.height(29.dp)
-                ) { Text("打开", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Brand.Navy) }
+                ) { Text(if (resolved.isSelfApp) "已生效" else "打开", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Brand.Navy) }
 
                 else -> Button(
                     colors = ButtonDefaults.buttonColors(containerColor = Brand.Navy, contentColor = Color.White),

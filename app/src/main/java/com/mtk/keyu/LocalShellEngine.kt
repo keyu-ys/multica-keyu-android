@@ -87,11 +87,21 @@ object LocalShellEngine {
         else -> Status.NOT_PAIRED
     }
 
+    @Volatile private var daemonProtocolVer = 0
+
     fun refreshStatusAsync(ctx: Context) {
         if (!isSupported()) return
         val appCtx = ctx.applicationContext
         DownloadCacheCleaner.runOffMain {
-            pingBlocking(appCtx, timeoutMs = 800)
+            val (alive, _) = pingBlocking(appCtx, timeoutMs = 800)
+            if (alive && daemonProtocolVer in 1 until LocalShellDaemon.PROTOCOL_VERSION) {
+                val pre = readPrereqState(appCtx)
+                if (pre.wifiConnected && pre.wirelessDebugEnabled) {
+                    kotlinx.coroutines.runBlocking {
+                        runCatching { reconnectAndStartDaemon(appCtx) }
+                    }
+                }
+            }
         }
     }
 
@@ -125,7 +135,15 @@ object LocalShellEngine {
                 out.write("$token\nPING\n".toByteArray(Charsets.UTF_8))
                 out.flush()
                 val reply = LocalShellDaemon.readAsciiLine(s.getInputStream(), 64).orEmpty()
-                reply == "PONG" || reply.startsWith("PONG ")
+                if (reply.startsWith("PONG ")) {
+                    daemonProtocolVer = reply.removePrefix("PONG ").trim().toIntOrNull() ?: 1
+                    true
+                } else if (reply == "PONG") {
+                    daemonProtocolVer = 1
+                    true
+                } else {
+                    false
+                }
             }
         }.getOrDefault(false)
         setReady(ok)
@@ -339,7 +357,7 @@ object LocalShellEngine {
         statusVersion.intValue++
     }
 
-    suspend fun installApk(ctx: Context, apk: File): Result<Unit> {
+    suspend fun installApk(ctx: Context, apk: File, reopenSelfPkg: String = ""): Result<Unit> {
         if (!isReadyCached()) return Result.failure(IllegalStateException("内置引擎未就绪"))
         if (!apk.exists() || apk.length() < 1024L) return Result.failure(IllegalArgumentException("安装包无效"))
         val prefs = enginePrefs(ctx)
@@ -349,13 +367,19 @@ object LocalShellEngine {
             setReady(false)
             return Result.failure(IllegalStateException("引擎会话无效"))
         }
+        val safeReopen = reopenSelfPkg.trim().takeIf { it.matches(Regex("^[A-Za-z0-9._]+$")) }.orEmpty()
+        val installLine = if (safeReopen.isNotEmpty()) {
+            "INSTALL ${apk.length()} $safeReopen"
+        } else {
+            "INSTALL ${apk.length()}"
+        }
         return withContext(Dispatchers.IO) {
             runCatching {
                 Socket().use { s ->
                     s.soTimeout = 190_000
                     s.connect(InetSocketAddress("127.0.0.1", port), 3_000)
                     val out = s.getOutputStream()
-                    val hdr = "$token\nINSTALL ${apk.length()}\n".toByteArray(Charsets.UTF_8)
+                    val hdr = "$token\n$installLine\n".toByteArray(Charsets.UTF_8)
                     out.write(hdr)
                     apk.inputStream().use { input ->
                         val buf = ByteArray(1 shl 18) // 256 KB

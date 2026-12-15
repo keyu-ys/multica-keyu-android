@@ -725,7 +725,7 @@ fun UrlApkCard(
                     shape = CircleShape,
                     onClick = { triggerPrimaryInstall() },
                     modifier = Modifier.height(29.dp)
-                ) { Text("打开", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Brand.Navy) }
+                ) { Text(if (resolved.isSelfApp) "已生效" else "打开", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Brand.Navy) }
                 AppState.InstallPhase.IDLE, AppState.InstallPhase.ERROR -> Button(
                     colors = ButtonDefaults.buttonColors(containerColor = Brand.Navy, contentColor = Color.White),
                     elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp),

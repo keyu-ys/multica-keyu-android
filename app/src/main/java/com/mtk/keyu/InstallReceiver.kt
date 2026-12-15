@@ -112,6 +112,8 @@ class InstallReceiver : BroadcastReceiver() {
 
             PackageInstaller.STATUS_FAILURE_ABORTED -> {
                 if (attId.isNotEmpty()) {
+                    InstalledApkLedger.clearPending(ctx.applicationContext, attId)
+                    SelfUpdateReopenStore.clearSync(ctx.applicationContext)
                     AppState.updateInstall(attId) {
                         it.copy(phase = AppState.InstallPhase.ERROR, confirmIntent = null, message = "已取消安装，可点击重试")
                     }
@@ -119,6 +121,10 @@ class InstallReceiver : BroadcastReceiver() {
             }
 
             else -> {
+                if (attId.isNotEmpty()) {
+                    InstalledApkLedger.clearPending(ctx.applicationContext, attId)
+                    SelfUpdateReopenStore.clearSync(ctx.applicationContext)
+                }
                 val friendly = when (status) {
                     PackageInstaller.STATUS_FAILURE_CONFLICT -> "包签名或版本与已装应用冲突"
                     PackageInstaller.STATUS_FAILURE_STORAGE -> "手机存储空间不足"

@@ -253,7 +253,7 @@ object KeepAliveScheduler {
     }
 }
 
-/** 开机完成或应用覆盖安装后自动恢复后台通知监听与 Doze 唤醒调度。 */
+/** 开机完成或应用覆盖安装后自动恢复后台通知监听、对账自更新卡片并在装前处于前台时无缝拉回原会话。 */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val action = intent?.action ?: return
@@ -264,6 +264,50 @@ class BootReceiver : BroadcastReceiver() {
         if (NotifPrefs.isNotifDesired(prefs) || prefs.getBoolean("bubble", false)) {
             runCatching { ReplyService.start(appCtx) }
             KeepAliveScheduler.schedule(appCtx)
+        }
+        if (action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            val (_, recentCardApk) = runCatching { InstalledApkLedger.reconcileSelfUpdateFromCache(appCtx) }.getOrDefault(false to false)
+            val snap = SelfUpdateReopenStore.consumeIfFresh(appCtx)
+            when {
+                snap != null && snap.wasForeground -> {
+                    SelfUpdateReopenStore.launchReopenActivity(appCtx, snap)
+                }
+                snap != null && !snap.wasForeground && snap.autoUpdated && NotifPrefs.isNotifDesired(prefs) -> {
+                    val appLabel = InstalledApkLedger.getInstalledAppLabel(appCtx, appCtx.packageName).ifEmpty { "Multica 助手" }
+                    val appIcon = InstalledApkLedger.loadAppIconBitmap(appCtx, appCtx.packageName, roundedForNotif = true)
+                    if (snap.issueId.isNotEmpty()) {
+                        Notify.upgradeToAppAutoUpdated(
+                            ctx = appCtx,
+                            appLabel = appLabel,
+                            pkg = appCtx.packageName,
+                            newVersion = snap.newVersion,
+                            prevVersion = snap.prevVersion,
+                            senderName = snap.senderName,
+                            originalDigest = snap.originalDigest,
+                            appIconBitmap = appIcon,
+                            issueId = snap.issueId,
+                            issueTitle = snap.issueTitle,
+                        )
+                    } else if (snap.sessionId.isNotEmpty()) {
+                        Notify.upgradeToAppAutoUpdated(
+                            ctx = appCtx,
+                            appLabel = appLabel,
+                            pkg = appCtx.packageName,
+                            newVersion = snap.newVersion,
+                            prevVersion = snap.prevVersion,
+                            senderName = snap.senderName,
+                            originalDigest = snap.originalDigest,
+                            appIconBitmap = appIcon,
+                            sessionId = snap.sessionId,
+                            agentId = snap.agentId,
+                            sessionTitle = snap.sessionTitle,
+                        )
+                    }
+                }
+                snap == null && recentCardApk -> {
+                    SelfUpdateReopenStore.launchReopenActivity(appCtx, null)
+                }
+            }
         }
     }
 }

@@ -1,8 +1,21 @@
 package com.mtk.keyu
 
+import android.app.ActivityOptions
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
+import android.graphics.PixelFormat
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.provider.Settings
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -70,12 +83,272 @@ data class InstalledApkRecord(
 data class ResolvedApkCardState(
     val isInstalled: Boolean,
     val autoUpdated: Boolean,
+    val isSelfApp: Boolean,
     val appPkg: String,
     val appLabel: String,
     val versionSummary: String,
     val sizeBytes: Long,
     val appIcon: ImageBitmap?,
 )
+
+data class SelfUpdateReopenSnapshot(
+    val wasForeground: Boolean,
+    val sessionId: String,
+    val agentId: String,
+    val sessionTitle: String,
+    val issueId: String,
+    val issueTitle: String,
+    val senderName: String,
+    val originalDigest: String,
+    val autoUpdated: Boolean,
+    val newVersion: String,
+    val prevVersion: String,
+    val atMs: Long,
+)
+
+/**
+ * 覆盖安装应用自身（`com.mtk.keyu`）前的同步落盘快照：
+ * - 自身更新会被系统强杀进程，必须在发起安装前用 `commit()` 同步落盘；
+ * - 若装前处于前台，则在 `ACTION_MY_PACKAGE_REPLACED` / `LocalShellDaemon` 回调后自动拉回原会话/任务页；
+ * - 若装前处于后台且属于自动更新，则绝不乱弹前台，而是在后台原地升级原推送通知为「已自动更新」。
+ */
+object SelfUpdateReopenStore {
+    private const val PREF_NAME = "self_update_reopen"
+    private const val REQ_REOPEN_PRIMARY = 77021
+    private const val REQ_REOPEN_BACKUP = 77022
+
+    private fun buildReopenBroadcastIntent(
+        appCtx: Context,
+        reqCode: Int,
+    ): PendingIntent {
+        val i = Intent(appCtx, SelfUpdateReopenReceiver::class.java)
+            .setAction("com.mtk.keyu.SELF_UPDATE_REOPEN")
+        return PendingIntent.getBroadcast(
+            appCtx,
+            reqCode,
+            i,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    fun cancelReopenAlarms(ctx: Context) {
+        val appCtx = ctx.applicationContext
+        val am = appCtx.getSystemService(AlarmManager::class.java) ?: return
+        for (code in intArrayOf(REQ_REOPEN_PRIMARY, REQ_REOPEN_BACKUP)) {
+            runCatching {
+                val i = Intent(appCtx, SelfUpdateReopenReceiver::class.java)
+                    .setAction("com.mtk.keyu.SELF_UPDATE_REOPEN")
+                val pi = PendingIntent.getBroadcast(
+                    appCtx,
+                    code,
+                    i,
+                    PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
+                )
+                if (pi != null) {
+                    am.cancel(pi)
+                    pi.cancel()
+                }
+            }
+        }
+    }
+
+    fun launchReopenActivity(appCtx: Context, snap: SelfUpdateReopenSnapshot?) {
+        val reopen = Intent(appCtx, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            .putExtra("from_self_update", true)
+            .putExtra("self_update_auto", snap?.autoUpdated == true)
+            .putExtra("self_update_ver", snap?.newVersion.orEmpty())
+        if (!snap?.issueId.isNullOrEmpty()) {
+            reopen.putExtra("open_issue", snap!!.issueId)
+        } else if (!snap?.sessionId.isNullOrEmpty()) {
+            reopen.putExtra("open_session", snap!!.sessionId)
+            if (snap.agentId.isNotEmpty()) reopen.putExtra("open_agent_id", snap.agentId)
+        }
+
+        // 国产 ROM（HarmonyOS / HyperOS）仅在当前进程拥有活跃悬浮窗实例时放行后台拉起 Activity；
+        // 若用户已授予悬浮窗权限，短暂挂载 1x1 零透明无焦点窗口即可合规通过系统前台窗口校验并在 550ms 后自动销毁。
+        if (Settings.canDrawOverlays(appCtx)) {
+            val mainHandler = Handler(Looper.getMainLooper())
+            mainHandler.post {
+                val wm = appCtx.getSystemService(WindowManager::class.java)
+                var bridgeView: View? = null
+                try {
+                    if (wm != null) {
+                        val lp = WindowManager.LayoutParams(
+                            1,
+                            1,
+                            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                            PixelFormat.TRANSLUCENT,
+                        ).apply {
+                            gravity = Gravity.TOP or Gravity.START
+                            x = 0
+                            y = 0
+                        }
+                        val v = View(appCtx).apply { alpha = 0.01f }
+                        wm.addView(v, lp)
+                        bridgeView = v
+                    }
+                    mainHandler.postDelayed({
+                        runCatching { appCtx.startActivity(reopen) }
+                    }, 45L)
+                } catch (_: Throwable) {
+                    runCatching { appCtx.startActivity(reopen) }
+                } finally {
+                    val toRemove = bridgeView
+                    if (toRemove != null && wm != null) {
+                        mainHandler.postDelayed({
+                            runCatching { wm.removeViewImmediate(toRemove) }
+                        }, 600L)
+                    }
+                }
+            }
+        } else {
+            runCatching { appCtx.startActivity(reopen) }
+        }
+    }
+
+    fun recordBeforeSelfInstallSync(
+        ctx: Context,
+        wasForeground: Boolean,
+        sessionId: String = "",
+        agentId: String = "",
+        sessionTitle: String = "",
+        issueId: String = "",
+        issueTitle: String = "",
+        senderName: String = "",
+        originalDigest: String = "",
+        autoUpdated: Boolean = false,
+        newVersion: String = "",
+        prevVersion: String = "",
+    ) {
+        val appCtx = ctx.applicationContext
+        val o = JSONObject()
+            .put("fg", wasForeground)
+            .put("sid", sessionId)
+            .put("aid", agentId)
+            .put("stitle", sessionTitle)
+            .put("iid", issueId)
+            .put("ititle", issueTitle)
+            .put("sender", senderName)
+            .put("digest", originalDigest)
+            .put("auto", autoUpdated)
+            .put("ver", newVersion)
+            .put("prev", prevVersion)
+            .put("at", System.currentTimeMillis())
+        appCtx
+            .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString("snap", o.toString())
+            .commit()
+
+        cancelReopenAlarms(appCtx)
+        runCatching {
+            val am = appCtx.getSystemService(AlarmManager::class.java)
+            if (am != null) {
+                val base = SystemClock.elapsedRealtime()
+                val pi1 = buildReopenBroadcastIntent(appCtx, REQ_REOPEN_PRIMARY)
+                val pi2 = buildReopenBroadcastIntent(appCtx, REQ_REOPEN_BACKUP)
+                am.setWindow(AlarmManager.ELAPSED_REALTIME_WAKEUP, base + 2_400L, 900L, pi1)
+                am.setWindow(AlarmManager.ELAPSED_REALTIME_WAKEUP, base + 5_500L, 1_200L, pi2)
+            }
+        }
+    }
+
+    fun clearSync(ctx: Context) {
+        val appCtx = ctx.applicationContext
+        cancelReopenAlarms(appCtx)
+        appCtx
+            .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .remove("snap")
+            .commit()
+    }
+
+    @Synchronized
+    fun consumeIfFresh(ctx: Context, maxAgeMs: Long = 75_000L): SelfUpdateReopenSnapshot? {
+        val appCtx = ctx.applicationContext
+        cancelReopenAlarms(appCtx)
+        val prefs = appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString("snap", null) ?: return null
+        prefs.edit().remove("snap").commit()
+        return runCatching {
+            val o = JSONObject(raw)
+            val at = o.optLong("at", 0L)
+            if (at <= 0L || System.currentTimeMillis() - at > maxAgeMs) return null
+            SelfUpdateReopenSnapshot(
+                wasForeground = o.optBoolean("fg", false),
+                sessionId = o.optString("sid"),
+                agentId = o.optString("aid"),
+                sessionTitle = o.optString("stitle"),
+                issueId = o.optString("iid"),
+                issueTitle = o.optString("ititle"),
+                senderName = o.optString("sender"),
+                originalDigest = o.optString("digest"),
+                autoUpdated = o.optBoolean("auto", false),
+                newVersion = o.optString("ver"),
+                prevVersion = o.optString("prev"),
+                atMs = at,
+            )
+        }.getOrNull()
+    }
+}
+
+class SelfUpdateReopenReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        val appCtx = context.applicationContext
+        val prefs = appCtx.getSharedPreferences("settings", Context.MODE_PRIVATE)
+        if (!Api(prefs).loggedIn) return
+        if (NotifPrefs.isNotifDesired(prefs) || prefs.getBoolean("bubble", false)) {
+            runCatching { ReplyService.start(appCtx) }
+            KeepAliveScheduler.schedule(appCtx)
+        }
+        val (_, recentCardApk) = runCatching { InstalledApkLedger.reconcileSelfUpdateFromCache(appCtx) }.getOrDefault(false to false)
+        val snap = SelfUpdateReopenStore.consumeIfFresh(appCtx)
+        when {
+            snap != null && snap.wasForeground -> {
+                SelfUpdateReopenStore.launchReopenActivity(appCtx, snap)
+            }
+            snap != null && !snap.wasForeground && snap.autoUpdated && NotifPrefs.isNotifDesired(prefs) -> {
+                val appLabel = InstalledApkLedger.getInstalledAppLabel(appCtx, appCtx.packageName).ifEmpty { "Multica 助手" }
+                val appIcon = InstalledApkLedger.loadAppIconBitmap(appCtx, appCtx.packageName, roundedForNotif = true)
+                if (snap.issueId.isNotEmpty()) {
+                    Notify.upgradeToAppAutoUpdated(
+                        ctx = appCtx,
+                        appLabel = appLabel,
+                        pkg = appCtx.packageName,
+                        newVersion = snap.newVersion,
+                        prevVersion = snap.prevVersion,
+                        senderName = snap.senderName,
+                        originalDigest = snap.originalDigest,
+                        appIconBitmap = appIcon,
+                        issueId = snap.issueId,
+                        issueTitle = snap.issueTitle,
+                    )
+                } else if (snap.sessionId.isNotEmpty()) {
+                    Notify.upgradeToAppAutoUpdated(
+                        ctx = appCtx,
+                        appLabel = appLabel,
+                        pkg = appCtx.packageName,
+                        newVersion = snap.newVersion,
+                        prevVersion = snap.prevVersion,
+                        senderName = snap.senderName,
+                        originalDigest = snap.originalDigest,
+                        appIconBitmap = appIcon,
+                        sessionId = snap.sessionId,
+                        agentId = snap.agentId,
+                        sessionTitle = snap.sessionTitle,
+                    )
+                }
+            }
+            snap == null && recentCardApk && !AppState.appInForeground -> {
+                SelfUpdateReopenStore.launchReopenActivity(appCtx, null)
+            }
+        }
+    }
+}
 
 object InstalledApkLedger {
     private const val PREF_NAME = "apk_install_ledger"
@@ -84,6 +357,7 @@ object InstalledApkLedger {
 
     private val lock = Any()
     @Volatile private var hydrated = false
+    @Volatile private var cacheReconciled = false
     private val map = LinkedHashMap<String, InstalledApkRecord>()
     private val iconCache = LruCache<String, ImageBitmap>(48)
 
@@ -127,7 +401,7 @@ object InstalledApkLedger {
         }
     }
 
-    private fun persistLocked(ctx: Context) {
+    private fun persistLocked(ctx: Context, syncCommit: Boolean = false) {
         val trim = map.values.sortedBy { it.updatedAtMs }.takeLast(MAX_ENTRIES)
         map.clear()
         val root = JSONObject()
@@ -147,16 +421,90 @@ object InstalledApkLedger {
                     .put("at", r.updatedAtMs)
             )
         }
-        ctx.applicationContext
+        val editor = ctx.applicationContext
             .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_JSON, root.toString())
-            .apply()
+        if (syncCommit) editor.commit() else editor.apply()
+    }
+
+    /**
+     * 自更新进程被系统强杀后的兜底对账：
+     * 扫描 `cacheDir/apks/` 目录中残留在磁盘上（未及执行装后删缓存）的自身安装包，
+     * 若其修改时间与系统 `PackageInfo.lastUpdateTime` 吻合，立即自动补齐该卡片的「已安装」账本并清理残留缓存。
+     * 返回：`是否补齐了记录` to `该缓存包是否在最近 30 秒内刚被触发安装`。
+     */
+    fun reconcileSelfUpdateFromCache(ctx: Context): Pair<Boolean, Boolean> {
+        val appCtx = ctx.applicationContext
+        ensureHydrated(appCtx)
+        val selfPi = getInstalledInfo(appCtx, appCtx.packageName) ?: return false to false
+        val selfUpdateMs = selfPi.lastUpdateTime
+        val dir = File(appCtx.cacheDir, "apks")
+        val files = dir.listFiles()?.filter { it.isFile && it.name.endsWith(".apk", ignoreCase = true) }.orEmpty()
+        if (files.isEmpty()) {
+            cacheReconciled = true
+            return false to false
+        }
+        var recordedAny = false
+        var veryRecent = false
+        val now = System.currentTimeMillis()
+        for (f in files) {
+            val fMod = f.lastModified()
+            if (kotlin.math.abs(selfUpdateMs - fMod) > 240_000L && now - fMod > 240_000L) continue
+            val info = Installer.inspect(appCtx, f) ?: continue
+            if (info.pkg != appCtx.packageName) continue
+            if (info.code > 0L && selfPi.longVersionCode < info.code) continue
+            val key = f.nameWithoutExtension
+            if (key.isEmpty()) continue
+            if (now - fMod <= 30_000L || now - selfUpdateMs <= 30_000L) {
+                veryRecent = true
+            }
+            synchronized(lock) {
+                val existing = map[key]
+                map[key] = InstalledApkRecord(
+                    installKey = key,
+                    pkg = info.pkg,
+                    label = info.label,
+                    versionName = info.version,
+                    versionCode = info.code,
+                    prevVersionName = existing?.prevVersionName.orEmpty(),
+                    sizeBytes = info.sizeBytes,
+                    autoUpdated = existing?.autoUpdated ?: false,
+                    pendingSelfCommit = false,
+                    updatedAtMs = maxOf(selfUpdateMs, now),
+                )
+                persistLocked(appCtx, syncCommit = true)
+            }
+            runCatching { f.delete() }
+            recordedAny = true
+        }
+        cacheReconciled = true
+        if (recordedAny) AppState.bumpPackageChange()
+        return recordedAny to veryRecent
+    }
+
+    fun clearPending(ctx: Context, installKey: String) {
+        if (installKey.isEmpty()) return
+        val appCtx = ctx.applicationContext
+        ensureHydrated(appCtx)
+        var removed = false
+        synchronized(lock) {
+            val cur = map[installKey]
+            if (cur != null && cur.pendingSelfCommit) {
+                map.remove(installKey)
+                persistLocked(appCtx, syncCommit = true)
+                removed = true
+            }
+        }
+        if (removed) AppState.bumpPackageChange()
     }
 
     fun get(ctx: Context, installKey: String): InstalledApkRecord? {
         if (installKey.isEmpty()) return null
         ensureHydrated(ctx)
+        if (!cacheReconciled) {
+            runCatching { reconcileSelfUpdateFromCache(ctx) }
+        }
         return synchronized(lock) { map[installKey] }
     }
 
@@ -171,6 +519,7 @@ object InstalledApkLedger {
         sizeBytes: Long,
         autoUpdated: Boolean,
         pendingSelfCommit: Boolean = false,
+        syncCommit: Boolean = false,
     ) {
         if (installKey.isEmpty() || pkg.isEmpty()) return
         val appCtx = ctx.applicationContext
@@ -192,7 +541,7 @@ object InstalledApkLedger {
                 pendingSelfCommit = pendingSelfCommit,
                 updatedAtMs = System.currentTimeMillis(),
             )
-            persistLocked(appCtx)
+            persistLocked(appCtx, syncCommit = syncCommit || pendingSelfCommit || pkg == appCtx.packageName)
         }
         if (!pendingSelfCommit) {
             AppState.updateInstall(installKey) {
@@ -300,11 +649,24 @@ object InstalledApkLedger {
                 rec != null && rec.versionCode > 0L -> rec.versionCode
                 else -> 0L
             }
-            val pendingSelfBlocked = rec?.pendingSelfCommit == true && targetCode > 0L && installedPi.longVersionCode < targetCode
+            val pendingSelfBlocked = rec?.pendingSelfCommit == true && (
+                (targetCode > 0L && installedPi.longVersionCode < targetCode) ||
+                    installedPi.lastUpdateTime < rec.updatedAtMs - 500L
+                )
             val matchesRecordedInstall = !pendingSelfBlocked &&
                 (st.phase == AppState.InstallPhase.INSTALLED || rec != null) &&
                 (targetCode <= 0L || installedPi.longVersionCode >= targetCode)
             if (matchesRecordedInstall) {
+                if (rec?.pendingSelfCommit == true) {
+                    synchronized(lock) {
+                        map[installKey]?.let { cur ->
+                            if (cur.pendingSelfCommit) {
+                                map[installKey] = cur.copy(pendingSelfCommit = false)
+                                persistLocked(ctx.applicationContext, syncCommit = false)
+                            }
+                        }
+                    }
+                }
                 val liveLabel = installedPi.applicationInfo?.let {
                     runCatching { ctx.packageManager.getApplicationLabel(it).toString() }.getOrNull()
                 }.orEmpty()
@@ -320,6 +682,7 @@ object InstalledApkLedger {
                 return ResolvedApkCardState(
                     isInstalled = true,
                     autoUpdated = auto,
+                    isSelfApp = candidatePkg == ctx.packageName,
                     appPkg = candidatePkg,
                     appLabel = label,
                     versionSummary = formatVersionSummary(prevVer, verName),
@@ -335,6 +698,7 @@ object InstalledApkLedger {
         return ResolvedApkCardState(
             isInstalled = false,
             autoUpdated = false,
+            isSelfApp = candidatePkg == ctx.packageName,
             appPkg = candidatePkg,
             appLabel = st.label,
             versionSummary = formatVersionSummary(st.prevVersion, st.version),
@@ -1109,7 +1473,52 @@ object ApkAutoUpdater {
                     message = "正在静默覆盖更新…",
                 )
             }
-            val res = LocalShellEngine.installApk(appCtx, targetFile)
+            val isSelf = info.pkg == appCtx.packageName
+            val wasFg = AppState.appInForeground
+            if (isSelf) {
+                InstalledApkLedger.recordInstalled(
+                    ctx = appCtx,
+                    installKey = installKey,
+                    pkg = info.pkg,
+                    label = liveAppLabel,
+                    versionName = info.version,
+                    versionCode = info.code,
+                    prevVersionName = prevVer,
+                    sizeBytes = info.sizeBytes,
+                    autoUpdated = true,
+                    pendingSelfCommit = true,
+                    syncCommit = true,
+                )
+                when (source) {
+                    is ApkAutoUpdateSource.Chat -> SelfUpdateReopenStore.recordBeforeSelfInstallSync(
+                        ctx = appCtx,
+                        wasForeground = wasFg,
+                        sessionId = if (wasFg) AppState.foregroundSessionId.orEmpty().ifEmpty { source.sessionId } else source.sessionId,
+                        agentId = source.agentId,
+                        sessionTitle = source.sessionTitle,
+                        issueId = if (wasFg) AppState.foregroundIssueId.orEmpty() else "",
+                        senderName = source.senderName,
+                        originalDigest = source.originalDigest,
+                        autoUpdated = true,
+                        newVersion = info.version,
+                        prevVersion = prevVer,
+                    )
+                    is ApkAutoUpdateSource.Work -> SelfUpdateReopenStore.recordBeforeSelfInstallSync(
+                        ctx = appCtx,
+                        wasForeground = wasFg,
+                        sessionId = if (wasFg) AppState.foregroundSessionId.orEmpty() else "",
+                        issueId = if (wasFg) AppState.foregroundIssueId.orEmpty().ifEmpty { source.issueId } else source.issueId,
+                        issueTitle = source.issueTitle,
+                        senderName = source.senderName,
+                        originalDigest = source.originalDigest,
+                        autoUpdated = true,
+                        newVersion = info.version,
+                        prevVersion = prevVer,
+                    )
+                }
+            }
+            val reopenPkg = if (isSelf && wasFg) appCtx.packageName else ""
+            val res = LocalShellEngine.installApk(appCtx, targetFile, reopenSelfPkg = reopenPkg)
             if (res.isSuccess) {
                 android.util.Log.i("MFLOAT", "ApkAutoUpdater silent updated pkg=${info.pkg} ver=${info.version} key=$installKey")
                 Installer.deleteCachedApkAsync(appCtx, installKey)
@@ -1126,6 +1535,10 @@ object ApkAutoUpdater {
                 )
                 deliverAutoUpdatedFeedback(appCtx, liveAppLabel, info.pkg, info.version, prevVer, source)
             } else {
+                if (isSelf) {
+                    InstalledApkLedger.clearPending(appCtx, installKey)
+                    SelfUpdateReopenStore.clearSync(appCtx)
+                }
                 AppState.updateInstall(installKey) {
                     it.copy(
                         phase = AppState.InstallPhase.IDLE,
