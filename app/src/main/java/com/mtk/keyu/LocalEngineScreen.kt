@@ -67,6 +67,7 @@ fun LocalEngineScreen(
     val status = remember(permTick, engineVer) { LocalShellEngine.status(ctx) }
     val pairingPhase by LocalShellEngine.pairingPhase
     val discoveredPort by LocalShellEngine.pairingPort
+    val autoReconnectWatching by LocalShellEngine.autoReconnectWatching
 
     val inMultiWindow = AppState.inMultiWindowMode.value ||
         (ctx as? android.app.Activity)?.isInMultiWindowMode == true
@@ -79,6 +80,7 @@ fun LocalEngineScreen(
     var manualPort by remember { mutableStateOf("") }
     var manualCode by remember { mutableStateOf("") }
     var editPortExpanded by remember { mutableStateOf(false) }
+    var autoTriedThisVisit by remember { mutableStateOf(false) }
 
     LaunchedEffect(discoveredPort) {
         if (discoveredPort in 1024..65535) {
@@ -94,9 +96,47 @@ fun LocalEngineScreen(
     LaunchedEffect(status) {
         feedback = ""
         feedbackErr = false
+        autoTriedThisVisit = false
         while (status == LocalShellEngine.Status.NOT_PAIRED || status == LocalShellEngine.Status.PAIRED_STOPPED) {
             prereq = LocalShellEngine.readPrereqState(ctx)
             delay(1_200L)
+        }
+    }
+
+    LaunchedEffect(status, prereq.wifiConnected, prereq.wirelessDebugEnabled, autoReconnectWatching) {
+        if (
+            status == LocalShellEngine.Status.PAIRED_STOPPED &&
+            prereq.wifiConnected &&
+            prereq.wirelessDebugEnabled &&
+            !autoReconnectWatching &&
+            !busy &&
+            !autoTriedThisVisit
+        ) {
+            autoTriedThisVisit = true
+            busy = true
+            feedback = ""
+            feedbackErr = false
+            val res = LocalShellEngine.reconnectAndStartDaemon(ctx)
+            busy = false
+            if (res.isSuccess) {
+                LocalAdbPairingService.stop(ctx)
+                AppState.showToast("已自动恢复免确认装包")
+            } else {
+                feedback = res.exceptionOrNull()?.message ?: "恢复失败，请确认无线调试已开启"
+                feedbackErr = true
+            }
+        }
+    }
+
+    LaunchedEffect(inMultiWindow, status, prereq.wifiConnected, prereq.devOptionsEnabled) {
+        if (
+            inMultiWindow &&
+            status == LocalShellEngine.Status.NOT_PAIRED &&
+            prereq.wifiConnected &&
+            prereq.devOptionsEnabled &&
+            pairingPhase == LocalShellEngine.PairingPhase.IDLE
+        ) {
+            LocalAdbPairingService.start(ctx)
         }
     }
 
@@ -157,7 +197,7 @@ fun LocalEngineScreen(
 
         when (status) {
             LocalShellEngine.Status.NOT_PAIRED -> {
-                val compactPinMode = inMultiWindow || discoveredPort in 1024..65535
+                val compactPinMode = inMultiWindow
                 LaunchedEffect(compactPinMode) {
                     if (compactPinMode) {
                         feedback = ""
@@ -233,7 +273,13 @@ fun LocalEngineScreen(
                                 status = if (prereq.wirelessDebugEnabled) "已开启" else "去开启",
                                 highlight = !prereq.wirelessDebugEnabled,
                                 showChevron = !prereq.wirelessDebugEnabled,
-                                onClick = { LocalShellEngine.openDeveloperOptionsOrAbout(ctx) }
+                                onClick = {
+                                    if (prereq.devOptionsEnabled) LocalAdbPairingService.start(ctx)
+                                    val opened = LocalShellEngine.openDeveloperOptionsOrAbout(ctx)
+                                    if (!opened) {
+                                        AppState.showToast("连点版本号 7 次解锁开发者选项", MicroToastIcon.INFO)
+                                    }
+                                }
                             )
                         }
 
@@ -253,17 +299,6 @@ fun LocalEngineScreen(
                                     }
                                 }
                             )
-                            if (isXiaomi) {
-                                GroupDivider()
-                                EngineActionRow(
-                                    icon = { AppIcons.Bell(Brand.InkSoft, ROW_ICON) },
-                                    title = "通知显示样式",
-                                    status = "去切换",
-                                    highlight = false,
-                                    showChevron = true,
-                                    onClick = { LocalShellEngine.openXiaomiNotifStyleSettings(ctx) }
-                                )
-                            }
                             GroupDivider()
                             EngineActionRow(
                                 icon = { AppIcons.Pencil(Brand.InkSoft, ROW_ICON) },
@@ -339,6 +374,22 @@ fun LocalEngineScreen(
                             color = Brand.Muted,
                             modifier = Modifier.padding(horizontal = 6.dp)
                         )
+
+                        if (
+                            isXiaomi &&
+                            (pairingPhase == LocalShellEngine.PairingPhase.SEARCHING ||
+                                pairingPhase == LocalShellEngine.PairingPhase.PORT_FOUND)
+                        ) {
+                            Text(
+                                "通知栏未见输入框？去切换原生通知样式",
+                                fontSize = 12.sp,
+                                color = Brand.Navy,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { LocalShellEngine.openXiaomiNotifStyleSettings(ctx) }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
 
                         if (feedbackErr && feedback.isNotEmpty()) {
                             Text(
@@ -490,45 +541,70 @@ fun LocalEngineScreen(
                         EngineActionRow(
                             icon = { AppIcons.Bolt(Brand.InkSoft, ROW_ICON) },
                             title = "本地服务",
-                            status = "待恢复",
-                            highlight = false,
+                            status = when {
+                                busy -> "恢复中…"
+                                autoReconnectWatching -> "监听中"
+                                else -> "待恢复"
+                            },
+                            highlight = autoReconnectWatching,
                             showChevron = false,
                             onClick = null
                         )
                         GroupDivider()
-                        EngineActionRow(
-                            icon = { AppIcons.Bolt(Brand.Navy, ROW_ICON) },
-                            title = "免密一键恢复",
-                            status = if (busy) "恢复中…" else "恢复",
-                            highlight = !busy,
-                            showChevron = !busy,
-                            onClick = if (busy) null else {
-                                {
-                                    busy = true
-                                    feedback = ""
-                                    feedbackErr = false
-                                    scope.launch {
-                                        val res = LocalShellEngine.reconnectAndStartDaemon(ctx)
-                                        busy = false
-                                        if (res.isSuccess) {
-                                            AppState.showToast("已免密恢复本地服务")
-                                        } else {
-                                            feedback = res.exceptionOrNull()?.message ?: "恢复失败，请确认无线调试已开启"
-                                            feedbackErr = true
+                        when {
+                            !prereq.wifiConnected -> {
+                                EngineActionRow(
+                                    icon = { AppIcons.ServerLink(Brand.Navy, ROW_ICON) },
+                                    title = "连接 Wi-Fi 后恢复",
+                                    status = "去连接",
+                                    highlight = true,
+                                    showChevron = true,
+                                    onClick = { LocalShellEngine.openWifiSettings(ctx) }
+                                )
+                            }
+                            !prereq.wirelessDebugEnabled -> {
+                                EngineActionRow(
+                                    icon = { AppIcons.Bolt(Brand.Navy, ROW_ICON) },
+                                    title = "开启无线调试并自动恢复",
+                                    status = if (autoReconnectWatching) "去开启 · 监听中" else "去开启",
+                                    highlight = true,
+                                    showChevron = true,
+                                    onClick = {
+                                        feedback = ""
+                                        feedbackErr = false
+                                        LocalAdbPairingService.startAutoReconnect(ctx)
+                                        LocalShellEngine.openDeveloperOptionsOrAbout(ctx)
+                                    }
+                                )
+                            }
+                            else -> {
+                                EngineActionRow(
+                                    icon = { AppIcons.Bolt(Brand.Navy, ROW_ICON) },
+                                    title = "免密一键恢复",
+                                    status = if (busy) "恢复中…" else "恢复",
+                                    highlight = !busy,
+                                    showChevron = !busy,
+                                    onClick = if (busy) null else {
+                                        {
+                                            busy = true
+                                            feedback = ""
+                                            feedbackErr = false
+                                            scope.launch {
+                                                val res = LocalShellEngine.reconnectAndStartDaemon(ctx)
+                                                busy = false
+                                                if (res.isSuccess) {
+                                                    LocalAdbPairingService.stop(ctx)
+                                                    AppState.showToast("已免密恢复本地服务")
+                                                } else {
+                                                    feedback = res.exceptionOrNull()?.message ?: "恢复失败，请确认无线调试已开启"
+                                                    feedbackErr = true
+                                                }
+                                            }
                                         }
                                     }
-                                }
+                                )
                             }
-                        )
-                        GroupDivider()
-                        EngineActionRow(
-                            icon = { AppIcons.ShieldCheck(Brand.InkSoft, ROW_ICON) },
-                            title = "无线调试",
-                            status = if (prereq.wirelessDebugEnabled) "已开启" else "去开启",
-                            highlight = !prereq.wirelessDebugEnabled,
-                            showChevron = !prereq.wirelessDebugEnabled,
-                            onClick = { LocalShellEngine.openDeveloperOptionsOrAbout(ctx) }
-                        )
+                        }
                     }
 
                     GroupTitle("其他")
@@ -541,6 +617,7 @@ fun LocalEngineScreen(
                             showChevron = false,
                             onClick = if (busy) null else {
                                 {
+                                    LocalAdbPairingService.stop(ctx)
                                     LocalShellEngine.resetPairingState(ctx)
                                     feedback = ""
                                     feedbackErr = false
@@ -551,7 +628,7 @@ fun LocalEngineScreen(
                     }
 
                     Text(
-                        "无需重新输入配对码。连上 Wi-Fi 并开启「无线调试」后点「免密一键恢复」即可。",
+                        "无需重输配对码。打开「无线调试」后后台自动免密恢复，之后系统自动关闭无线调试也不影响。",
                         fontSize = 12.sp,
                         lineHeight = 17.sp,
                         color = Brand.Muted,

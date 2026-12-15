@@ -18,6 +18,7 @@ import kotlin.system.exitProcess
  * 3. 严格 5 条白名单指令集（PING / INSTALL / TOP_PKG / CRASH_LOG / SHUTDOWN），不提供任何通用 Shell 执行口。
  */
 object LocalShellDaemon {
+    const val PROTOCOL_VERSION = 2
     private val workerPool = Executors.newCachedThreadPool()
 
     @JvmStatic
@@ -96,7 +97,7 @@ object LocalShellDaemon {
             val cmdLine = readAsciiLine(input, maxLen = 512) ?: return
             val parts = cmdLine.trim().split(' ')
             when (parts.firstOrNull().orEmpty()) {
-                "PING" -> writeLine(output, "PONG")
+                "PING" -> writeLine(output, "PONG $PROTOCOL_VERSION")
 
                 "INSTALL" -> {
                     val sizeBytes = parts.getOrNull(1)?.toLongOrNull() ?: -1L

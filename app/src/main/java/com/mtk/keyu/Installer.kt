@@ -86,7 +86,7 @@ object Installer {
     }
 
     fun install(ctx: Context, apk: File, attId: String, info: ApkInfo) {
-        if (LocalShellEngine.isReadyCached()) {
+        if (LocalShellEngine.ensureReadyBlocking(ctx)) {
             AppState.updateInstall(attId) {
                 it.copy(
                     phase = AppState.InstallPhase.INSTALLING,
@@ -134,8 +134,23 @@ object Installer {
                 }
                 return
             } else {
-                android.util.Log.w("MFLOAT", "LocalShellEngine silent install failed, falling back: ${silentRes.exceptionOrNull()?.message}")
+                val errMsg = silentRes.exceptionOrNull()?.message.orEmpty()
+                android.util.Log.w("MFLOAT", "LocalShellEngine silent install failed, falling back: $errMsg")
+                if (
+                    !LocalShellEngine.warnedSecuritySettingThisProcess &&
+                    (errMsg.contains("USER_RESTRICTED", ignoreCase = true) ||
+                        errMsg.contains("SecurityException", ignoreCase = true) ||
+                        errMsg.contains("permission", ignoreCase = true) ||
+                        errMsg.contains("not allowed", ignoreCase = true) ||
+                        errMsg.contains("MIUI", ignoreCase = true))
+                ) {
+                    LocalShellEngine.warnedSecuritySettingThisProcess = true
+                    AppState.showToast("需开启「USB 调试（安全设置）」才能静默装包，已改用系统安装", MicroToastIcon.INFO)
+                }
             }
+        }
+        if (!canInstall(ctx)) {
+            error("请先开启「安装应用」权限或恢复本地免确认服务")
         }
         val installer = ctx.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {

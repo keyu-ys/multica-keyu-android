@@ -389,6 +389,7 @@ fun App(
     val openLocalEngineTick by AppState.openLocalEngineReq
     LaunchedEffect(openLocalEngineTick) {
         if (openLocalEngineTick > 0) {
+            AppState.openLocalEngineReq.intValue = 0
             openNotifSubPage = false
             openLocalEngineSubPage = true
             screen = "settings"
@@ -437,6 +438,7 @@ fun App(
                         control = control,
                         initialOpenNotif = openNotifSubPage,
                         initialOpenLocalEngine = openLocalEngineSubPage,
+                        onConsumeLocalEngine = { openLocalEngineSubPage = false },
                         onDone = { notice = ""; openNotifSubPage = false; openLocalEngineSubPage = false; screen = "chat" }
                     )
                 }

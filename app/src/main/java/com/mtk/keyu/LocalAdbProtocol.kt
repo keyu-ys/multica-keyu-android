@@ -17,12 +17,16 @@ import java.io.Closeable
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.math.BigInteger
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.ArrayDeque
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.security.Key
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
@@ -547,7 +551,7 @@ class LocalAdbClient(
     }
 }
 
-/** Android NsdManager 无线调试 mDNS 端口探测器。 */
+/** Android NsdManager 无线调试 mDNS 端口探测器（API 34+ 并发回调，低版本串行队列防多机冲突）。 */
 @RequiresApi(Build.VERSION_CODES.R)
 class LocalAdbMdns(
     context: Context,
@@ -559,6 +563,9 @@ class LocalAdbMdns(
     @Volatile private var registered = false
     @Volatile private var activeName: String? = null
     private val resolveLock = Any()
+    private val pendingResolve = ArrayDeque<NsdServiceInfo>()
+    private var resolving = false
+    private val infoCallbacks = ConcurrentHashMap<String, NsdManager.ServiceInfoCallback>()
 
     private val discoveryListener = object : NsdManager.DiscoveryListener {
         override fun onDiscoveryStarted(type: String) { registered = true }
@@ -567,24 +574,101 @@ class LocalAdbMdns(
         override fun onStopDiscoveryFailed(type: String, errorCode: Int) {}
         override fun onServiceFound(info: NsdServiceInfo) {
             if (!running) return
-            synchronized(resolveLock) {
-                @Suppress("DEPRECATION")
-                runCatching {
-                    nsd.resolveService(info, object : NsdManager.ResolveListener {
-                        override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {}
-                        override fun onServiceResolved(resolved: NsdServiceInfo) {
-                            handleResolved(resolved)
-                        }
-                    })
-                }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                registerInfoCallbackApi34(info)
+            } else {
+                enqueueResolveLegacy(info)
             }
         }
         override fun onServiceLost(info: NsdServiceInfo) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                infoCallbacks.remove(info.serviceName)?.let { cb ->
+                    runCatching { nsd.unregisterServiceInfoCallback(cb) }
+                }
+            }
             if (info.serviceName == activeName) {
                 activeName = null
                 onPort(-1)
             }
         }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    private fun registerInfoCallbackApi34(info: NsdServiceInfo) {
+        val name = info.serviceName
+        infoCallbacks.remove(name)?.let { old ->
+            runCatching { nsd.unregisterServiceInfoCallback(old) }
+        }
+        val cb = object : NsdManager.ServiceInfoCallback {
+            override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
+                android.util.Log.w("MFLOAT", "mDNS infoCallback failed name=$name err=$errorCode")
+                infoCallbacks.remove(name, this)
+            }
+
+            override fun onServiceUpdated(serviceInfo: NsdServiceInfo) {
+                if (!running) return
+                handleResolved(serviceInfo)
+            }
+
+            override fun onServiceLost() {
+                if (!running) return
+                if (name == activeName) {
+                    activeName = null
+                    onPort(-1)
+                }
+            }
+
+            override fun onServiceInfoCallbackUnregistered() {
+                infoCallbacks.remove(name, this)
+            }
+        }
+        infoCallbacks[name] = cb
+        runCatching {
+            nsd.registerServiceInfoCallback(info, sharedCallbackExecutor, cb)
+        }.onFailure {
+            infoCallbacks.remove(name, cb)
+        }
+    }
+
+    private fun enqueueResolveLegacy(info: NsdServiceInfo) {
+        synchronized(resolveLock) {
+            if (!running) return
+            pendingResolve.addLast(info)
+            if (!resolving) drainResolveQueueLocked()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun drainResolveQueueLocked() {
+        if (!running) {
+            pendingResolve.clear()
+            resolving = false
+            return
+        }
+        val next = pendingResolve.pollFirst()
+        if (next == null) {
+            resolving = false
+            return
+        }
+        resolving = true
+        val ok = runCatching {
+            nsd.resolveService(next, object : NsdManager.ResolveListener {
+                override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                    android.util.Log.w("MFLOAT", "mDNS resolveService failed name=${serviceInfo.serviceName} err=$errorCode")
+                    synchronized(resolveLock) { drainResolveQueueLocked() }
+                }
+
+                override fun onServiceResolved(resolved: NsdServiceInfo) {
+                    try {
+                        handleResolved(resolved)
+                    } finally {
+                        synchronized(resolveLock) { drainResolveQueueLocked() }
+                    }
+                }
+            })
+            true
+        }.getOrDefault(false)
+        if (!ok) drainResolveQueueLocked()
     }
 
     fun start() {
@@ -598,6 +682,15 @@ class LocalAdbMdns(
     fun stop() {
         if (!running) return
         running = false
+        synchronized(resolveLock) {
+            pendingResolve.clear()
+            resolving = false
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val cbs = infoCallbacks.values.toList()
+            infoCallbacks.clear()
+            cbs.forEach { cb -> runCatching { nsd.unregisterServiceInfoCallback(cb) } }
+        }
         if (registered) {
             runCatching { nsd.stopServiceDiscovery(discoveryListener) }
         }
@@ -607,14 +700,22 @@ class LocalAdbMdns(
     @Suppress("DEPRECATION")
     private fun handleResolved(resolved: NsdServiceInfo) {
         if (!running) return
-        val hostAddr = resolved.host?.hostAddress ?: return
-        val isLocal = runCatching {
-            NetworkInterface.getNetworkInterfaces()?.asSequence()?.any { ni ->
-                ni.inetAddresses.asSequence().any { it.hostAddress == hostAddr }
-            } == true
-        }.getOrDefault(false)
+        val addrs: List<InetAddress> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            resolved.hostAddresses.ifEmpty { listOfNotNull(resolved.host) }
+        } else {
+            listOfNotNull(resolved.host)
+        }
+        if (addrs.isEmpty()) return
+        val localAddrs = runCatching {
+            NetworkInterface.getNetworkInterfaces()?.asSequence()
+                ?.flatMap { it.inetAddresses.asSequence() }
+                ?.mapNotNull { it.hostAddress }
+                ?.toSet()
+                .orEmpty()
+        }.getOrDefault(emptySet())
+        val isLocal = addrs.any { addr -> addr.hostAddress?.let { it in localAddrs } == true }
         val bound = isLocalPortBound(resolved.port)
-        android.util.Log.i("MFLOAT", "mDNS resolved $serviceType name=${resolved.serviceName} host=$hostAddr port=${resolved.port} isLocal=$isLocal bound=$bound")
+        android.util.Log.i("MFLOAT", "mDNS resolved $serviceType name=${resolved.serviceName} addrs=${addrs.mapNotNull { it.hostAddress }} port=${resolved.port} isLocal=$isLocal bound=$bound")
         if (isLocal && resolved.port > 0 && bound) {
             activeName = resolved.serviceName
             onPort(resolved.port)
@@ -633,5 +734,8 @@ class LocalAdbMdns(
     companion object {
         const val TLS_CONNECT = "_adb-tls-connect._tcp"
         const val TLS_PAIRING = "_adb-tls-pairing._tcp"
+        private val sharedCallbackExecutor = Executors.newSingleThreadExecutor { r ->
+            Thread(r, "multica-mdns").apply { isDaemon = true }
+        }
     }
 }

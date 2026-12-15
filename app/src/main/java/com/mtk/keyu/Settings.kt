@@ -53,6 +53,7 @@ fun SettingsScreen(
     control: Control,
     initialOpenNotif: Boolean = false,
     initialOpenLocalEngine: Boolean = false,
+    onConsumeLocalEngine: () -> Unit = {},
     onDone: () -> Unit
 ) {
     val ctx = LocalContext.current
@@ -80,10 +81,12 @@ fun SettingsScreen(
     var autoInstall by remember { mutableStateOf(prefs.getBoolean("auto_install", true)) }
     var bubbleAlert by remember { mutableStateOf(prefs.getBoolean("bubble_alert", true)) }
     var showNotifPage by remember(initialOpenNotif) { mutableStateOf(initialOpenNotif) }
-    var showLocalEnginePage by remember(initialOpenLocalEngine) { mutableStateOf(initialOpenLocalEngine) }
-    val openEngineTick by AppState.openLocalEngineReq
-    LaunchedEffect(initialOpenLocalEngine, openEngineTick) {
-        if (initialOpenLocalEngine || openEngineTick > 0) showLocalEnginePage = true
+    var showLocalEnginePage by remember { mutableStateOf(initialOpenLocalEngine) }
+    LaunchedEffect(initialOpenLocalEngine) {
+        if (initialOpenLocalEngine) {
+            showLocalEnginePage = true
+            onConsumeLocalEngine()
+        }
     }
     val feishuInstalled = remember(ctx) { findInstalledFeishuPackage(ctx) != null }
     var feishuOpenInApp by remember { mutableStateOf(prefs.getBoolean(PREF_FEISHU_OPEN_IN_APP, false)) }
@@ -562,7 +565,7 @@ fun SettingsScreen(
                                 stLabel,
                                 fontSize = 13.sp,
                                 fontWeight = if (engineStatus != LocalShellEngine.Status.NOT_PAIRED) FontWeight.Medium else FontWeight.Normal,
-                                color = if (engineStatus == LocalShellEngine.Status.READY) Brand.Navy else Brand.Subtle
+                                color = if (engineStatus != LocalShellEngine.Status.NOT_PAIRED) Brand.Navy else Brand.Subtle
                             )
                             Spacer(Modifier.width(2.dp))
                             AppIcons.ChevronRight(Brand.Subtle, 16.dp)

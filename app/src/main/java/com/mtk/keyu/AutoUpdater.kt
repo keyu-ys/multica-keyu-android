@@ -48,6 +48,10 @@ object AutoUpdater {
         LocalShellEngine.isReadyCached() ||
             (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && Installer.canInstall(ctx) && Installer.isSelfInstalled(ctx))
 
+    private fun canSilentSelfInstallLive(ctx: Context): Boolean =
+        LocalShellEngine.ensureReadyBlocking(ctx) ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && Installer.canInstall(ctx) && Installer.isSelfInstalled(ctx))
+
     /** 记录检查结果：成功则清除提示；距上次成功超过 24 小时仍失败则点亮淡提示。 */
     private fun noteCheckResult(prefs: SharedPreferences, ok: Boolean) {
         val now = System.currentTimeMillis()
@@ -112,7 +116,10 @@ object AutoUpdater {
                 return "已是最新版本 v$curVn"
             }
 
-            if (!manual && prefs.getBoolean(PREF_OTA_AUTO_INSTALL, true) && canSilentSelfInstall(ctx)) {
+            val canSilent = !manual && prefs.getBoolean(PREF_OTA_AUTO_INSTALL, true) && withContext(Dispatchers.IO) {
+                canSilentSelfInstallLive(ctx)
+            }
+            if (canSilent) {
                 val silentPrepared = prepareApkFile(ctx, api, manifest, emitProgress = false)
                 if (silentPrepared.isSuccess) {
                     val (info, apkFile) = silentPrepared.getOrThrow()
@@ -153,14 +160,16 @@ object AutoUpdater {
     /** 退回后台且不存在配置重建时，安装已静默就绪的新版本，确保下次启动直接生效。 */
     fun applyStagedSilentUpdateIfReady(ctx: Context) {
         val staged = stagedSilentInfo ?: return
-        if (AppState.appInForeground || !canSilentSelfInstall(ctx)) return
+        if (AppState.appInForeground) return
         val appCtx = ctx.applicationContext
         val prefs = appCtx.getSharedPreferences("settings", Context.MODE_PRIVATE)
         if (!prefs.getBoolean(PREF_OTA_AUTO_INSTALL, true)) return
-        stagedSilentInfo = null
-        val (manifest, pair) = staged
-        val (info, apkFile) = pair
         DownloadCacheCleaner.runOffMain {
+            if (AppState.appInForeground || !canSilentSelfInstallLive(appCtx)) return@runOffMain
+            val currentStaged = stagedSilentInfo ?: return@runOffMain
+            stagedSilentInfo = null
+            val (manifest, pair) = currentStaged
+            val (info, apkFile) = pair
             if (!apkFile.exists() || apkFile.length() < 1024) return@runOffMain
             if (currentVersionCode(appCtx) >= manifest.versionCode) return@runOffMain
             runCatching {

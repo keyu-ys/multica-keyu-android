@@ -13,6 +13,8 @@ import androidx.compose.runtime.mutableStateOf
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.DataInputStream
@@ -62,9 +64,13 @@ object LocalShellEngine {
     val pairingPhase = mutableStateOf(PairingPhase.IDLE)
     val pairingPort = mutableIntStateOf(0)
     val pairingHint = mutableStateOf("")
+    val autoReconnectWatching = mutableStateOf(false)
 
     @Volatile private var readyCached = false
     @Volatile var lastExternalPkg: String = ""
+    @Volatile var rebootHintShownThisProcess: Boolean = false
+    @Volatile var warnedSecuritySettingThisProcess: Boolean = false
+    private val reconnectMutex = Mutex()
 
     private fun enginePrefs(ctx: Context): SharedPreferences =
         ctx.applicationContext.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
@@ -90,6 +96,14 @@ object LocalShellEngine {
         }
     }
 
+    /** 在 IO/后台线程同步确认本机引擎是否存活，防止冷启或 OTA 后缓存未刷新导致错失静默装包。 */
+    fun ensureReadyBlocking(ctx: Context, timeoutMs: Int = 350): Boolean {
+        if (!isSupported()) return false
+        if (readyCached) return true
+        if (!isPaired(ctx)) return false
+        return pingBlocking(ctx.applicationContext, timeoutMs).first
+    }
+
     suspend fun checkAlive(ctx: Context): Pair<Boolean, Long> = withContext(Dispatchers.IO) {
         if (!isSupported()) return@withContext false to -1L
         pingBlocking(ctx.applicationContext, timeoutMs = 1_200)
@@ -111,7 +125,8 @@ object LocalShellEngine {
                 val out = s.getOutputStream()
                 out.write("$token\nPING\n".toByteArray(Charsets.UTF_8))
                 out.flush()
-                LocalShellDaemon.readAsciiLine(s.getInputStream(), 64) == "PONG"
+                val reply = LocalShellDaemon.readAsciiLine(s.getInputStream(), 64).orEmpty()
+                reply == "PONG" || reply.startsWith("PONG ")
             }
         }.getOrDefault(false)
         setReady(ok)
@@ -250,7 +265,8 @@ object LocalShellEngine {
         val appCtx = ctx.applicationContext
         val prefs = enginePrefs(appCtx)
         return withContext(Dispatchers.IO) {
-            runCatching {
+            reconnectMutex.withLock {
+                runCatching {
                 if (pingBlocking(appCtx, timeoutMs = 600).first) {
                     prefs.edit().putBoolean(KEY_PAIRED, true).apply()
                     pairingPhase.value = PairingPhase.READY
@@ -283,10 +299,12 @@ object LocalShellEngine {
                     .apply()
 
                 val tokFile = "/data/local/tmp/.mk_tok_$daemonPort"
+                val daemonApk = "/data/local/tmp/.mk_daemon.apk"
                 val pkg = appCtx.packageName
                 val launchCmd = "printf '%s\\n' '$token' > $tokFile && chmod 600 $tokFile && " +
                     "APK=\$(pm path $pkg | head -n 1 | cut -d: -f2) && " +
-                    "setsid sh -c 'CLASSPATH=\"'\"\$APK\"'\" app_process / com.mtk.keyu.LocalShellDaemon $daemonPort $tokFile " +
+                    "cp \"\$APK\" ${daemonApk}.tmp && chmod 600 ${daemonApk}.tmp && mv -f ${daemonApk}.tmp $daemonApk && " +
+                    "setsid sh -c 'CLASSPATH=\"$daemonApk\" app_process / com.mtk.keyu.LocalShellDaemon $daemonPort $tokFile " +
                     "</dev/null >/dev/null 2>&1 &' >/dev/null 2>&1 </dev/null; echo LAUNCHED"
 
                 val adbKey = LocalAdbKey(prefs)
@@ -307,6 +325,7 @@ object LocalShellEngine {
                     }
                 }
                 error("本地守护进程未在预期时间内响应，请重试")
+                }
             }
         }
     }

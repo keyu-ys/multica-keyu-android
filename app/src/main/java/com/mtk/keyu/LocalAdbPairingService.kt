@@ -15,21 +15,25 @@ import androidx.core.app.Person
 import androidx.core.app.RemoteInput
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * 无线调试配对前台通知服务：
- * - 前台服务通知（5202）常驻保活并监听本机 `_adb-tls-pairing._tcp` 端口；
- * - 一旦发现系统弹出 6 位配对码窗口，立即下发独立高优 MessagingStyle + RemoteInput 通知（5203，带直达 `contentIntent`），
- *   支持在横幅/通知栏直接点「输入配对码」回复，或由通知直入极简小窗 6 格输码页。
+ * 无线调试配对与重启自动恢复前台通知服务：
+ * - 配对模式（`ACTION_START`）：常驻监听 `_adb-tls-pairing._tcp`，发现 6 位码窗口即弹高优 MessagingStyle + RemoteInput 通知（5 分钟超时自动退出）；
+ * - 自动恢复模式（`ACTION_WATCH_RECONNECT`）：重启后引导用户去开无线调试，后台监听 `_adb-tls-connect._tcp`，开关一开即自动免密拉起守护进程并通知就绪（2 分钟超时自动退出）。
  */
 class LocalAdbPairingService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var mdns: LocalAdbMdns? = null
+    private var timeoutJob: Job? = null
     @Volatile private var discoveredPort: Int = 0
     @Volatile private var started = false
+    @Volatile private var mode: Int = MODE_NONE
+    @Volatile private var reconnecting = false
     @Volatile private var pairingSucceeded = false
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -43,8 +47,10 @@ class LocalAdbPairingService : Service() {
         when (intent?.action) {
             ACTION_STOP -> {
                 android.util.Log.i("MFLOAT", "PairingService ACTION_STOP")
+                timeoutJob?.cancel()
                 stopDiscovery()
                 cancelPromptNotification()
+                LocalShellEngine.autoReconnectWatching.value = false
                 if (LocalShellEngine.pairingPhase.value != LocalShellEngine.PairingPhase.READY) {
                     LocalShellEngine.pairingPhase.value = LocalShellEngine.PairingPhase.IDLE
                 }
@@ -65,13 +71,18 @@ class LocalAdbPairingService : Service() {
                     )
                     return START_NOT_STICKY
                 }
+                scheduleTimeout(PAIR_TIMEOUT_MS, "pairing submit timeout")
                 updateServiceNotif("正在配对并启动引擎…", "端口 127.0.0.1:$port")
                 scope.launch {
                     val res = LocalShellEngine.pairAndStart(applicationContext, port, code)
                     if (res.isSuccess) {
                         pairingSucceeded = true
+                        timeoutJob?.cancel()
                         stopDiscovery()
-                        showSuccessNotification()
+                        showSuccessNotification(
+                            title = "免确认装包已就绪",
+                            body = "本地服务已就绪，无线调试稍后自动关闭也不影响"
+                        )
                         stopForeground(STOP_FOREGROUND_REMOVE)
                         stopSelf()
                     } else {
@@ -86,22 +97,42 @@ class LocalAdbPairingService : Service() {
                 }
             }
 
-            else -> {
-                if (!started) {
+            ACTION_WATCH_RECONNECT -> {
+                pairingSucceeded = false
+                LocalShellEngine.autoReconnectWatching.value = true
+                if (!started || mode != MODE_WATCH_RECONNECT) {
                     started = true
-                    val ongoing = buildServiceNotification(
+                    mode = MODE_WATCH_RECONNECT
+                    reconnecting = false
+                    cancelPromptNotification()
+                    promoteForeground(
+                        "等待开启无线调试",
+                        "在系统设置中打开「无线调试」后将自动免密恢复"
+                    )
+                    startConnectDiscovery()
+                    scheduleTimeout(RECONNECT_TIMEOUT_MS, "auto-reconnect timeout")
+                } else if (mdns == null && !reconnecting) {
+                    startConnectDiscovery()
+                    scheduleTimeout(RECONNECT_TIMEOUT_MS, "auto-reconnect timeout")
+                }
+            }
+
+            else -> {
+                pairingSucceeded = false
+                LocalShellEngine.autoReconnectWatching.value = false
+                if (!started || mode != MODE_PAIR) {
+                    started = true
+                    mode = MODE_PAIR
+                    reconnecting = false
+                    promoteForeground(
                         "正在等待无线调试配对码",
                         "进入开发者选项开「无线调试」→「使用配对码配对」"
                     )
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        startForeground(NOTIF_ID, ongoing, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-                    } else {
-                        startForeground(NOTIF_ID, ongoing)
-                    }
                     LocalShellEngine.pairingPhase.value = LocalShellEngine.PairingPhase.SEARCHING
                     LocalShellEngine.pairingPort.intValue = 0
                     LocalShellEngine.pairingHint.value = "正在等待发现本机无线调试配对端口…"
                     startDiscovery()
+                    scheduleTimeout(PAIR_TIMEOUT_MS, "pairing discovery timeout")
                 } else {
                     if (discoveredPort in 1024..65535) {
                         showPromptNotification(
@@ -112,10 +143,37 @@ class LocalAdbPairingService : Service() {
                     } else if (mdns == null) {
                         startDiscovery()
                     }
+                    scheduleTimeout(PAIR_TIMEOUT_MS, "pairing discovery timeout")
                 }
             }
         }
         return START_NOT_STICKY
+    }
+
+    private fun promoteForeground(title: String, body: String) {
+        val ongoing = buildServiceNotification(title, body)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIF_ID, ongoing, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } else {
+            startForeground(NOTIF_ID, ongoing)
+        }
+    }
+
+    private fun scheduleTimeout(timeoutMs: Long, reason: String) {
+        timeoutJob?.cancel()
+        timeoutJob = scope.launch {
+            delay(timeoutMs)
+            android.util.Log.i("MFLOAT", "PairingService stop on $reason")
+            stopDiscovery()
+            cancelPromptNotification()
+            LocalShellEngine.autoReconnectWatching.value = false
+            if (mode == MODE_PAIR && LocalShellEngine.pairingPhase.value != LocalShellEngine.PairingPhase.READY) {
+                LocalShellEngine.pairingPhase.value = LocalShellEngine.PairingPhase.IDLE
+                LocalShellEngine.pairingHint.value = ""
+            }
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
     }
 
     private fun startDiscovery() {
@@ -125,6 +183,7 @@ class LocalAdbPairingService : Service() {
             if (port > 0) {
                 android.util.Log.i("MFLOAT", "PairingService discovered pairing port=$port")
                 discoveredPort = port
+                scheduleTimeout(PAIR_TIMEOUT_MS, "pairing port active timeout")
                 LocalShellEngine.pairingPort.intValue = port
                 LocalShellEngine.pairingPhase.value = LocalShellEngine.PairingPhase.PORT_FOUND
                 LocalShellEngine.pairingHint.value = "已发现配对端口 $port，请在通知栏点「输入配对码」填入 6 位数字"
@@ -146,13 +205,52 @@ class LocalAdbPairingService : Service() {
         }.also { it.start() }
     }
 
+    private fun startConnectDiscovery() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        stopDiscovery()
+        mdns = LocalAdbMdns(this, LocalAdbMdns.TLS_CONNECT) { port ->
+            if (port > 0 && !reconnecting && mode == MODE_WATCH_RECONNECT) {
+                reconnecting = true
+                android.util.Log.i("MFLOAT", "PairingService auto-reconnect discovered connect port=$port")
+                timeoutJob?.cancel()
+                stopDiscovery()
+                scope.launch {
+                    updateServiceNotif("正在免密恢复本地服务…", "端口 127.0.0.1:$port")
+                    val res = LocalShellEngine.reconnectAndStartDaemon(applicationContext, manualConnectPort = port)
+                    if (res.isSuccess) {
+                        pairingSucceeded = true
+                        LocalShellEngine.autoReconnectWatching.value = false
+                        showSuccessNotification(
+                            title = "免确认装包已恢复",
+                            body = "本地服务已就绪，无线调试稍后自动关闭也不影响"
+                        )
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                    } else {
+                        reconnecting = false
+                        val msg = res.exceptionOrNull()?.message ?: "恢复未成功，请确认已开启无线调试"
+                        android.util.Log.w("MFLOAT", "PairingService auto-reconnect failed: $msg")
+                        LocalShellEngine.pairingHint.value = msg
+                        updateServiceNotif("等待开启无线调试", msg.take(60))
+                        if (mode == MODE_WATCH_RECONNECT) {
+                            startConnectDiscovery()
+                            scheduleTimeout(RECONNECT_TIMEOUT_MS, "auto-reconnect retry timeout")
+                        }
+                    }
+                }
+            }
+        }.also { it.start() }
+    }
+
     private fun stopDiscovery() {
         mdns?.stop()
         mdns = null
     }
 
     override fun onDestroy() {
+        timeoutJob?.cancel()
         stopDiscovery()
+        LocalShellEngine.autoReconnectWatching.value = false
         if (!pairingSucceeded) cancelPromptNotification()
         scope.cancel()
         super.onDestroy()
@@ -268,12 +366,15 @@ class LocalAdbPairingService : Service() {
     }
 
     /** 用无 RemoteInput 的完成通知覆盖原通知，立即消除系统直回加载圈且不触发后台跳页拦截。 */
-    private fun showSuccessNotification() {
+    private fun showSuccessNotification(
+        title: String = "免确认装包已就绪",
+        body: String = "本地服务已就绪，无线调试稍后自动关闭也不影响",
+    ) {
         val nm = getSystemService(NotificationManager::class.java)
         val n = NotificationCompat.Builder(this, CH_PAIRING_PROMPT)
             .setSmallIcon(R.drawable.ic_stat)
-            .setContentTitle("免确认装包已就绪")
-            .setContentText("已启动本地引擎，可关闭无线调试，点此返回应用")
+            .setContentTitle(title)
+            .setContentText(body)
             .setContentIntent(buildOpenPairIntent())
             .setOnlyAlertOnce(true)
             .setOngoing(false)
@@ -293,15 +394,27 @@ class LocalAdbPairingService : Service() {
         private const val NOTIF_ID = 5202
         private const val PROMPT_NOTIF_ID = 5203
         private const val ACTION_START = "com.mtk.keyu.LOCAL_ADB_PAIR_START"
+        private const val ACTION_WATCH_RECONNECT = "com.mtk.keyu.LOCAL_ADB_WATCH_RECONNECT"
         private const val ACTION_SUBMIT_CODE = "com.mtk.keyu.LOCAL_ADB_PAIR_CODE"
         private const val ACTION_STOP = "com.mtk.keyu.LOCAL_ADB_PAIR_STOP"
         private const val EXTRA_PORT = "pair_port"
         private const val KEY_PAIR_CODE = "pairing_code"
+        private const val MODE_NONE = 0
+        private const val MODE_PAIR = 1
+        private const val MODE_WATCH_RECONNECT = 2
+        private const val PAIR_TIMEOUT_MS = 300_000L
+        private const val RECONNECT_TIMEOUT_MS = 120_000L
         const val EXTRA_OPEN_LOCAL_ENGINE = "open_local_engine"
 
         fun start(ctx: Context) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
             val i = Intent(ctx, LocalAdbPairingService::class.java).setAction(ACTION_START)
+            ctx.startForegroundService(i)
+        }
+
+        fun startAutoReconnect(ctx: Context) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+            val i = Intent(ctx, LocalAdbPairingService::class.java).setAction(ACTION_WATCH_RECONNECT)
             ctx.startForegroundService(i)
         }
 

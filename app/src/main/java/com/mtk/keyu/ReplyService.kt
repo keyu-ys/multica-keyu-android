@@ -49,6 +49,7 @@ class ReplyService : Service() {
         super.onCreate()
         android.util.Log.i("MFLOAT", "ReplyService onCreate")
         Notify.ensure(this)
+        LocalShellEngine.refreshStatusAsync(applicationContext)
         prefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
         AppState.hydrateMuted(prefs)
         api = Api(prefs)
@@ -453,6 +454,7 @@ class ReplyService : Service() {
     }
 
     private suspend fun tryAutoInstall(att: Att, sessionId: String, agentName: String) {
+        LocalShellEngine.ensureReadyBlocking(applicationContext)
         if (!Installer.canInstallOrEngine(this)) return
         runCatching {
             val file = File(cacheDir, "apks/${att.id}.apk")

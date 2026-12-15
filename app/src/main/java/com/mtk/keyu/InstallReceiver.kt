@@ -58,6 +58,16 @@ class InstallReceiver : BroadcastReceiver() {
                     }
                 }
                 Toast.makeText(ctx, "$label 已安装完成", Toast.LENGTH_SHORT).show()
+                if (
+                    pkg != ctx.packageName &&
+                    AppState.appInForeground &&
+                    LocalShellEngine.isPaired(ctx) &&
+                    !LocalShellEngine.isReadyCached() &&
+                    !LocalShellEngine.rebootHintShownThisProcess
+                ) {
+                    LocalShellEngine.rebootHintShownThisProcess = true
+                    AppState.showToast("安装完成 · 手机重启后可在设置中一步恢复免确认", MicroToastIcon.INFO)
+                }
                 if (!AppState.appInForeground && pkg.isNotEmpty()) {
                     Notify.ensure(ctx)
                     Notify.installDone(ctx, label, pkg)
