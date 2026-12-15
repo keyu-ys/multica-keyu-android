@@ -432,7 +432,7 @@ fun AnnotateUi(shotPath: String?, collage: CollageSession? = null, onClose: () -
                             Text(
                                 text = String.format(Locale.US, "%.1fs", frame.elapsedMs / 1000f),
                                 color = Color.White,
-                                fontSize = 8.5.sp
+                                fontSize = 10.sp
                             )
                         }
                     }

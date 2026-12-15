@@ -319,9 +319,10 @@ internal fun SpatialSessionDeckOverlay(
     }
 
     val p = spaceProgress.coerceIn(0f, 1f)
+    DarkStatusBarOverlayEffect(p > 0.25f)
     val sheetShape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
     val dragRatio = (handleDragY.value / sheetHeightPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
-    val scrimAlpha = (p * (1f - dragRatio) * 0.24f).coerceIn(0f, 0.24f)
+    val scrimAlpha = (p * (1f - dragRatio) * 0.22f).coerceIn(0f, 0.22f)
 
     Box(Modifier.fillMaxSize()) {
         // 上方 25% 微微退后的原聊天遮罩区：轻点任意处瞬间丝滑收起浮层
@@ -477,10 +478,10 @@ internal fun SpatialSessionDeckOverlay(
                 ) {
                     Box(
                         Modifier
-                            .width(34.dp)
-                            .height(3.5.dp)
+                            .width(36.dp)
+                            .height(4.dp)
                             .clip(RoundedCornerShape(2.dp))
-                            .background(Color(0xFFCFD4DF))
+                            .background(Brand.BorderStrong)
                     )
                     Spacer(Modifier.height(6.dp))
                     Row(
@@ -499,7 +500,7 @@ internal fun SpatialSessionDeckOverlay(
                         )
                         Text(
                             "全部 ›",
-                            fontSize = 12.5.sp,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
                             color = Brand.Muted,
                             modifier = Modifier
@@ -700,7 +701,7 @@ private fun SwipeableFeedSessionCard(
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             stripMentionProtocolForDisplay(session.title).ifEmpty { "新对话" },
-                            fontSize = 14.5.sp,
+                            fontSize = 14.sp,
                             fontWeight = if (isProminent) FontWeight.SemiBold else FontWeight.Medium,
                             color = Brand.Ink,
                             letterSpacing = (-0.15).sp,
@@ -713,7 +714,7 @@ private fun SwipeableFeedSessionCard(
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 "当前",
-                                fontSize = 10.5.sp,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = Brand.Navy,
                                 maxLines = 1,
@@ -747,7 +748,7 @@ private fun SwipeableFeedSessionCard(
                                 Text(
                                     timeLabel(session.updatedAt),
                                     style = TextStyle(
-                                        fontSize = 11.sp,
+                                        fontSize = 12.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = unreadTimeColor,
                                         fontFeatureSettings = "tnum",
@@ -759,8 +760,8 @@ private fun SwipeableFeedSessionCard(
                             Text(
                                 timeLabel(session.updatedAt),
                                 style = TextStyle(
-                                    fontSize = 11.sp,
-                                    color = if (isRunning) Color(0xFF7B8396) else Brand.Subtle,
+                                    fontSize = 12.sp,
+                                    color = Brand.Muted,
                                     fontFeatureSettings = "tnum",
                                     platformStyle = PlatformTextStyle(includeFontPadding = false)
                                 )
@@ -782,7 +783,7 @@ private fun SwipeableFeedSessionCard(
                             agentName,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
-                            color = Color(0xFF848B99),
+                            color = Brand.Muted,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
@@ -796,7 +797,7 @@ private fun SwipeableFeedSessionCard(
                                 "正在输入…",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = Color(0xFF2B4BE6),
+                                color = Brand.Navy,
                                 maxLines = 1,
                                 softWrap = false,
                                 style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
@@ -806,7 +807,7 @@ private fun SwipeableFeedSessionCard(
                                 Text(
                                     displaySnippet,
                                     fontSize = 12.sp,
-                                    color = Color(0xFF8C93A2),
+                                    color = Brand.Muted,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
@@ -817,15 +818,15 @@ private fun SwipeableFeedSessionCard(
                             Spacer(Modifier.width(4.dp))
                             Text(
                                 "·",
-                                fontSize = 11.5.sp,
-                                color = Color(0xFFC2C7D4),
+                                fontSize = 12.sp,
+                                color = Brand.Subtle,
                                 style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
                             )
                             Spacer(Modifier.width(4.dp))
                             Text(
                                 displaySnippet,
-                                fontSize = 12.5.sp,
-                                color = if (isProminent) Brand.InkSoft else Color(0xFF555C6B),
+                                fontSize = 13.sp,
+                                color = if (isProminent) Brand.InkSoft else Brand.Muted,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
@@ -896,10 +897,10 @@ private fun FeedMediaThumbnail(
             ) {
                 Text(
                     "$count 图",
-                    fontSize = 8.5.sp,
+                    fontSize = 10.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = Color.White,
-                    lineHeight = 10.sp
+                    lineHeight = 12.sp
                 )
             }
         }

@@ -322,7 +322,7 @@ fun ApkActionSheetDialog(
         Box(
             Modifier
                 .fillMaxSize()
-                .background(Color(0x3D0C0D10))
+                .background(Brand.Scrim)
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                     cancelActiveTask(showToast = false)
                     onDismiss()
@@ -345,7 +345,7 @@ fun ApkActionSheetDialog(
                         .width(36.dp)
                         .height(4.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFFD0D4E0))
+                        .background(Brand.BorderStrong)
                 )
                 Spacer(Modifier.height(4.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -353,8 +353,8 @@ fun ApkActionSheetDialog(
                         Modifier
                             .size(38.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFFEEF1F8))
-                            .border(0.5.dp, Color(0x0E141822), RoundedCornerShape(10.dp)),
+                            .background(Brand.LavenderSoft)
+                            .border(0.5.dp, Brand.Hairline, RoundedCornerShape(10.dp)),
                         contentAlignment = Alignment.Center
                     ) {
                         if (iconBitmap != null) {
@@ -372,7 +372,8 @@ fun ApkActionSheetDialog(
                     Column(Modifier.weight(1f)) {
                         Text(
                             title,
-                            fontSize = 15.sp,
+                            fontSize = 16.sp,
+                            lineHeight = 22.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = Brand.Ink,
                             maxLines = 1,
@@ -381,21 +382,26 @@ fun ApkActionSheetDialog(
                         if (metaLine.isNotBlank()) {
                             Text(
                                 metaLine,
-                                fontSize = 12.sp,
+                                style = BrandType.CaptionNum,
                                 color = Brand.Muted,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
-                    IconButton(
-                        onClick = {
-                            cancelActiveTask(showToast = false)
-                            onDismiss()
-                        },
-                        modifier = Modifier.size(32.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(Brand.Surface)
+                            .clickable {
+                                cancelActiveTask(showToast = false)
+                                onDismiss()
+                            },
+                        contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Default.Close, "关闭", tint = Brand.Muted, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.Close, "关闭", tint = Brand.Muted, modifier = Modifier.size(16.dp))
                     }
                 }
 

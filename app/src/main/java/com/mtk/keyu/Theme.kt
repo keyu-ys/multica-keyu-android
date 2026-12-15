@@ -21,6 +21,7 @@ import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.Typography
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -38,6 +39,8 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
@@ -51,21 +54,31 @@ import androidx.compose.ui.window.PopupProperties
 import kotlinx.coroutines.channels.Channel
 import kotlin.math.roundToInt
 
-/** 极客单色克制色系：墨黑 + 纯白 + 冷中性灰，搭配冷雾冰瓷（#E8EEFD～#F4F6FC）与深靛瓷釉（#1A2347～#2D3F82）统一语义层次。 */
+/** 素纸微霜两层语义色板：素白纸面 + 炭墨黑字 + AA 达标冷石板灰，搭配冷雾冰瓷与深靛瓷釉统一全站语义层次。 */
 object Brand {
     val Ink = Color(0xFF12141C)
     val InkSoft = Color(0xFF282C38)
     val Lavender = Color(0xFFB2BEE2)
     val LavenderSoft = Color(0xFFF1F3FA)
     val Navy = Color(0xFF1B2550)
-    val Muted = Color(0xFF7B818E)
-    val Subtle = Color(0xFFA6ACBA)
+    val IndigoAccent = Color(0xFF2D3F82)
+    val IndigoSoft = Color(0xFF6E82BF) // 白底 3.74:1：柔和状态微点（区别于未读 Navy）
+    val Muted = Color(0xFF626877)      // 白底 5.58:1 / 灰底 5.17:1：AA 达标辅助可读文字
+    val Subtle = Color(0xFF868D9E)     // 白底 3.32:1 / 灰底 3.08:1：仅限占位符、装饰箭头与弱态图标
     val Surface = Color(0xFFF5F6F8)
     val SurfaceAlt = Color(0xFFF6F6F9)
     val Border = Color(0xFFECEEF4)
+    val BorderStrong = Color(0xFFD0D5E2)
+    val Scrim = Color(0x380C0F18)      // 全站统一单层冷墨遮罩（约 22%）
     val Success = Color(0xFF1E8E5A)
     val SuccessSoft = Color(0xFFEDF7F2)
+    val SuccessText = Color(0xFF157449) // 白底 5.79:1 / 浅绿底 5.29:1
     val Danger = Color(0xFFD63B30)
+    val DangerSoft = Color(0xFFFCECEB)
+    val DangerText = Color(0xFFBD2D23)  // 白底 5.89:1 / 浅红底 5.15:1
+    val Warning = Color(0xFFD97706)
+    val WarningSoft = Color(0xFFFFFBEB)
+    val WarningText = Color(0xFFA65604) // 白底 5.31:1 / 浅黄底 5.12:1
 
     // 精修质感与冰瓷同源语义色
     val CanvasChat = Color(0xFFFDFDFE)
@@ -105,6 +118,50 @@ object Brand {
     val PrimaryActionSpot = Color(0x361A2347)
 }
 
+/**
+ * 全站 9 档整数基准字号 + 3 档有效字重（Normal / Medium / SemiBold）+ 等宽数字（tnum）排版规范。
+ * 保持系统原生无衬线渲染（零包体积增量），统一跨页面视觉节奏。
+ */
+object BrandType {
+    val Display = TextStyle(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold)
+    val PageTitle = TextStyle(fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold)
+    val SheetTitle = TextStyle(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold)
+    val BodyReading = TextStyle(fontSize = 15.sp, lineHeight = 23.sp, fontWeight = FontWeight.Normal)
+    val ListTitle = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
+    val ListTitleStrong = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold)
+    val BodyCompact = TextStyle(fontSize = 13.sp, lineHeight = 19.sp, fontWeight = FontWeight.Normal)
+    val BodyCompactNum = BodyCompact.copy(fontFeatureSettings = "tnum")
+    val Caption = TextStyle(fontSize = 12.sp, lineHeight = 17.sp, fontWeight = FontWeight.Normal)
+    val CaptionMedium = Caption.copy(fontWeight = FontWeight.Medium)
+    val CaptionNum = Caption.copy(fontFeatureSettings = "tnum")
+    val MicroBadge = TextStyle(fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.Medium)
+    val TinyCode = TextStyle(
+        fontSize = 10.sp,
+        lineHeight = 12.sp,
+        fontWeight = FontWeight.SemiBold,
+        fontFamily = FontFamily.Monospace,
+    )
+    val InlineCode = TextStyle(
+        fontSize = 13.sp,
+        fontFamily = FontFamily.Monospace,
+    )
+}
+
+fun TextStyle.tnum(): TextStyle = copy(fontFeatureSettings = "tnum")
+
+val BrandTypography = Typography(
+    headlineSmall = BrandType.Display,
+    titleLarge = BrandType.PageTitle,
+    titleMedium = BrandType.SheetTitle,
+    titleSmall = BrandType.ListTitle,
+    bodyLarge = BrandType.BodyReading,
+    bodyMedium = BrandType.ListTitle.copy(fontWeight = FontWeight.Normal),
+    bodySmall = BrandType.BodyCompact,
+    labelLarge = BrandType.ListTitle,
+    labelMedium = BrandType.CaptionMedium,
+    labelSmall = BrandType.MicroBadge,
+)
+
 /** 清晰高对比的文本选中样式：冷靛浅底 + 深靛水滴手柄，与全站素纸微霜体系一致。 */
 private val BrandSelectionColors = TextSelectionColors(
     handleColor = Brand.Navy,
@@ -114,7 +171,7 @@ private val BrandSelectionColors = TextSelectionColors(
 @Composable
 fun BrandTheme(hostInAppLinks: Boolean = false, content: @Composable () -> Unit) = MaterialTheme(
     colorScheme = lightColorScheme(
-        primary = Brand.Ink,
+        primary = Brand.Navy,
         onPrimary = Color.White,
         secondary = Brand.Navy,
         secondaryContainer = Brand.LavenderSoft,
@@ -124,7 +181,8 @@ fun BrandTheme(hostInAppLinks: Boolean = false, content: @Composable () -> Unit)
         surfaceVariant = Brand.Surface,
         outline = Brand.Border,
         error = Brand.Danger,
-    )
+    ),
+    typography = BrandTypography,
 ) {
     val toolbarProvider = remember { OpaqueTextContextMenuProvider() }
     var anchorCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }

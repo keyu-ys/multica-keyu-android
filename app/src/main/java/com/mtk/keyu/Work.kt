@@ -1564,7 +1564,7 @@ private fun InboxGroupActionSheet(
         sheetState = sheetState,
         style = LiquidGlassSheetStyle.FLOATING_ISLAND,
     ) {
-        ActionSheetBody(title) {
+        ActionSheetBody(title = title, heading = "工作操作", onClose = onDismiss) {
             if (canShare) {
                 ActionRow("分享", onClick = onShare) { AppIcons.ShareOut(it, ROW_ICON) }
             }
@@ -2059,7 +2059,7 @@ private fun WorkOwnerSectionHeader(
                     MiniIndigoSpinner(10.dp)
                     Spacer(Modifier.width(6.dp))
                 } else if (hasInProgress) {
-                    Box(Modifier.size(5.5.dp).clip(CircleShape).background(Brand.Lavender))
+                    Box(Modifier.size(5.5.dp).clip(CircleShape).background(Brand.IndigoSoft))
                     Spacer(Modifier.width(6.dp))
                 }
                 if (unreadCount > 0) {
@@ -2070,7 +2070,7 @@ private fun WorkOwnerSectionHeader(
             Text(
                 "${section.groups.size}",
                 fontSize = 12.sp,
-                color = Brand.Subtle,
+                color = Brand.Muted,
                 style = TextStyle(platformStyle = noFontPad, fontFeatureSettings = "tnum")
             )
             Spacer(Modifier.width(4.dp))
@@ -2374,13 +2374,17 @@ internal fun InboxCard(
                         if (isCurrent) {
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                "· 当前",
+                                "当前",
                                 fontSize = 11.sp,
                                 color = Brand.Navy,
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                                 softWrap = false,
-                                style = TextStyle(platformStyle = noFontPad)
+                                style = TextStyle(platformStyle = noFontPad),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(Brand.LavenderSoft)
+                                    .padding(horizontal = 5.dp, vertical = 1.5.dp)
                             )
                         } else if (mine) {
                             Spacer(Modifier.width(6.dp))
@@ -2388,7 +2392,7 @@ internal fun InboxCard(
                                 "我发起",
                                 fontSize = 11.sp,
                                 lineHeight = 14.sp,
-                                color = Brand.Subtle,
+                                color = Brand.Muted,
                                 maxLines = 1,
                                 softWrap = false,
                                 style = TextStyle(platformStyle = noFontPad)
@@ -2397,15 +2401,15 @@ internal fun InboxCard(
                     }
                     if (!agentWorking && showInProgress) {
                         Spacer(Modifier.width(6.dp))
-                        Box(Modifier.size(6.dp).background(Brand.Lavender, CircleShape))
+                        Box(Modifier.size(6.dp).background(Brand.IndigoSoft, CircleShape))
                     }
                     Spacer(Modifier.width(8.dp))
                     Text(
                         timeLabel(displayTime),
-                        fontSize = 11.5.sp,
+                        fontSize = 12.sp,
                         lineHeight = 16.sp,
                         fontWeight = if (unread) FontWeight.Medium else FontWeight.Normal,
-                        color = if (unread && !muted) Brand.Navy else Brand.Subtle,
+                        color = if (unread && !muted) Brand.Navy else Brand.Muted,
                         maxLines = 1,
                         softWrap = false,
                         style = TextStyle(platformStyle = noFontPad, fontFeatureSettings = "tnum")
@@ -2424,8 +2428,8 @@ internal fun InboxCard(
                         Spacer(Modifier.width(6.dp))
                         Text(
                             statusText,
-                            fontSize = 12.5.sp,
-                            lineHeight = 17.5.sp,
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
                             fontWeight = FontWeight.Medium,
                             color = Brand.Navy,
                             maxLines = 1,
@@ -2445,13 +2449,13 @@ internal fun InboxCard(
                             Box(
                                 Modifier
                                     .clip(CircleShape)
-                                    .background(if (highlightReview) Color(0xFFECEFFA) else Brand.AgentBadgeBg)
+                                    .background(if (highlightReview) Brand.LavenderSoft else Brand.AgentBadgeBg)
                                     .padding(horizontal = 7.dp, vertical = 2.dp)
                             ) {
                                 Text(
                                     pillLabel,
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
                                     color = if (highlightReview) Brand.Navy else Brand.AgentBadgeFg,
                                     maxLines = 1,
                                     softWrap = false,
@@ -3807,13 +3811,16 @@ fun IssueScreen(
                                     }
                                 } else {
                                   Column(Modifier.fillMaxWidth()) {
-                                    // 弱化系统状态类记录：不抢焦点（任务初始目标与分享内容已统一归口至流首「任务源头卡」）
+                                    // 弱化系统状态类记录：清晰可读但不抢正文焦点（任务初始目标与分享内容已统一归口至流首「任务源头卡」）
                                     Text(
                                         "${WorkText.activityText(e)} · ${timeLabel(e.createdAt)}",
-                                        fontSize = 10.5.sp,
-                                        color = Color(0xFFB4B9C5),
+                                        style = TextStyle(
+                                            fontSize = 11.sp,
+                                            color = Brand.Muted,
+                                            fontFeatureSettings = "tnum"
+                                        ),
                                         textAlign = TextAlign.Center,
-                                        modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp)
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
                                     )
                                   }
                                 }
@@ -5268,15 +5275,16 @@ private fun IssueRightDrawer(
                     Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("任务信息", fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, color = Brand.Ink, modifier = Modifier.weight(1f))
+                    Text("任务信息", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Brand.Ink, modifier = Modifier.weight(1f))
                     if (iss != null && iss.identifier.isNotEmpty()) {
                         Text(
                             iss.identifier,
-                            fontSize = 11.5.sp,
-                            color = Brand.Subtle,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Brand.Muted,
                             style = TextStyle(fontFeatureSettings = "tnum")
                         )
-                        Spacer(Modifier.width(4.dp))
+                        Spacer(Modifier.width(6.dp))
                     }
                     IconButton(onClick = onDismiss, modifier = Modifier.size(34.dp)) {
                         Icon(Icons.Default.Close, "关闭", tint = Brand.Muted, modifier = Modifier.size(18.dp))
@@ -5315,12 +5323,12 @@ private fun IssueRightDrawer(
                         }
 
                         fun statusDotColor(st: String): Color = when (st) {
-                            "todo", "backlog" -> Color(0xFF9AA1B2)
+                            "todo", "backlog" -> Brand.Subtle
                             "in_progress" -> Brand.Navy
-                            "in_review" -> Color(0xFF2D438A)
-                            "blocked" -> Color(0xFFD97706)
+                            "in_review" -> Brand.IndigoAccent
+                            "blocked" -> Brand.Warning
                             "done" -> Brand.Success
-                            "cancelled" -> Color(0xFFB4B9C6)
+                            "cancelled" -> Brand.BorderStrong
                             else -> Brand.Muted
                         }
 
@@ -5815,9 +5823,9 @@ private fun IssueRightDrawer(
                                                     cClosed -> {
                                                         Text(
                                                             if (c.status == "cancelled") "已取消" else "已完成",
-                                                            fontSize = 10.8.sp,
+                                                            fontSize = 11.sp,
                                                             fontWeight = FontWeight.Medium,
-                                                            color = Brand.Subtle,
+                                                            color = Brand.Muted,
                                                             style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
                                                         )
                                                         Spacer(Modifier.width(4.dp))
@@ -5835,7 +5843,7 @@ private fun IssueRightDrawer(
                                                             AppIcons.Check(Brand.Navy, 10.5.dp)
                                                             Text(
                                                                 "结单",
-                                                                fontSize = 10.8.sp,
+                                                                fontSize = 11.sp,
                                                                 fontWeight = FontWeight.SemiBold,
                                                                 color = Brand.Navy,
                                                                 style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
@@ -5932,7 +5940,7 @@ private fun CommentItem(
         if (parent != null) {
             Text(
                 "↪ 回复 ${WorkText.actorName(parent.actorType, parent.actorId, parent.actorName)}：${Notify.cleanSummary(parent.content, false, 0)}",
-                fontSize = 11.sp, color = Brand.Subtle, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                fontSize = 12.sp, color = Brand.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(bottom = 4.dp)
             )
         }
@@ -6008,8 +6016,8 @@ private fun CommentItem(
                 }
                 Text(
                     if (sendingHint) "发送中…" else timeLabel(e.createdAt),
-                    fontSize = 10.5.sp,
-                    color = if (sendingHint) Brand.Navy else Brand.Subtle,
+                    fontSize = 11.sp,
+                    color = if (sendingHint) Brand.Navy else Brand.Muted,
                     style = TextStyle(fontFeatureSettings = "tnum"),
                     modifier = Modifier.padding(top = 3.dp, end = 4.dp)
                 )
@@ -6066,8 +6074,8 @@ private fun CommentItem(
                     Spacer(Modifier.weight(1f))
                     Text(
                         timeLabel(e.createdAt),
-                        fontSize = 10.5.sp,
-                        color = Brand.Subtle,
+                        fontSize = 11.sp,
+                        color = Brand.Muted,
                         style = TextStyle(fontFeatureSettings = "tnum")
                     )
                 }
@@ -6135,8 +6143,8 @@ private fun CommentItem(
                         Spacer(Modifier.width(6.dp))
                         Text(
                             timeLabel(e.createdAt),
-                            fontSize = 10.5.sp,
-                            color = Brand.Subtle,
+                            fontSize = 11.sp,
+                            color = Brand.Muted,
                             style = TextStyle(fontFeatureSettings = "tnum")
                         )
                     }
@@ -6366,7 +6374,7 @@ private fun InAppShareSheet(
                 .padding(horizontal = 18.dp)
                 .padding(bottom = 18.dp)
         ) {
-            Text("分享", fontSize = 16.5.sp, fontWeight = FontWeight.SemiBold, color = Brand.Ink)
+            SheetHeaderBar(title = "分享", onClose = { if (!sending) onDismiss() })
             Spacer(Modifier.height(12.dp))
 
             // 分享内容预览卡片
@@ -6374,14 +6382,14 @@ private fun InAppShareSheet(
                 Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(11.dp))
-                    .background(Color(0xFFF6F7FA))
+                    .background(Brand.Surface)
                     .padding(horizontal = 12.dp, vertical = 9.dp)
             ) {
                 if (comment != null && issueTitle.isNotEmpty()) {
                     Text(
                         issueTitle,
-                        fontSize = 11.sp,
-                        color = Brand.Subtle,
+                        fontSize = 12.sp,
+                        color = Brand.Muted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -6402,8 +6410,8 @@ private fun InAppShareSheet(
             // 选择同事（头像优先，可多选）
             Text(
                 if (selectedIds.isEmpty()) "同事" else "同事 · ${selectedIds.size}",
-                fontSize = 11.5.sp,
-                color = Brand.Subtle,
+                style = BrandType.CaptionNum,
+                color = Brand.Muted,
                 fontWeight = FontWeight.Medium
             )
             Spacer(Modifier.height(8.dp))
@@ -6468,7 +6476,7 @@ private fun InAppShareSheet(
                 Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(13.dp))
-                    .background(if (canSend) Brand.Ink else Color(0xFFD6DAE2))
+                    .background(if (canSend) Brand.Navy else Brand.PrimaryActionDisabled)
                     .clickable(enabled = canSend) {
                         sending = true
                         errorMsg = ""
@@ -6702,7 +6710,7 @@ fun ShareCollabSheet(
                         Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(Brand.Ink)
+                            .background(Brand.Navy)
                             .clickable { onOpenCreatedIssue(iss) }
                             .padding(vertical = 11.dp),
                         contentAlignment = Alignment.Center
@@ -6711,14 +6719,14 @@ fun ShareCollabSheet(
                     }
                 }
             } else {
-                Text("分享", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = Brand.Ink)
+                SheetHeaderBar(title = "分享", onClose = { if (!creating) onDismiss() })
 
                 if (members.isNotEmpty()) {
                     Spacer(Modifier.height(12.dp))
                     Text(
                         if (invitedIds.isEmpty()) "同事" else "同事 · ${invitedIds.size}",
-                        fontSize = 11.5.sp,
-                        color = Brand.Subtle,
+                        style = BrandType.CaptionNum,
+                        color = Brand.Muted,
                         fontWeight = FontWeight.Medium
                     )
                     Spacer(Modifier.height(8.dp))
@@ -6748,7 +6756,7 @@ fun ShareCollabSheet(
                 }
 
                 Spacer(Modifier.height(12.dp))
-                Text("主题", fontSize = 11.5.sp, color = Brand.Subtle, fontWeight = FontWeight.Medium)
+                Text("主题", fontSize = 12.sp, color = Brand.Muted, fontWeight = FontWeight.Medium)
                 Spacer(Modifier.height(5.dp))
                 Box(
                     Modifier
@@ -6798,7 +6806,7 @@ fun ShareCollabSheet(
                     Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(13.dp))
-                        .background(if (canCreate) Brand.Ink else Color(0xFFD6DAE2))
+                        .background(if (canCreate) Brand.Navy else Brand.PrimaryActionDisabled)
                         .clickable(enabled = canCreate) {
                             creating = true
                             errorMsg = ""
@@ -7288,7 +7296,7 @@ private fun FreeTextSelectSheet(
     ) {
         Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 18.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("长按拖选所需文本", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = Brand.Ink, modifier = Modifier.weight(1f))
+                Text("长按拖选所需文本", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Brand.Ink, modifier = Modifier.weight(1f))
                 Text(
                     "完成",
                     fontSize = 13.sp,
@@ -7427,12 +7435,12 @@ private fun TaskOriginStreamCard(
 
     val curSt = iss.status.ifEmpty { "todo" }
     val dotColor = when (curSt) {
-        "todo", "backlog" -> Color(0xFF9AA1B2)
+        "todo", "backlog" -> Brand.Subtle
         "in_progress" -> Brand.Navy
-        "in_review" -> Color(0xFF2D438A)
-        "blocked" -> Color(0xFFD97706)
+        "in_review" -> Brand.IndigoAccent
+        "blocked" -> Brand.Warning
         "done" -> Brand.Success
-        "cancelled" -> Color(0xFFB4B9C6)
+        "cancelled" -> Brand.BorderStrong
         else -> Brand.Muted
     }
     val creatorLabel = remember(iss.creatorType, iss.creatorId) {
@@ -7476,24 +7484,24 @@ private fun TaskOriginStreamCard(
             Spacer(Modifier.width(6.dp))
             Text(
                 if (iss.isChatShare) "任务源头 · 分享内容" else "任务目标",
-                fontSize = 11.5.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = Brand.Navy,
                 style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
             )
             Text(
                 " · ${WorkText.statusLabel(curSt, iss.statusName)}",
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
-                color = if (curSt == "in_review") Color(0xFF2D438A) else Brand.Muted,
+                color = if (curSt == "in_review") Brand.IndigoAccent else Brand.Muted,
                 style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
             )
             Spacer(Modifier.weight(1f))
             if (creatorLabel.isNotEmpty()) {
                 Text(
                     creatorLabel,
-                    fontSize = 10.5.sp,
-                    color = Brand.Subtle,
+                    fontSize = 11.sp,
+                    color = Brand.Muted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
@@ -7573,6 +7581,7 @@ private fun ActiveWorkDeckOverlay(
     onSelectWork: (InboxGroup) -> Unit,
 ) {
     val p = progress.coerceIn(0f, 1f)
+    DarkStatusBarOverlayEffect(p > 0.25f)
     val density = LocalDensity.current
     val listState = rememberLazyListState()
     val topoVer = WorkCache.topologyVersion.intValue
@@ -7714,7 +7723,7 @@ private fun ActiveWorkDeckOverlay(
                         .width(36.dp)
                         .height(4.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFFD0D4E0))
+                        .background(Brand.BorderStrong)
                 )
                 Spacer(Modifier.height(10.dp))
                 Row(

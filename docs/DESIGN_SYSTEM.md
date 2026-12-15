@@ -30,18 +30,20 @@
 | | `LavenderSoft` | `#F1F3FA` | 轻芯片底色、默认复制/工具浅冷底、次级态微亮 |
 | | `Border` / `Hairline` | `#ECEEF4` / `#0E14182C` | 细发丝分割线与 `0.65dp` 轻边界 |
 | **文字阶梯** | `Ink` / `InkSoft` | `#12141C` / `#282C38` | 标题与阅读正文（高对比冷炭黑） |
-| | `Muted` / `Subtle` | `#7B818E` / `#A6ACBA` | 时间（配等宽数字 `tnum`）、副标、常态次要操作 |
+| | `Muted` / `Subtle` | `#626877` / `#868D9E` | `Muted`（白底 5.58:1 AA 达标）用于时间（配 `tnum`）、副标、设置状态值、引用与系统动态；`Subtle`（3.32:1）仅限占位符、装饰箭头与弱退让图标 |
 | **微霜材质与角色分层** | `liquidGlassUserBubble` | `#F6F7F9 → #EFF1F5` + 喷砂微粒 | 我方消息气泡：中性喷砂磨砂玻璃（无色偏、顶部纯白倒角反光 + 底部内厚暗带 + 中性柔影） |
 | | `BubbleHumanBg` | `#F3F5FA` | 真人同事消息气泡（同源冷雾浅灰哑面 + `0x12181E3E` 细边，禁用薄荷绿/杂色） |
 | | `HumanBadgeBg / Fg` | `#ECEFF5` / `#555D70` | 「同事」微标（冷中性石板灰） |
 | | `AgentBadgeBg / Fg` | `#EEF1FA` / `#3A4674` | 「智能体 / 支线 / 结单」微标（浅冷雾底 + 冷靛字） |
-| **深靛点睛锚点** | `Navy` | `#1B2550` | 核心品牌深靛：未读点、`MiniIndigoSpinner`、激活态、已复制态 |
+| **深靛点睛锚点** | `Navy` / `IndigoAccent` / `IndigoSoft` | `#1B2550` / `#2D3F82` / `#6E82BF` | 全站唯一主交互激活色：未读点、Switch 开启轨道、弹窗主按钮、勾选圆钮、`MiniIndigoSpinner`、已复制态；`IndigoSoft`（3.74:1）作列表柔和状态微点 |
 | | `PrimaryActionStart → End` | `#1A2347 → #2D3F82` | 主发送圆钮、`ModeChip` 选中态、待决策选项选中态 |
 | | `PrimaryActionDisabled` | `#D4DCF0` | 发送禁用态柔冷底 |
-| | `Lavender` | `#B2BEE2` | 暗色浮层冷靛光点、轻辅助饰色 |
-| | `AtPillBg` / `AtPillFg` | `#E7EEFE` / `#1B2550` | `PillText` 自绘真圆角胶囊：`@提及`（7dp）、任务编号（6dp）、行内代码（5dp `#EDF0F7`） |
-| | `BrandSelectionColors` | `#3370FF` / `#3D3370FF` | 长按选词的通透亮蓝手柄与选区 |
-| **语义微点色** | `Success` / `Danger` | `#1E8E5A` / `#D63B30` | 仅用于极小节点在线点/完成态微点，以及真实报错、阻塞失败微点与不可逆危险项 |
+| | `Lavender` / `Scrim` | `#B2BEE2` / `0x380C0F18` | 暗色浮层冷靛光点；全站统一单层冷墨遮罩（禁止与 Dialog 默认 dim 叠加） |
+| | `AtPillBg` / `AtPillFg` | `#E7EEFE` / `#1B2550` | `PillText` 自绘真圆角胶囊：`@提及`（7dp）、任务编号（6dp）、行内代码（5dp `#EDF0F7`，`13.sp` Monospace） |
+| | `BrandSelectionColors` | `Navy` / `Navy 22%` | 长按选词的深靛水滴手柄与冷靛选区 |
+| **语义微点与文字色** | `Success` / `SuccessText` | `#1E8E5A` / `#157449` | 在线/完成微点用原色；白/浅底文字用深阶（≥5.2:1 AA） |
+| | `Danger` / `DangerText` | `#D63B30` / `#BD2D23` | 危险图标/边框用原色；高危文字操作用深阶（≥5.1:1 AA） |
+| | `Warning` / `WarningText` | `#D97706` / `#A65604` | 阻塞微点用原色；提示文字用深阶（≥5.1:1 AA） |
 
 > **一句话材质与色调指南**：主面守住**素纸**，气泡与局部载体靠**中性微霜材质与厚度**分层，交互焦点用 **`Brand.Navy` + `LavenderSoft` + 墨黑 `#181B24` + 纯白** 点睛；绝不给大面积背板铺模糊，绝不引入薄荷绿/暖紫等离群杂色。
 

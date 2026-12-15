@@ -1043,17 +1043,19 @@ fun UrlFileCard(
             val (badgeBg, badgeFg) = fileBadgeColors(previewKind)
             Box(
                 Modifier
-                    .size(32.dp)
+                    .size(34.dp)
                     .clip(RoundedCornerShape(9.dp))
                     .background(badgeBg)
                     .border(0.6.dp, Color(0x12141822), RoundedCornerShape(9.dp)),
                 contentAlignment = Alignment.Center
             ) {
+                val badgeTxt = fileBadgeText(displayName, previewKind)
                 Text(
-                    fileBadgeText(displayName, previewKind),
-                    fontSize = 9.5.sp,
+                    badgeTxt,
+                    fontSize = 10.sp,
+                    letterSpacing = if (badgeTxt.length >= 4) (-0.4).sp else 0.sp,
                     fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.SemiBold,
                     color = badgeFg,
                     maxLines = 1
                 )
@@ -1227,7 +1229,7 @@ fun FileActionSheetDialog(
         Box(
             Modifier
                 .fillMaxSize()
-                .background(Color(0x3D0C0D10))
+                .background(Brand.Scrim)
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onDismiss() },
             contentAlignment = Alignment.BottomCenter
         ) {
@@ -1247,7 +1249,7 @@ fun FileActionSheetDialog(
                         .width(36.dp)
                         .height(4.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFFD0D4E0))
+                        .background(Brand.BorderStrong)
                 )
                 Spacer(Modifier.height(4.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1255,13 +1257,13 @@ fun FileActionSheetDialog(
                         Modifier.size(38.dp).clip(RoundedCornerShape(10.dp)).background(badgeBg),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(fileBadgeText(displayName, kind), fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = badgeFg)
+                        Text(fileBadgeText(displayName, kind), fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = badgeFg)
                     }
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(displayName, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Brand.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(displayName, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Brand.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (sizeStr.isNotEmpty()) {
-                            Text(sizeStr, fontSize = 12.sp, color = Brand.Muted)
+                            Text(sizeStr, style = BrandType.CaptionNum, color = Brand.Muted)
                         }
                     }
                     IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
@@ -1577,10 +1579,11 @@ fun InAppLinkHost() {
                 onDismissRequest = { InAppLinkRouter.dismiss() },
                 properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
             ) {
+                LightDialogSystemBars()
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .background(Color(0x44000000))
+                        .background(Brand.Scrim)
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                             InAppLinkRouter.dismiss()
                         },
@@ -1589,14 +1592,14 @@ fun InAppLinkHost() {
                     Column(
                         Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
+                            .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
                             .background(Color.White)
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                             .navigationBarsPadding()
                             .padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 22.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Box(Modifier.width(36.dp).height(4.dp).clip(CircleShape).background(Color(0xFFDFE2E9)))
+                        Box(Modifier.width(36.dp).height(4.dp).clip(CircleShape).background(Brand.BorderStrong))
                         Spacer(Modifier.height(12.dp))
                         AudioCard(api = api, url = t.url, name = t.name, autoPlay = true, modifier = Modifier.fillMaxWidth())
                     }
@@ -1608,10 +1611,11 @@ fun InAppLinkHost() {
                 onDismissRequest = { InAppLinkRouter.dismiss() },
                 properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
             ) {
+                LightDialogSystemBars()
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .background(Color(0x44000000))
+                        .background(Brand.Scrim)
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                             InAppLinkRouter.dismiss()
                         },
@@ -1620,14 +1624,14 @@ fun InAppLinkHost() {
                     Column(
                         Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
+                            .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
                             .background(Color.White)
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                             .navigationBarsPadding()
                             .padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 22.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Box(Modifier.width(36.dp).height(4.dp).clip(CircleShape).background(Color(0xFFDFE2E9)))
+                        Box(Modifier.width(36.dp).height(4.dp).clip(CircleShape).background(Brand.BorderStrong))
                         Spacer(Modifier.height(10.dp))
                         UrlApkCard(
                             api = api,
@@ -1646,10 +1650,11 @@ fun InAppLinkHost() {
                 onDismissRequest = { InAppLinkRouter.dismiss() },
                 properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
             ) {
+                LightDialogSystemBars()
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .background(Color(0x44000000))
+                        .background(Brand.Scrim)
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                             InAppLinkRouter.dismiss()
                         },
@@ -1658,14 +1663,14 @@ fun InAppLinkHost() {
                     Column(
                         Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
+                            .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
                             .background(Color.White)
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                             .navigationBarsPadding()
                             .padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 22.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Box(Modifier.width(36.dp).height(4.dp).clip(CircleShape).background(Color(0xFFDFE2E9)))
+                        Box(Modifier.width(36.dp).height(4.dp).clip(CircleShape).background(Brand.BorderStrong))
                         Spacer(Modifier.height(10.dp))
                         PgyerApkCard(
                             api = api,
@@ -1700,8 +1705,9 @@ fun InAppLinkHost() {
                     onDismissRequest = { InAppLinkRouter.dismiss() },
                     properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
                 ) {
+                    LightDialogSystemBars()
                     Box(
-                        Modifier.fillMaxSize().background(Color(0x44000000)),
+                        Modifier.fillMaxSize().background(Brand.Scrim),
                         contentAlignment = Alignment.Center
                     ) {
                         Column(
@@ -2536,7 +2542,7 @@ fun InAppBrowserDialog(
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .background(Color(0x44000000))
+                        .background(Brand.Scrim)
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                             dlApkSheet = null
                         },
@@ -2545,14 +2551,14 @@ fun InAppBrowserDialog(
                     Column(
                         Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
+                            .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
                             .background(Color.White)
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                             .navigationBarsPadding()
                             .padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 22.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Box(Modifier.width(36.dp).height(4.dp).clip(CircleShape).background(Color(0xFFDFE2E9)))
+                        Box(Modifier.width(36.dp).height(4.dp).clip(CircleShape).background(Brand.BorderStrong))
                         Spacer(Modifier.height(10.dp))
                         UrlApkCard(
                             api = api,
@@ -2586,7 +2592,7 @@ fun InAppBrowserDialog(
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .background(Color(0x44000000))
+                        .background(Brand.Scrim)
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                             dlAudioOverlay = null
                         },
@@ -2706,7 +2712,7 @@ private fun BrowserDownloadDock(
                     Modifier
                         .weight(1.2f)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(Brand.Ink)
+                        .background(Brand.Navy)
                         .clickable {
                             if (!Installer.openFile(ctx, f, state.mime)) {
                                 AppState.showToast("没有可打开此文件的应用", MicroToastIcon.INFO)

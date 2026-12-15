@@ -130,7 +130,7 @@ internal fun ModelPickerSheet(
                 Column(Modifier.weight(1f)) {
                     Text(
                         "选择模型",
-                        fontSize = 17.sp,
+                        fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Brand.Ink,
                         style = TextStyle(platformStyle = noFontPad)
@@ -149,7 +149,7 @@ internal fun ModelPickerSheet(
                         color = Brand.Muted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        style = TextStyle(platformStyle = noFontPad)
+                        style = TextStyle(fontFeatureSettings = "tnum", platformStyle = noFontPad)
                     )
                 }
                 if (canRefresh) {
@@ -345,7 +345,7 @@ internal fun ModelPickerSheet(
                                     color = Color.White,
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(10.dp))
-                                        .background(Brand.Ink)
+                                        .background(Brand.Navy)
                                         .clickable {
                                             view.tickHaptic()
                                             onSelectModel(customText.trim())
@@ -394,7 +394,7 @@ private fun WideModelOptionRow(
                     Spacer(Modifier.width(7.dp))
                     Text(
                         badge,
-                        fontSize = 10.5.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Medium,
                         color = Brand.Muted,
                         maxLines = 1,
@@ -409,8 +409,8 @@ private fun WideModelOptionRow(
                 Spacer(Modifier.height(2.dp))
                 Text(
                     subtitle,
-                    fontSize = 11.5.sp,
-                    color = Brand.Subtle,
+                    fontSize = 12.sp,
+                    color = Brand.Muted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -422,7 +422,7 @@ private fun WideModelOptionRow(
                 Modifier
                     .size(19.dp)
                     .clip(CircleShape)
-                    .background(Brand.Ink),
+                    .background(Brand.Navy),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(Icons.Default.Check, null, tint = Color.White, modifier = Modifier.size(12.dp))
@@ -431,7 +431,7 @@ private fun WideModelOptionRow(
             Box(
                 Modifier
                     .size(19.dp)
-                    .border(1.2.dp, Color(0xFFCFD4DF), CircleShape)
+                    .border(1.2.dp, Brand.BorderStrong, CircleShape)
             )
         }
     }
@@ -497,7 +497,7 @@ internal fun MemberMultiPickerSheet(
                 Column(Modifier.weight(1f)) {
                     Text(
                         "指定可调用成员",
-                        fontSize = 17.sp,
+                        fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Brand.Ink,
                         style = TextStyle(platformStyle = noFontPad)
@@ -507,7 +507,7 @@ internal fun MemberMultiPickerSheet(
                         if (selected.isEmpty()) "选择允许调用该智能体的同事" else "已选 ${selected.size} 位同事",
                         fontSize = 12.sp,
                         color = Brand.Muted,
-                        style = TextStyle(platformStyle = noFontPad)
+                        style = TextStyle(fontFeatureSettings = "tnum", platformStyle = noFontPad)
                     )
                 }
                 Box(
@@ -623,7 +623,7 @@ internal fun MemberMultiPickerSheet(
                 Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(13.dp))
-                    .background(Brand.Ink)
+                    .background(Brand.Navy)
                     .clickable {
                         view.tickHaptic()
                         onConfirm(selected)
@@ -633,8 +633,7 @@ internal fun MemberMultiPickerSheet(
             ) {
                 Text(
                     if (selected.isEmpty()) "确定（暂未选人）" else "确定（已选 ${selected.size} 人）",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    style = BrandType.ListTitleStrong.tnum(),
                     color = Color.White
                 )
             }

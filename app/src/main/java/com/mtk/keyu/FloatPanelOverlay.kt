@@ -488,7 +488,7 @@ private fun FloatHubContent(
                                                         Spacer(Modifier.width(5.dp))
                                                         Text(
                                                             if (ownerName.isNotEmpty()) "$ownerName 共享" else "共享",
-                                                            fontSize = 9.5.sp,
+                                                            fontSize = 10.sp,
                                                             color = Color(0xFFA0A8BC),
                                                             modifier = Modifier
                                                                 .clip(RoundedCornerShape(4.dp))
@@ -1686,9 +1686,9 @@ private fun SheetSwitchRow(title: String, checked: Boolean, onChange: (Boolean) 
             onCheckedChange = onChange,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = Color.White,
-                checkedTrackColor = Brand.Ink,
+                checkedTrackColor = Brand.Navy,
                 uncheckedThumbColor = Color.White,
-                uncheckedTrackColor = Color(0xFFD8DCE4),
+                uncheckedTrackColor = Brand.BorderStrong,
                 uncheckedBorderColor = Color.Transparent
             )
         )

@@ -419,16 +419,48 @@ fun GalleryViewer(api: Api, items: List<MediaRef>, start: Int, onDismiss: () -> 
                 ZoomPage(api, items[page], onZoomChange = { if (page == pager.currentPage) zoomed = it }, onTap = onDismiss)
             }
 
-            // 顶栏：页码、文件名与关闭按钮
+            // 顶栏：页码、文件名与关闭按钮（三段深渐变保护幕 + 轻文字阴影，确保浅色/纯白截图上文件名依然清晰锐利）
             Row(
                 Modifier.fillMaxWidth()
-                    .background(Brush.verticalGradient(listOf(Color(0xCC000000), Color(0x00000000))))
-                    .statusBarsPadding().padding(start = 16.dp, end = 14.dp, top = 10.dp, bottom = 22.dp),
+                    .background(
+                        Brush.verticalGradient(
+                            0.00f to Color(0xE00A0C12),
+                            0.68f to Color(0x9A0A0C12),
+                            1.00f to Color(0x000A0C12)
+                        )
+                    )
+                    .statusBarsPadding().padding(start = 16.dp, end = 14.dp, top = 10.dp, bottom = 26.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(Modifier.weight(1f)) {
-                    if (items.size > 1) Text("${pager.currentPage + 1} / ${items.size}", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                    Text(items[pager.currentPage].name, color = Color(0xFFBFC5D2), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val textShadow = androidx.compose.ui.graphics.Shadow(
+                    color = Color(0xB8000000),
+                    offset = androidx.compose.ui.geometry.Offset(0f, 1.5f),
+                    blurRadius = 4f
+                )
+                Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                    if (items.size > 1) {
+                        Text(
+                            "${pager.currentPage + 1} / ${items.size}",
+                            style = androidx.compose.ui.text.TextStyle(
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = "tnum",
+                                shadow = textShadow
+                            )
+                        )
+                    }
+                    Text(
+                        items[pager.currentPage].name,
+                        style = androidx.compose.ui.text.TextStyle(
+                            color = Color.White.copy(alpha = 0.92f),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            shadow = textShadow
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp).clip(CircleShape).background(Color(0xD91A1D24))) {
                     Icon(Icons.Default.Close, "关闭", tint = Color.White, modifier = Modifier.size(20.dp))

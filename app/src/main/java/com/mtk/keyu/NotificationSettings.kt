@@ -67,7 +67,7 @@ fun NotificationSettingsScreen(
         }
     }
 
-    Column(Modifier.fillMaxSize().background(Color(0xFFF6F7FA))) {
+    Column(Modifier.fillMaxSize().background(Brand.CanvasWork)) {
         Row(
             Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 6.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -77,7 +77,7 @@ fun NotificationSettingsScreen(
             }
             Text(
                 "通知与提醒",
-                fontSize = 17.5.sp,
+                fontSize = 17.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = Brand.Ink,
                 modifier = Modifier.weight(1f)
@@ -187,14 +187,14 @@ fun NotificationSettingsScreen(
                     RowLead { AppIcons.Bell(Brand.Navy, ROW_ICON) }
                     Text(
                         "3 秒后发送测试通知",
-                        fontSize = 14.5.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
                         color = Brand.Ink,
                         modifier = Modifier.weight(1f)
                     )
                     Text(
                         if (countdown > 0) "${countdown}s…" else "发送",
-                        fontSize = 13.5.sp,
+                        style = BrandType.BodyCompactNum,
                         fontWeight = FontWeight.Medium,
                         color = if (countdown > 0) Brand.Muted else Brand.Navy
                     )
@@ -225,7 +225,7 @@ private fun SystemReachRow(
         RowLead(icon)
         Text(
             title,
-            fontSize = 14.5.sp,
+            fontSize = 14.sp,
             fontWeight = FontWeight.Medium,
             color = Brand.Ink,
             modifier = Modifier.weight(1f)
@@ -234,11 +234,7 @@ private fun SystemReachRow(
             status,
             fontSize = 13.sp,
             fontWeight = if (highlight) FontWeight.Medium else FontWeight.Normal,
-            color = when {
-                highlight -> Brand.Navy
-                showChevron -> Brand.Muted
-                else -> Brand.Subtle
-            }
+            color = if (highlight) Brand.Navy else Brand.Muted
         )
         if (showChevron) {
             Spacer(Modifier.width(2.dp))

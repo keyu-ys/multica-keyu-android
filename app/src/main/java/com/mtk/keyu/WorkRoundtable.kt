@@ -1842,9 +1842,9 @@ private fun SplitModeHandleBar(
             Spacer(Modifier.width(6.dp))
             Text(
                 if (expandedReading) "展开全景泳道" else "展开精读",
-                fontSize = 10.sp,
+                fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
-                color = Brand.Subtle,
+                color = Brand.Muted,
                 style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
             )
         }
@@ -2344,8 +2344,8 @@ private fun OriginGoalCrownCard(
                 ) {
                     Text(
                         "${origin.dialogueCount} 条讨论",
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
                         color = Brand.Navy,
                         style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false), fontFeatureSettings = "tnum")
                     )
@@ -2355,7 +2355,7 @@ private fun OriginGoalCrownCard(
             if (isSelected) {
                 Text(
                     "进入总单",
-                    fontSize = 10.8.sp,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = OpticalCobalt,
                     style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
@@ -2369,8 +2369,8 @@ private fun OriginGoalCrownCard(
         Spacer(Modifier.height(5.dp))
         Text(
             origin.dispatchAsk,
-            fontSize = 12.3.sp,
-            lineHeight = 17.6.sp,
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
             color = Brand.InkSoft,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
@@ -2391,7 +2391,7 @@ private fun OriginGoalCrownCard(
                 val verb = if (origin.isQueued) "排队待处理" else "正在处理"
                 Text(
                     "$runWho · $verb",
-                    fontSize = 11.2.sp,
+                    fontSize = 11.sp,
                     lineHeight = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = Brand.Navy,
@@ -2405,7 +2405,7 @@ private fun OriginGoalCrownCard(
             Spacer(Modifier.height(4.dp))
             Text(
                 "最新：${origin.latestCommentPreview}",
-                fontSize = 11.5.sp,
+                fontSize = 12.sp,
                 lineHeight = 16.sp,
                 fontWeight = FontWeight.Medium,
                 color = Brand.Navy,
@@ -2699,7 +2699,7 @@ private fun PorcelainSwimlanePod(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     node.shortTitle,
-                    fontSize = 11.8.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = Brand.Ink,
                     maxLines = 1,
@@ -2715,14 +2715,14 @@ private fun PorcelainSwimlanePod(
                     Box(
                         Modifier
                             .clip(RoundedCornerShape(4.dp))
-                            .background(Color(0xFFEEF1F7))
+                            .background(Brand.LavenderSoft)
                             .padding(horizontal = 4.dp, vertical = 1.dp)
                     ) {
                         Text(
                             "当前",
-                            fontSize = 8.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Brand.Muted,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Brand.Navy,
                             style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
                         )
                     }
@@ -2784,7 +2784,7 @@ private fun SubBranchSinglePod(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     node.shortTitle,
-                    fontSize = 10.8.sp,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = Brand.Ink,
                     maxLines = 1,
@@ -2868,7 +2868,7 @@ private fun SubBranchMiniPod(
             Spacer(Modifier.height(2.5.dp))
             Text(
                 node.shortTitle,
-                fontSize = 9.8.sp,
+                fontSize = 10.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = Brand.Ink,
                 maxLines = 1,
@@ -2890,7 +2890,7 @@ private fun NodeMicroStatusRow(
     spinAngle: Float,
     compact: Boolean = false,
 ) {
-    val fontSize = if (compact) 8.8.sp else 9.8.sp
+    val fontSize = if (compact) 10.sp else 11.sp
     val who = node.shortActorName
     val subCnt = node.subNodes.size
 
@@ -2948,7 +2948,7 @@ private fun NodeMicroStatusRow(
                 Text(
                     if (compact) "$who 待命" else "$who · 待接棒",
                     fontSize = fontSize,
-                    color = Brand.Subtle,
+                    color = Brand.Muted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
@@ -3093,7 +3093,7 @@ private fun CausalityFocusLensSection(
                             AppIcons.Check(OpticalCobalt, 11.5.dp)
                             Text(
                                 "结单",
-                                fontSize = 11.2.sp,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = OpticalCobalt,
                                 style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
@@ -3187,7 +3187,7 @@ private fun CausalityRow(
             label,
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
-            color = if (highlight) OpticalCobalt else Brand.Subtle,
+            color = if (highlight) OpticalCobalt else Brand.Muted,
             modifier = Modifier.width(34.dp).padding(top = 2.dp),
             style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
         )
@@ -3202,16 +3202,16 @@ private fun CausalityRow(
                         Box(
                             Modifier
                                 .clip(RoundedCornerShape(5.dp))
-                                .background(Color(0xFFF2F5FC))
+                                .background(Brand.LavenderSoft)
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         ) {
                             Text(
                                 chip,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
                                 color = Brand.Navy,
                                 maxLines = 1,
-                                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                                style = TextStyle(fontFeatureSettings = "tnum", platformStyle = PlatformTextStyle(includeFontPadding = false))
                             )
                         }
                     }
@@ -3219,8 +3219,8 @@ private fun CausalityRow(
             }
             Text(
                 content,
-                fontSize = 13.4.sp,
-                lineHeight = 19.2.sp,
+                fontSize = 13.sp,
+                lineHeight = 19.sp,
                 fontWeight = if (highlight) FontWeight.Medium else FontWeight.Normal,
                 color = if (highlight) Brand.Ink else Brand.InkSoft,
                 maxLines = maxLines,
@@ -3260,7 +3260,7 @@ private fun FocusWhisperCapsule(
             Modifier
                 .size(34.dp)
                 .clip(CircleShape)
-                .background(Brand.Ink),
+                .background(Brand.Navy),
             contentAlignment = Alignment.Center
         ) {
             Image(

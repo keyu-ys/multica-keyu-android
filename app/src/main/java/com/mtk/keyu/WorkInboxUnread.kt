@@ -1028,21 +1028,10 @@ internal fun SnoozePickerSheet(
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 22.dp)
         ) {
-            Text(
-                "稍后提醒",
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = Brand.Ink,
-                style = TextStyle(platformStyle = noFontPad)
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                title.ifEmpty { "到点自动回到未读；期间被 @ 或阻塞会提前弹回" },
-                fontSize = 12.sp,
-                color = Brand.Muted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = TextStyle(platformStyle = noFontPad)
+            SheetHeaderBar(
+                title = "稍后提醒",
+                subtitle = title.ifEmpty { "到点自动回到未读；期间被 @ 或阻塞会提前弹回" },
+                onClose = onDismiss
             )
             Spacer(Modifier.height(14.dp))
             presets.forEachIndexed { idx, p ->
@@ -1066,7 +1055,7 @@ internal fun SnoozePickerSheet(
                     )
                     Text(
                         p.detail,
-                        fontSize = 12.5.sp,
+                        fontSize = 13.sp,
                         color = Brand.Muted,
                         style = TextStyle(platformStyle = noFontPad, fontFeatureSettings = "tnum")
                     )
@@ -1096,7 +1085,7 @@ internal fun UnreadItemActionSheet(
         sheetState = sheetState,
         style = LiquidGlassSheetStyle.FLOATING_ISLAND,
     ) {
-        ActionSheetBody(title) {
+        ActionSheetBody(title = title, heading = "未读处理", onClose = onDismiss) {
             ActionRow("标为已读", onClick = onMarkRead) { AppIcons.CheckCircle(it, ROW_ICON) }
             if (canSnooze) {
                 ActionRow("稍后提醒", onClick = onSnooze) { AppIcons.Clock(it, ROW_ICON) }

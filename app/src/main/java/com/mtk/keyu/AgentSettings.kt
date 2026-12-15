@@ -703,13 +703,13 @@ fun AgentSettingsSheet(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 RowLead { AppIcons.ServerLink(Brand.InkSoft, ROW_ICON) }
-                                Text("服务商", fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = Brand.Ink)
+                                Text("服务商", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Brand.Ink)
                                 Spacer(Modifier.width(10.dp))
                                 val host = originRuntime?.hostLabel.orEmpty()
                                 Text(
                                     host,
-                                    fontSize = 11.5.sp,
-                                    color = Brand.Subtle,
+                                    fontSize = 12.sp,
+                                    color = Brand.Muted,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     textAlign = androidx.compose.ui.text.style.TextAlign.End,
@@ -766,7 +766,7 @@ fun AgentSettingsSheet(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         RowLead { AppIcons.Sliders(Brand.InkSoft, ROW_ICON) }
-                        Text("模型", fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = Brand.Ink, maxLines = 1, softWrap = false)
+                        Text("模型", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Brand.Ink, maxLines = 1, softWrap = false)
                         Spacer(Modifier.width(10.dp))
                         if (loadingCatalog && catalogModels.isEmpty()) {
                             CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.6.dp, color = Brand.Navy)
@@ -778,7 +778,7 @@ fun AgentSettingsSheet(
                         ) {
                             Text(
                                 selectedModelDisplay.first,
-                                fontSize = 13.5.sp,
+                                fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = Brand.Navy,
                                 maxLines = 2,
@@ -788,8 +788,8 @@ fun AgentSettingsSheet(
                             if (selectedModelDisplay.second.isNotEmpty()) {
                                 Text(
                                     selectedModelDisplay.second,
-                                    fontSize = 11.sp,
-                                    color = Brand.Subtle,
+                                    fontSize = 12.sp,
+                                    color = Brand.Muted,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     textAlign = androidx.compose.ui.text.style.TextAlign.End
@@ -897,12 +897,12 @@ fun AgentSettingsSheet(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             RowLead { AppIcons.DocLines(Brand.InkSoft, ROW_ICON) }
-                            Text("系统提示词", fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = Brand.Ink, modifier = Modifier.weight(1f))
+                            Text("系统提示词", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Brand.Ink, modifier = Modifier.weight(1f))
                             if (hasPrompt) {
-                                Text("查看全文", fontSize = 12.5.sp, color = Brand.Navy, fontWeight = FontWeight.Medium)
+                                Text("查看全文", fontSize = 13.sp, color = Brand.Navy, fontWeight = FontWeight.Medium)
                                 AppIcons.ChevronRight(Brand.Navy, 15.dp)
                             } else {
-                                Text("未配置", fontSize = 12.5.sp, color = Brand.Subtle)
+                                Text("未配置", fontSize = 13.sp, color = Brand.Muted)
                             }
                         }
                         if (hasPrompt) {
@@ -1153,7 +1153,7 @@ fun AgentSettingsSheet(
                         Row(
                             Modifier
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(if (saving) Color(0xFF444955) else Brand.Ink)
+                                .background(if (saving) Brand.Navy.copy(alpha = 0.72f) else Brand.Navy)
                                 .clickable(enabled = !saving && isDirty) { applyChanges() }
                                 .padding(horizontal = 16.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1164,7 +1164,7 @@ fun AgentSettingsSheet(
                             }
                             Text(
                                 if (saving) "保存中…" else "应用更改",
-                                fontSize = 13.5.sp,
+                                fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = Color.White
                             )
@@ -1255,64 +1255,79 @@ private fun PromptReaderDialog(
                 .background(Color.White)
                 .systemBarsPadding()
         ) {
-            Row(
+            Column(
                 Modifier
                     .fillMaxWidth()
                     .padding(start = 16.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Column(Modifier.weight(1f)) {
-                    Text("系统提示词", fontSize = 16.5.sp, fontWeight = FontWeight.SemiBold, color = Brand.Ink)
-                    Text("$agentName · ${prompt.length} 字", fontSize = 12.sp, color = Brand.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
                 Row(
-                    Modifier
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(Brand.Surface)
-                        .padding(2.dp),
+                    Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    listOf(false to "预览", true to "源码").forEach { (isSrc, label) ->
-                        val on = showSource == isSrc
-                        Text(
-                            label,
-                            fontSize = 11.5.sp,
-                            fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (on) Brand.Ink else Brand.Muted,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(7.dp))
-                                .background(if (on) Color.White else Color.Transparent)
-                                .clickable { showSource = isSrc }
-                                .padding(horizontal = 9.dp, vertical = 4.dp)
-                        )
+                    Text("系统提示词", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Brand.Ink, modifier = Modifier.weight(1f))
+                    Box(
+                        Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(Brand.Surface)
+                            .clickable(onClick = onDismiss),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Default.Close, "关闭", tint = Brand.Muted, modifier = Modifier.size(16.dp))
                     }
                 }
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    if (copied) "已复制" else "复制",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = if (copied) Color.White else Brand.Navy,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(if (copied) Brand.Navy else Brand.LavenderSoft)
-                        .clickable {
-                            (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
-                                .setPrimaryClip(ClipData.newPlainText("instructions", prompt))
-                            copied = true
-                        }
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                )
-                Spacer(Modifier.width(6.dp))
-                Box(
-                    Modifier
-                        .size(30.dp)
-                        .clip(CircleShape)
-                        .background(Brand.Surface)
-                        .clickable(onClick = onDismiss),
-                    contentAlignment = Alignment.Center
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Default.Close, "关闭", tint = Brand.Muted, modifier = Modifier.size(16.dp))
+                    Text(
+                        "$agentName · ${prompt.length} 字",
+                        style = BrandType.CaptionNum,
+                        color = Brand.Muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Row(
+                        Modifier
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(Brand.Surface)
+                            .padding(2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        listOf(false to "预览", true to "源码").forEach { (isSrc, label) ->
+                            val on = showSource == isSrc
+                            Text(
+                                label,
+                                fontSize = 12.sp,
+                                fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (on) Brand.Ink else Brand.Muted,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(if (on) Color.White else Color.Transparent)
+                                    .clickable { showSource = isSrc }
+                                    .padding(horizontal = 9.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        if (copied) "已复制" else "复制",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (copied) Color.White else Brand.Navy,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(if (copied) Brand.Navy else Brand.LavenderSoft)
+                            .clickable {
+                                (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                                    .setPrimaryClip(ClipData.newPlainText("instructions", prompt))
+                                copied = true
+                            }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
                 }
             }
             HorizontalDivider(color = Brand.Border, thickness = 0.5.dp)

@@ -9,6 +9,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.Icon
@@ -120,38 +121,93 @@ fun ActionRow(
     onClick: () -> Unit,
     icon: @Composable (tint: Color) -> Unit,
 ) {
-    val tint = if (danger) Brand.Danger else Brand.Ink
+    val tint = if (danger) Brand.DangerText else Brand.Ink
     Row(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xFFF6F7FA))
+            .background(Brand.Surface)
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 15.dp),
+            .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(Modifier.size(ROW_ICON), contentAlignment = Alignment.Center) { icon(tint) }
         Spacer(Modifier.width(ROW_GAP))
-        Text(label, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = tint)
+        Text(label, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = tint)
     }
 }
 
-/** 底部操作卡：标题行 + 若干 [ActionRow]，行距统一。 */
+/** 全站统一底部抽屉头部：16sp SemiBold 主标题 + 可选 12sp Muted 副标题 + 右侧圆底关闭钮或自定义操作。 */
 @Composable
-fun ActionSheetBody(title: String, content: @Composable ColumnScope.() -> Unit) {
+fun SheetHeaderBar(
+    title: String,
+    subtitle: String = "",
+    onClose: (() -> Unit)? = null,
+    trailing: (@Composable RowScope.() -> Unit)? = null,
+) {
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                title,
+                fontSize = 16.sp,
+                lineHeight = 22.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Brand.Ink,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+            )
+            if (subtitle.isNotEmpty()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    subtitle,
+                    style = BrandType.CaptionNum,
+                    color = Brand.Muted,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (trailing != null) {
+            Spacer(Modifier.width(8.dp))
+            trailing()
+        }
+        if (onClose != null) {
+            Spacer(Modifier.width(8.dp))
+            Box(
+                Modifier
+                    .size(30.dp)
+                    .clip(androidx.compose.foundation.shape.CircleShape)
+                    .background(Brand.Surface)
+                    .clickable(onClick = onClose),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Default.Close, "关闭", tint = Brand.Muted, modifier = Modifier.size(16.dp))
+            }
+        }
+    }
+}
+
+/** 底部操作卡：统一主标题 + 对象副标题 + 若干 [ActionRow]，行距统一。 */
+@Composable
+fun ActionSheetBody(
+    title: String,
+    heading: String = "操作选项",
+    onClose: (() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     Column(
         Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 18.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Text(
-            title,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Medium,
-            color = Brand.Muted,
-            maxLines = 1,
-            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-            modifier = Modifier.padding(bottom = 4.dp)
+        SheetHeaderBar(
+            title = heading,
+            subtitle = title,
+            onClose = onClose
         )
+        Spacer(Modifier.height(2.dp))
         content()
     }
 }
@@ -164,17 +220,39 @@ fun RowLead(icon: @Composable () -> Unit) {
 }
 
 /**
- * 白底全屏 Dialog 内调用：把状态栏/导航栏图标切成深色。
- * Dialog 有独立窗口，不继承 Activity 的浅色系统栏设置，否则时间、电量是白字落在白底上看不见。
+ * 白底全屏 Dialog 内调用：把状态栏/导航栏图标切成深色，并按需清零系统默认 dimAmount，避免与自定义遮罩叠成双层死黑。
  */
 @Composable
-fun LightDialogSystemBars() {
+fun LightDialogSystemBars(clearDim: Boolean = true) {
     val view = androidx.compose.ui.platform.LocalView.current
     androidx.compose.runtime.SideEffect {
         val window = (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window ?: return@SideEffect
+        if (clearDim) {
+            window.setDimAmount(0f)
+        }
         androidx.core.view.WindowCompat.getInsetsController(window, view).apply {
             isAppearanceLightStatusBars = true
             isAppearanceLightNavigationBars = true
+        }
+    }
+}
+
+/**
+ * 暗顶幕浮层展开期间临时将状态栏文字/图标切为浅色（白色），收起或销毁时自动恢复深色图标，防止顶部黑幕压住黑字状态栏。
+ */
+@Composable
+fun DarkStatusBarOverlayEffect(active: Boolean) {
+    val view = androidx.compose.ui.platform.LocalView.current
+    androidx.compose.runtime.DisposableEffect(view, active) {
+        val window = (view.context as? android.app.Activity)?.window
+        val controller = window?.let { androidx.core.view.WindowCompat.getInsetsController(it, view) }
+        if (active) {
+            controller?.isAppearanceLightStatusBars = false
+        }
+        onDispose {
+            if (active) {
+                controller?.isAppearanceLightStatusBars = true
+            }
         }
     }
 }

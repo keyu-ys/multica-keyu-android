@@ -698,8 +698,8 @@ fun RuntimeQuotaScreen(
                 if (currentMachine == null) {
                     Text(
                         "额度",
-                        fontSize = 16.5.sp,
-                        fontWeight = FontWeight.Bold,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
                         color = Brand.Ink,
                     )
                     Spacer(Modifier.size(48.dp))
@@ -719,12 +719,12 @@ fun RuntimeQuotaScreen(
                             Modifier
                                 .size(6.5.dp)
                                 .clip(CircleShape)
-                                .background(if (currentMachine.online) Brand.Success else Color(0xFFB8BFC9))
+                                .background(if (currentMachine.online) Brand.Success else Brand.BorderStrong)
                         )
                         Text(
                             currentMachine.name,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.SemiBold,
                             color = Brand.Ink,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -733,17 +733,17 @@ fun RuntimeQuotaScreen(
                         if (followedMachines.size > 1) {
                             Text(
                                 "${followedMachines.size}台",
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color(0xFF6E778D),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Brand.Muted,
                                 modifier = Modifier
                                     .clip(CircleShape)
-                                    .background(Color(0xFFEEF1F8))
+                                    .background(Brand.LavenderSoft)
                                     .padding(horizontal = 6.dp, vertical = 1.5.dp),
-                                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                                style = TextStyle(fontFeatureSettings = "tnum", platformStyle = PlatformTextStyle(includeFontPadding = false))
                             )
                         }
-                        Text("▾", fontSize = 11.sp, color = Color(0xFF8A92A6))
+                        Text("▾", fontSize = 12.sp, color = Brand.Muted)
                     }
 
                     IconButton(
@@ -1713,27 +1713,11 @@ private fun FollowedMachineSheet(
                 .verticalScroll(rememberScrollState())
                 .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp)
         ) {
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text("关注的运行机", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Brand.Ink)
-                Box(
-                    Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFFF2F4F9))
-                        .clickable(onClick = onDismiss),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Default.Close, "关闭", tint = Brand.Muted, modifier = Modifier.size(15.dp))
-                }
-            }
+            SheetHeaderBar(title = "关注的运行机", onClose = onDismiss)
             Spacer(Modifier.height(10.dp))
 
             if (followed.isNotEmpty()) {
-                Text("已关注（点选切换）", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF8A92A6))
+                Text("已关注（点选切换）", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Brand.Muted)
                 Spacer(Modifier.height(6.dp))
                 followed.forEach { m ->
                     val isCur = m.machineKey == activeMachineKey
@@ -1742,7 +1726,7 @@ private fun FollowedMachineSheet(
                             .fillMaxWidth()
                             .padding(bottom = 7.dp)
                             .clip(RoundedCornerShape(14.dp))
-                            .background(if (isCur) Color(0xFFEDF1FC) else Color(0xFFF7F8FC))
+                            .background(if (isCur) Brand.LavenderSoft else Brand.Surface)
                             .then(if (isCur) Modifier.border(1.dp, Color(0xFFC8D5F8), RoundedCornerShape(14.dp)) else Modifier)
                             .clickable { onSelectMachine(m) }
                             .padding(horizontal = 12.dp, vertical = 11.dp),
@@ -1755,12 +1739,12 @@ private fun FollowedMachineSheet(
                                     Modifier
                                         .size(6.5.dp)
                                         .clip(CircleShape)
-                                        .background(if (m.online) Brand.Success else Color(0xFFB8BFC9))
+                                        .background(if (m.online) Brand.Success else Brand.BorderStrong)
                                 )
                                 Text(m.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Brand.Ink)
                             }
                             Spacer(Modifier.height(2.dp))
-                            Text(m.summary, fontSize = 11.sp, color = Color(0xFF848C9F), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(m.summary, fontSize = 12.sp, color = Brand.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         Box(
                             Modifier
@@ -1769,7 +1753,7 @@ private fun FollowedMachineSheet(
                                 .clickable { onRemoveMachine(m) }
                                 .padding(horizontal = 11.dp, vertical = 6.dp)
                         ) {
-                            Text("移除", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF5C657B))
+                            Text("移除", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Brand.Muted)
                         }
                     }
                 }
@@ -1777,7 +1761,7 @@ private fun FollowedMachineSheet(
 
             if (available.isNotEmpty()) {
                 Spacer(Modifier.height(4.dp))
-                Text("可添加", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF8A92A6))
+                Text("可添加", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Brand.Muted)
                 Spacer(Modifier.height(6.dp))
                 available.forEach { m ->
                     Row(

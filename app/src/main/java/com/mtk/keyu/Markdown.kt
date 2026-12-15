@@ -1046,7 +1046,7 @@ internal fun inline(
             }
             g[4].isNotEmpty() -> {
                 val startIdx = length
-                withStyle(SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 13.5.sp, color = Brand.Navy)) {
+                withStyle(SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = Brand.Navy)) {
                     append("\u202F${g[4]}\u202F")
                 }
                 addStringAnnotation(PILL_BG_TAG, "code", startIdx, length)

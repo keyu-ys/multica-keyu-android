@@ -1409,8 +1409,8 @@ internal fun PaperCreaseRow(
                 Text(
                     "· $metaLabel",
                     style = TextStyle(
-                        fontSize = 11.5.sp,
-                        color = Brand.Subtle,
+                        fontSize = 12.sp,
+                        color = Brand.Muted,
                         fontFeatureSettings = "tnum",
                     ),
                     maxLines = 1,
@@ -1874,12 +1874,12 @@ internal fun TaskOriginDetailSheet(
 
     val curSt = iss.status.ifEmpty { "todo" }
     val dotColor = when (curSt) {
-        "todo", "backlog" -> Color(0xFF9AA1B2)
+        "todo", "backlog" -> Brand.Subtle
         "in_progress" -> Brand.Navy
-        "in_review" -> Color(0xFF2D438A)
-        "blocked" -> Color(0xFFD97706)
+        "in_review" -> Brand.IndigoAccent
+        "blocked" -> Brand.Warning
         "done" -> Brand.Success
-        "cancelled" -> Color(0xFFB4B9C6)
+        "cancelled" -> Brand.BorderStrong
         else -> Brand.Muted
     }
     val creatorLabel = remember(iss.creatorType, iss.creatorId) {
@@ -1911,22 +1911,22 @@ internal fun TaskOriginDetailSheet(
                 Spacer(Modifier.width(6.dp))
                 Text(
                     if (iss.isChatShare) "任务源头 · 分享内容" else "任务目标",
-                    fontSize = 11.5.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = Brand.Navy,
                 )
                 Text(
                     " · ${WorkText.statusLabel(curSt, iss.statusName)}",
-                    fontSize = 11.5.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
-                    color = if (curSt == "in_review") Color(0xFF2D438A) else Brand.Muted,
+                    color = if (curSt == "in_review") Brand.IndigoAccent else Brand.Muted,
                 )
                 Spacer(Modifier.weight(1f))
                 if (creatorLabel.isNotEmpty()) {
                     Text(
                         creatorLabel,
-                        fontSize = 11.sp,
-                        color = Brand.Subtle,
+                        fontSize = 12.sp,
+                        color = Brand.Muted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1937,9 +1937,9 @@ internal fun TaskOriginDetailSheet(
                 Text(
                     iss.title,
                     fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.SemiBold,
                     color = Brand.Ink,
-                    lineHeight = 22.5.sp,
+                    lineHeight = 22.sp,
                 )
             }
             Spacer(Modifier.height(14.dp))

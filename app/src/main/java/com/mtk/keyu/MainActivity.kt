@@ -1684,7 +1684,7 @@ fun ChatHome(
                     ) {
                         Image(painterResource(R.drawable.logo), "Multica", Modifier.size(30.dp).clip(RoundedCornerShape(8.dp)))
                         Spacer(Modifier.width(10.dp))
-                        Text("Multica", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Brand.Ink, modifier = Modifier.weight(1f))
+                        Text("Multica", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = Brand.Ink, modifier = Modifier.weight(1f))
                         val quotaLow = remember(drawer.targetValue, AppState.runtimesVersion.intValue) {
                             QuotaPrefs.hasLowCachedQuota(prefs, scopeKey)
                         }
@@ -1765,7 +1765,7 @@ fun ChatHome(
                                             stripMentionProtocolForDisplay(s.title).ifEmpty { "新对话" },
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
-                                            fontSize = 14.5.sp,
+                                            fontSize = 14.sp,
                                             color = if (sel) Brand.Navy else Brand.Ink,
                                             fontWeight = if ((s.unread && !isTyping) || sel) FontWeight.SemiBold else FontWeight.Medium,
                                             modifier = Modifier.weight(1f)
@@ -1777,8 +1777,8 @@ fun ChatHome(
                                         Spacer(Modifier.width(6.dp))
                                         Text(
                                             timeLabel(s.updatedAt),
-                                            fontSize = 11.5.sp,
-                                            color = Brand.Subtle
+                                            style = BrandType.CaptionNum,
+                                            color = Brand.Muted
                                         )
                                     }
                                     Spacer(Modifier.height(2.dp))
@@ -3310,25 +3310,25 @@ fun ChatHome(
                                 .weight(1f)
                                 .height(46.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0xFFF1F2F5))
+                                .background(Brand.Surface)
                                 .clickable(enabled = !renameSaving) { renaming = false },
                             contentAlignment = Alignment.Center
                         ) {
-                            Text("取消", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Brand.InkSoft)
+                            Text("取消", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Brand.InkSoft)
                         }
                         Box(
                             Modifier
                                 .weight(1f)
                                 .height(46.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(if (canSave || renameSaving) Brand.Ink else Color(0xFFD6DAE2))
+                                .background(if (canSave || renameSaving) Brand.Navy else Brand.PrimaryActionDisabled)
                                 .clickable(enabled = canSave) { doSave() },
                             contentAlignment = Alignment.Center
                         ) {
                             if (renameSaving) {
                                 CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
                             } else {
-                                Text("保存", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                                Text("保存", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
                             }
                         }
                     }
@@ -3410,7 +3410,7 @@ fun ChatHome(
             sheetState = menuState,
             style = LiquidGlassSheetStyle.FLOATING_ISLAND,
         ) {
-            ActionSheetBody(menuText.replace('\n', ' ').ifEmpty { "图片消息" }) {
+            ActionSheetBody(title = menuText.replace('\n', ' ').ifEmpty { "图片消息" }, heading = "消息操作", onClose = { msgMenu = null }) {
                 if (menuText.isNotEmpty()) {
                     ActionRow("复制", onClick = {
                         (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("msg", menuText))
@@ -3557,11 +3557,11 @@ fun ChatHome(
                     Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("选择智能体", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = Brand.Ink, modifier = Modifier.weight(1f))
+                    Text("选择智能体", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Brand.Ink, modifier = Modifier.weight(1f))
                     Text(
                         if (isSearchingAgents) "匹配 ${sortedAgents.size} 个" else "共 ${invocableAgents.size} 个可用",
-                        fontSize = 12.sp,
-                        color = Brand.Subtle
+                        style = BrandType.CaptionNum,
+                        color = Brand.Muted
                     )
                 }
                 Spacer(Modifier.height(10.dp))
@@ -4035,8 +4035,8 @@ fun MessageRow(
             HorizontalDivider(Modifier.weight(1f), thickness = 0.6.dp, color = Brand.Border)
             Text(
                 text = if (t.isNotEmpty()) "自动跟进 · $t" else "自动跟进",
-                fontSize = 11.5.sp,
-                color = Brand.Subtle,
+                style = BrandType.CaptionNum,
+                color = Brand.Muted,
                 maxLines = 1
             )
             HorizontalDivider(Modifier.weight(1f), thickness = 0.6.dp, color = Brand.Border)
@@ -4270,11 +4270,13 @@ fun FileAttachmentCard(api: Api, att: Att) {
                     .border(0.6.dp, Color(0x12141822), RoundedCornerShape(9.dp)),
                 contentAlignment = Alignment.Center
             ) {
+                val badgeTxt = fileBadgeText(att.name, kind)
                 Text(
-                    fileBadgeText(att.name, kind),
-                    fontSize = 9.5.sp,
+                    badgeTxt,
+                    fontSize = 10.sp,
+                    letterSpacing = if (badgeTxt.length >= 4) (-0.4).sp else 0.sp,
                     fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.SemiBold,
                     color = badgeFg,
                     maxLines = 1
                 )

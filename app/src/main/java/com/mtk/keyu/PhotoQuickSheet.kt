@@ -125,12 +125,11 @@ fun PhotoQuickSheet(
                     Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("最近照片", fontSize = 13.sp, color = Brand.Muted, modifier = Modifier.weight(1f))
+                    Text("最近照片", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Brand.Ink, modifier = Modifier.weight(1f))
                     if (picked.isNotEmpty()) {
                         Text(
                             "完成（${picked.size}）",
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            style = BrandType.ListTitleStrong.tnum(),
                             color = Brand.Navy,
                             modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
                                 view.tickHaptic()

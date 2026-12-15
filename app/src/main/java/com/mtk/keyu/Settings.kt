@@ -154,9 +154,9 @@ fun SettingsScreen(
                     .border(0.6.dp, Brand.Border, RoundedCornerShape(15.dp))
             )
             Spacer(Modifier.height(14.dp))
-            Text("Multica", fontSize = 23.sp, fontWeight = FontWeight.Bold, color = Brand.Ink)
+            Text("Multica", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = Brand.Ink)
             Spacer(Modifier.height(4.dp))
-            Text("使用工作邮箱验证码登录", fontSize = 13.5.sp, color = Brand.Muted)
+            Text("使用工作邮箱验证码登录", fontSize = 13.sp, color = Brand.Muted)
 
             Spacer(Modifier.height(34.dp))
 
@@ -279,7 +279,7 @@ fun SettingsScreen(
                 enabled = canLogin,
                 shape = RoundedCornerShape(13.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = Brand.Ink,
+                    containerColor = Brand.Navy,
                     contentColor = Color.White,
                     disabledContainerColor = Color(0xFFE7E9EF),
                     disabledContentColor = Brand.Subtle
@@ -299,7 +299,7 @@ fun SettingsScreen(
                 if (busy && result == "登录中…") {
                     CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
                 } else {
-                    Text("登录", fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text("登录", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
 
@@ -380,7 +380,7 @@ fun SettingsScreen(
         return
     }
 
-    Column(Modifier.fillMaxSize().background(Color(0xFFF6F7FA))) {
+    Column(Modifier.fillMaxSize().background(Brand.CanvasWork)) {
         // 极简顶栏
         Row(
             Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 6.dp, vertical = 6.dp),
@@ -391,7 +391,7 @@ fun SettingsScreen(
             }
             Text(
                 "设置",
-                fontSize = 17.5.sp,
+                fontSize = 17.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = Brand.Ink,
                 modifier = Modifier.weight(1f)
@@ -404,8 +404,8 @@ fun SettingsScreen(
                         "已就绪 · 下次生效"
                     else -> verLabel(appVersion)
                 },
-                fontSize = 12.sp,
-                color = if (otaState.manifest != null && otaState.phase in setOf(AppState.OtaPhase.AVAILABLE, AppState.OtaPhase.READY_SILENT)) Brand.Navy else Brand.Subtle,
+                style = BrandType.CaptionNum,
+                color = if (otaState.manifest != null && otaState.phase in setOf(AppState.OtaPhase.AVAILABLE, AppState.OtaPhase.READY_SILENT)) Brand.Navy else Brand.Muted,
                 fontWeight = FontWeight.Medium,
                 modifier = Modifier
                     .padding(end = 10.dp)
@@ -479,7 +479,7 @@ fun SettingsScreen(
                         RowLead { AppIcons.Bell(Brand.InkSoft, ROW_ICON) }
                         Text(
                             "通知与提醒",
-                            fontSize = 14.5.sp,
+                            fontSize = 14.sp,
                             fontWeight = FontWeight.Medium,
                             color = Brand.Ink,
                             modifier = Modifier.weight(1f)
@@ -493,7 +493,7 @@ fun SettingsScreen(
                             statusText,
                             fontSize = 13.sp,
                             fontWeight = if (control.notif && notifNeedsConfig) FontWeight.Medium else FontWeight.Normal,
-                            color = if (control.notif && notifNeedsConfig) Brand.Navy else Brand.Subtle
+                            color = if (control.notif && notifNeedsConfig) Brand.Navy else Brand.Muted
                         )
                         Spacer(Modifier.width(2.dp))
                         AppIcons.ChevronRight(if (control.notif && notifNeedsConfig) Brand.Navy else Brand.Subtle, 16.dp)
@@ -539,7 +539,7 @@ fun SettingsScreen(
                             RowLead { AppIcons.Bolt(Brand.InkSoft, ROW_ICON) }
                             Text(
                                 "免确认装包与日志",
-                                fontSize = 14.5.sp,
+                                fontSize = 14.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = Brand.Ink,
                                 modifier = Modifier.weight(1f)
@@ -562,7 +562,7 @@ fun SettingsScreen(
                                 stLabel,
                                 fontSize = 13.sp,
                                 fontWeight = if (engineStatus != LocalShellEngine.Status.NOT_PAIRED) FontWeight.Medium else FontWeight.Normal,
-                                color = if (engineStatus != LocalShellEngine.Status.NOT_PAIRED) Brand.Navy else Brand.Subtle
+                                color = if (engineStatus != LocalShellEngine.Status.NOT_PAIRED) Brand.Navy else Brand.Muted
                             )
                             Spacer(Modifier.width(2.dp))
                             AppIcons.ChevronRight(Brand.Subtle, 16.dp)
@@ -653,16 +653,16 @@ fun SettingsScreen(
                 SettingsGroup {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         RowLead { AppIcons.Database(Brand.InkSoft, ROW_ICON) }
-                        Text("本地缓存", fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = Brand.Ink, modifier = Modifier.weight(1f))
+                        Text("本地缓存", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Brand.Ink, modifier = Modifier.weight(1f))
                         Text(
                             LocalStore.formatBytes(cacheBytes),
-                            fontSize = 13.sp,
-                            color = Brand.Subtle
+                            style = BrandType.BodyCompactNum,
+                            color = Brand.Muted
                         )
                         Spacer(Modifier.width(10.dp))
                         Text(
                             "清理",
-                            fontSize = 12.5.sp,
+                            fontSize = 13.sp,
                             color = Brand.Navy,
                             fontWeight = FontWeight.Medium,
                             modifier = Modifier
@@ -684,8 +684,8 @@ fun SettingsScreen(
             if (result.isNotEmpty()) {
                 Text(
                     result,
-                    fontSize = 12.5.sp,
-                    color = if (resultError) Brand.Danger else Brand.Muted,
+                    fontSize = 12.sp,
+                    color = if (resultError) Brand.DangerText else Brand.Muted,
                     modifier = Modifier.padding(horizontal = 6.dp)
                 )
             }
@@ -711,9 +711,9 @@ fun SettingsScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        AppIcons.LogOut(Brand.Danger, ROW_ICON)
+                        AppIcons.LogOut(Brand.DangerText, ROW_ICON)
                         Spacer(Modifier.width(8.dp))
-                        Text("退出登录", fontSize = 14.5.sp, color = Brand.Danger, fontWeight = FontWeight.Medium)
+                        Text("退出登录", fontSize = 14.sp, color = Brand.DangerText, fontWeight = FontWeight.Medium)
                     }
                 }
             }
@@ -787,15 +787,15 @@ internal fun FeatureRow(
 ) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         RowLead(icon)
-        Text(title, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = Brand.Ink, modifier = Modifier.weight(1f).padding(end = 10.dp))
+        Text(title, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Brand.Ink, modifier = Modifier.weight(1f).padding(end = 10.dp))
         Switch(
             checked = checked,
             onCheckedChange = onChange,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = Color.White,
-                checkedTrackColor = Brand.Ink,
+                checkedTrackColor = Brand.Navy,
                 uncheckedThumbColor = Color.White,
-                uncheckedTrackColor = Color(0xFFD9DDE6),
+                uncheckedTrackColor = Brand.BorderStrong,
                 uncheckedBorderColor = Color.Transparent
             )
         )
@@ -814,9 +814,9 @@ private fun PermLine(
         verticalAlignment = Alignment.CenterVertically
     ) {
         RowLead(icon)
-        Text(title, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = Brand.Ink, modifier = Modifier.weight(1f))
+        Text(title, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Brand.Ink, modifier = Modifier.weight(1f))
         if (granted) {
-            Text("已开启", fontSize = 13.sp, color = Brand.Subtle)
+            Text("已开启", fontSize = 13.sp, color = Brand.Muted)
         } else {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("去开启", fontSize = 13.sp, color = Brand.Navy, fontWeight = FontWeight.Medium)

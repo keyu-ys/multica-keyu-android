@@ -185,7 +185,7 @@ fun LocalEngineScreen(
             }
             Text(
                 "免确认装包与日志",
-                fontSize = if (inMultiWindow) 15.sp else 17.5.sp,
+                fontSize = if (inMultiWindow) 15.sp else 17.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = Brand.Ink,
                 maxLines = 1,
@@ -656,9 +656,9 @@ private fun EngineActionRow(
         RowLead(icon)
         Text(
             title,
-            fontSize = 14.5.sp,
+            fontSize = 14.sp,
             fontWeight = FontWeight.Medium,
-            color = if (danger) Brand.Danger else Brand.Ink,
+            color = if (danger) Brand.DangerText else Brand.Ink,
             modifier = Modifier.weight(1f)
         )
         if (leadingDot) {
@@ -670,10 +670,9 @@ private fun EngineActionRow(
             fontSize = 13.sp,
             fontWeight = if (highlight || danger) FontWeight.Medium else FontWeight.Normal,
             color = when {
-                danger -> Brand.Danger
+                danger -> Brand.DangerText
                 highlight -> Brand.Navy
-                showChevron -> Brand.Muted
-                else -> Brand.Subtle
+                else -> Brand.Muted
             }
         )
         if (showChevron) {
@@ -805,7 +804,7 @@ private fun CompactPinPairingBody(
                     Spacer(Modifier.height(10.dp))
                     Button(
                         enabled = !busy && activePort in 1024..65535 && code.length == 6,
-                        colors = ButtonDefaults.buttonColors(containerColor = Brand.Ink, contentColor = Color.White),
+                        colors = ButtonDefaults.buttonColors(containerColor = Brand.Navy, contentColor = Color.White),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth().height(42.dp),
                         onClick = onSubmit

@@ -212,14 +212,14 @@ private fun AgentToolPickerDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text(kind.pickTitle, fontSize = 16.5.sp, fontWeight = FontWeight.SemiBold, color = Brand.Ink)
+                    Text(kind.pickTitle, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Brand.Ink)
                     val lib = library
                     Text(
                         when {
                             lib == null -> "${agent.name} · 读取工作区${kind.title}…"
                             else -> "${agent.name} · ${bound.size} / ${lib.size}"
                         },
-                        fontSize = 12.sp,
+                        style = BrandType.CaptionNum,
                         color = Brand.Muted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -358,11 +358,11 @@ private fun AgentToolPickerDialog(
                     .padding(horizontal = 16.dp, vertical = 10.dp)
                     .height(46.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(Brand.Ink)
+                    .background(Brand.Navy)
                     .clickable(onClick = onDismiss),
                 contentAlignment = Alignment.Center
             ) {
-                Text("完成", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                Text("完成", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
             }
         }
         MicroToastHost()
@@ -385,7 +385,7 @@ private fun AgentToolPickRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(if (selected) Brand.LavenderSoft else Brand.SurfaceAlt)
-            .border(0.6.dp, if (selected) Color(0x332B5CE6) else Brand.Border, RoundedCornerShape(12.dp))
+            .border(0.6.dp, if (selected) Brand.Navy.copy(alpha = 0.22f) else Brand.Border, RoundedCornerShape(12.dp))
             .clickable(enabled = enabled && !busy, onClick = onClick)
             .padding(horizontal = 13.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -394,9 +394,9 @@ private fun AgentToolPickRow(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     item.name,
-                    fontSize = 14.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = Brand.Ink,
+                    fontSize = 14.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (selected) Brand.Navy else Brand.Ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
@@ -405,7 +405,7 @@ private fun AgentToolPickRow(
                     Spacer(Modifier.width(6.dp))
                     Text(
                         "已停用",
-                        fontSize = 10.5.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Medium,
                         color = Brand.Muted,
                         modifier = Modifier
@@ -433,14 +433,14 @@ private fun AgentToolPickRow(
             when {
                 busy -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 1.8.dp, color = Brand.Navy)
                 selected -> Box(
-                    Modifier.size(22.dp).clip(CircleShape).background(Brand.Ink),
+                    Modifier.size(22.dp).clip(CircleShape).background(Brand.Navy),
                     contentAlignment = Alignment.Center
                 ) { AppIcons.Check(Color.White, 13.dp) }
                 else -> Box(
                     Modifier
                         .size(21.dp)
                         .clip(CircleShape)
-                        .border(1.4.dp, Color(0xFFC9CCD3), CircleShape)
+                        .border(1.4.dp, Brand.BorderStrong, CircleShape)
                 )
             }
         }

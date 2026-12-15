@@ -899,7 +899,7 @@ fun FloatWorkTriggerSection(
                 Row(
                     Modifier
                         .clip(RoundedCornerShape(99.dp))
-                        .background(Brand.Ink)
+                        .background(Brand.Navy)
                         .padding(start = 9.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)

@@ -485,8 +485,8 @@ fun BoxScope.TimelineRadarOverlay(
                                             Text(
                                                 item.badge,
                                                 color = bFg,
-                                                fontSize = 9.5.sp,
-                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Medium,
                                                 modifier = Modifier
                                                     .clip(RoundedCornerShape(99.dp))
                                                     .background(bBg)
@@ -828,7 +828,7 @@ private fun RadarChaptersSheet(
                             Spacer(Modifier.width(8.dp))
                             Text(
                                 chap.time,
-                                style = TextStyle(fontSize = 11.5.sp, color = Brand.Subtle, fontFeatureSettings = "tnum")
+                                style = TextStyle(fontSize = 12.sp, color = Brand.Muted, fontFeatureSettings = "tnum")
                             )
                         }
                     }

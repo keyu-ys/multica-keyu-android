@@ -349,7 +349,7 @@ fun LiquidGlassModalSheet(
         sheetState = sheetState,
         containerColor = containerColor,
         tonalElevation = 0.dp,
-        scrimColor = Color(0x3D0C0D10),
+        scrimColor = Brand.Scrim,
         shape = sheetShape,
         dragHandle = null,
         contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
@@ -372,7 +372,7 @@ fun LiquidGlassModalSheet(
                         .width(36.dp)
                         .height(4.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFFD0D4E0))
+                        .background(Brand.BorderStrong)
                 )
             }
             content()
