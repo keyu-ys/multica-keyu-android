@@ -79,6 +79,7 @@ fun SettingsScreen(
     var autoInstall by remember { mutableStateOf(prefs.getBoolean("auto_install", true)) }
     var bubbleAlert by remember { mutableStateOf(prefs.getBoolean("bubble_alert", true)) }
     var showNotifPage by remember(initialOpenNotif) { mutableStateOf(initialOpenNotif) }
+    var showLocalEnginePage by remember { mutableStateOf(false) }
     val feishuInstalled = remember(ctx) { findInstalledFeishuPackage(ctx) != null }
     var feishuOpenInApp by remember { mutableStateOf(prefs.getBoolean(PREF_FEISHU_OPEN_IN_APP, false)) }
     val smartDigest by AppState.smartDigestEnabled
@@ -95,6 +96,8 @@ fun SettingsScreen(
     val channelOk = remember(permTick) { Notify.isReplyChannelReady(ctx) }
     val installOk = remember(permTick) { Installer.canInstall(ctx) }
     val batteryOk = remember(permTick) { ctx.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(ctx.packageName) }
+    val engineVer = LocalShellEngine.statusVersion.intValue
+    val engineStatus = remember(permTick, engineVer) { LocalShellEngine.status(ctx) }
 
     LaunchedEffect(cooldown) { if (cooldown > 0) { delay(1000); cooldown-- } }
 
@@ -360,6 +363,15 @@ fun SettingsScreen(
         return
     }
 
+    if (showLocalEnginePage) {
+        BackHandler { showLocalEnginePage = false }
+        LocalEngineScreen(
+            permTick = permTick,
+            onBack = { showLocalEnginePage = false }
+        )
+        return
+    }
+
     Column(Modifier.fillMaxSize().background(Color(0xFFF6F7FA))) {
         // 极简顶栏
         Row(
@@ -501,13 +513,54 @@ fun SettingsScreen(
                         title = "自动更新聊天安装包",
                         checked = autoInstall
                     ) { on ->
-                        if (on && !Installer.canInstall(ctx)) {
+                        if (on && !Installer.canInstallOrEngine(ctx)) {
                             Installer.openInstallPermissionSettings(ctx)
                             result = "请先开启安装应用权限"
                             resultError = false
                         } else {
                             autoInstall = on
                             prefs.edit().putBoolean("auto_install", on).apply()
+                        }
+                    }
+                    if (LocalShellEngine.isSupported()) {
+                        GroupDivider()
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .pressOutset { showLocalEnginePage = true }
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RowLead { AppIcons.Bolt(Brand.InkSoft, ROW_ICON) }
+                            Text(
+                                "免确认装包与日志",
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Brand.Ink,
+                                modifier = Modifier.weight(1f)
+                            )
+                            val stLabel = when (engineStatus) {
+                                LocalShellEngine.Status.READY -> "已就绪"
+                                LocalShellEngine.Status.PAIRED_STOPPED -> "待恢复"
+                                else -> "未启用"
+                            }
+                            if (engineStatus == LocalShellEngine.Status.READY) {
+                                Box(
+                                    Modifier
+                                        .size(6.dp)
+                                        .clip(androidx.compose.foundation.shape.CircleShape)
+                                        .background(Brand.Success)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                            }
+                            Text(
+                                stLabel,
+                                fontSize = 13.sp,
+                                fontWeight = if (engineStatus != LocalShellEngine.Status.NOT_PAIRED) FontWeight.Medium else FontWeight.Normal,
+                                color = if (engineStatus == LocalShellEngine.Status.READY) Brand.Navy else Brand.Subtle
+                            )
+                            Spacer(Modifier.width(2.dp))
+                            AppIcons.ChevronRight(Brand.Subtle, 16.dp)
                         }
                     }
                     if (feishuInstalled || feishuOpenInApp) {

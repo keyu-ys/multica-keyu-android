@@ -45,7 +45,8 @@ object AutoUpdater {
     @Volatile private var stagedSilentInfo: Pair<OtaManifest, Pair<Installer.ApkInfo, File>>? = null
 
     fun canSilentSelfInstall(ctx: Context): Boolean =
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && Installer.canInstall(ctx) && Installer.isSelfInstalled(ctx)
+        LocalShellEngine.isReadyCached() ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && Installer.canInstall(ctx) && Installer.isSelfInstalled(ctx))
 
     /** 记录检查结果：成功则清除提示；距上次成功超过 24 小时仍失败则点亮淡提示。 */
     private fun noteCheckResult(prefs: SharedPreferences, ok: Boolean) {
@@ -210,7 +211,7 @@ object AutoUpdater {
     suspend fun downloadAndInstall(ctx: Context, api: Api, manifest: OtaManifest) {
         if (!mutex.tryLock()) return
         try {
-            if (!Installer.canInstall(ctx)) {
+            if (!Installer.canInstallOrEngine(ctx)) {
                 AppState.updateOta {
                     it.copy(
                         phase = AppState.OtaPhase.AVAILABLE,

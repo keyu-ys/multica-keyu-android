@@ -544,6 +544,7 @@ suspend fun sendOutboxToWork(
     snapshot: List<Outbox.Item>,
     extraMentions: List<FloatMentionItem>,
     suppressedAgentIds: Set<String>,
+    extraTailText: String = "",
 ): CommentPostResult = withContext(Dispatchers.IO) {
     val attachmentIds = ArrayList<String>()
     snapshot.forEach { it ->
@@ -552,7 +553,10 @@ suspend fun sendOutboxToWork(
             attachmentIds.add(api.uploadForIssue(targetIssueId, f.name, mime, f.readBytes()))
         }
     }
-    val text = buildFloatWorkCommentText(snapshot, extraMentions)
+    val baseText = buildFloatWorkCommentText(snapshot, extraMentions)
+    val text = if (extraTailText.isNotBlank()) {
+        if (baseText.isEmpty()) extraTailText.trimStart() else "$baseText$extraTailText"
+    } else baseText
     val res = api.comment(
         issueId = targetIssueId,
         text = text,

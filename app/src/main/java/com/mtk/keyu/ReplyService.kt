@@ -453,7 +453,7 @@ class ReplyService : Service() {
     }
 
     private suspend fun tryAutoInstall(att: Att, sessionId: String, agentName: String) {
-        if (!Installer.canInstall(this)) return
+        if (!Installer.canInstallOrEngine(this)) return
         runCatching {
             val file = File(cacheDir, "apks/${att.id}.apk")
             DownloadCacheCleaner.clearOtherApksBlocking(this, keepPath = file.absolutePath)

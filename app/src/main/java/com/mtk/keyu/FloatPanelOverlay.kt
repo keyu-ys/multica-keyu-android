@@ -940,6 +940,21 @@ private fun SendConfirmSheet(
     }
 
     var bubbleAlert by remember { mutableStateOf(prefs.getBoolean("bubble_alert", true)) }
+    val engineVer = LocalShellEngine.statusVersion.intValue
+    val engineReady = remember(engineVer) { LocalShellEngine.isReadyCached() }
+    var detectedPkg by remember(engineReady) { mutableStateOf(if (engineReady) LocalShellEngine.lastExternalPkg else "") }
+    LaunchedEffect(engineReady) {
+        if (engineReady) {
+            val found = LocalShellEngine.detectTopExternalPackage(ctx)
+            if (found.isNotEmpty()) detectedPkg = found
+        } else {
+            detectedPkg = ""
+        }
+    }
+    val detectedLabel = remember(detectedPkg) {
+        if (detectedPkg.isNotEmpty()) LocalShellEngine.appLabelForPackage(ctx, detectedPkg) else ""
+    }
+    var attachCrashLog by remember { mutableStateOf(false) }
     var sending by remember { mutableStateOf(false) }
     var sentDone by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf("") }
@@ -1417,6 +1432,38 @@ private fun SendConfirmSheet(
                     }
                 }
 
+                if (engineReady && detectedPkg.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    val pillBg = if (attachCrashLog) Brand.Navy else Brand.Surface
+                    val pillFg = if (attachCrashLog) Color.White else Brand.InkSoft
+                    val pillBorder = if (attachCrashLog) Brand.Navy else Brand.Border
+                    Row(
+                        Modifier
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(pillBg)
+                            .border(0.7.dp, pillBorder, RoundedCornerShape(99.dp))
+                            .clickable(enabled = !sending) { attachCrashLog = !attachCrashLog }
+                            .padding(horizontal = 11.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            if (attachCrashLog) "✓" else "+",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = pillFg
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            "附崩溃日志 · ${detectedLabel}（近 2 分钟）",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = pillFg,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
                 Spacer(Modifier.height(12.dp))
                 HorizontalDivider(color = Brand.Border, thickness = 0.6.dp)
                 Spacer(Modifier.height(6.dp))
@@ -1468,8 +1515,16 @@ private fun SendConfirmSheet(
                             val sendSel = workSelection
                             val sendMentions = extraMentions.toList()
                             val sendSuppress = suppressedAgentIds.toSet()
+                            val includeLogPkg = if (attachCrashLog && engineReady) detectedPkg else ""
+                            val includeLogLabel = detectedLabel
                             sending = true
                             scope.launch {
+                                val tailLog = if (includeLogPkg.isNotEmpty()) {
+                                    val rawLog = LocalShellEngine.dumpCrashLogs(ctx, includeLogPkg, 120)
+                                    if (rawLog.isNotBlank()) {
+                                        "\n\n**[崩溃日志 · $includeLogLabel ($includeLogPkg)]**\n```log\n$rawLog\n```"
+                                    } else ""
+                                } else ""
                                 val r = runCatching {
                                     sendOutboxToWork(
                                         api = api,
@@ -1479,6 +1534,7 @@ private fun SendConfirmSheet(
                                         snapshot = snapshot,
                                         extraMentions = sendMentions,
                                         suppressedAgentIds = sendSuppress,
+                                        extraTailText = tailLog,
                                     )
                                 }
                                 sending = false
@@ -1509,7 +1565,15 @@ private fun SendConfirmSheet(
                         val sendAgentId = agentId
                         val sendAgentName = agentName
                         val sendTargetSid = targetSessionId
+                        val includeLogPkg = if (attachCrashLog && engineReady) detectedPkg else ""
+                        val includeLogLabel = detectedLabel
                         scope.launch {
+                            val tailLog = if (includeLogPkg.isNotEmpty()) {
+                                val rawLog = LocalShellEngine.dumpCrashLogs(ctx, includeLogPkg, 120)
+                                if (rawLog.isNotBlank()) {
+                                    "\n\n**[崩溃日志 · $includeLogLabel ($includeLogPkg)]**\n```log\n$rawLog\n```"
+                                } else ""
+                            } else ""
                             val r = withContext(Dispatchers.IO) {
                                 runCatching {
                                     var sid = sendTargetSid
@@ -1540,7 +1604,8 @@ private fun SendConfirmSheet(
                                                 notes.append(if (snapshot.size > 1) "${i + 1}. ${it.note}" else it.note)
                                             }
                                         }
-                                        api.send(targetSid, notes.toString().ifEmpty { if (hasCollage) "（见连续操作录帧拼图）" else "（见截图）" }, ids)
+                                        val baseBody = notes.toString().ifEmpty { if (hasCollage) "（见连续操作录帧拼图）" else "（见截图）" }
+                                        api.send(targetSid, baseBody + tailLog, ids)
                                     }
                                     try {
                                         uploadAndSendFloat(sid)

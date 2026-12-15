@@ -132,6 +132,7 @@ class MainActivity : ComponentActivity() {
         )
         val prefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
         LocalStore.init(this)
+        LocalShellEngine.refreshStatusAsync(applicationContext)
         val api = Api(prefs)
         intent?.getStringExtra("open_session")?.takeIf { it.isNotEmpty() }?.let {
             openSession.value = it to SystemClock.uptimeMillis()
@@ -265,6 +266,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         AppState.appInForeground = true
         AppState.appInForegroundState.value = true
+        LocalShellEngine.refreshStatusAsync(applicationContext)
         val prefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
         AppState.notifyBubble()
         val pausedAt = AppState.lastPausedAtMs

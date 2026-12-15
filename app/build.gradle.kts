@@ -27,8 +27,8 @@ android {
         applicationId = "com.mtk.keyu"
         minSdk = 29
         targetSdk = 36
-        versionCode = 2026121501
-        versionName = "2026.12.15.1"
+        versionCode = 2026121502
+        versionName = "2026.12.15.2"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
@@ -62,7 +62,7 @@ android {
             if (fixedStore.exists()) {
                 signingConfig = signingConfigs.getByName("fixed")
             }
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
 
@@ -91,4 +91,5 @@ dependencies {
     implementation("androidx.savedstate:savedstate:1.4.0")
     implementation("androidx.customview:customview-poolingcontainer:1.0.0")
     implementation("com.caverock:androidsvg-aar:1.4")
+    implementation("org.conscrypt:conscrypt-android:2.5.3")
 }
