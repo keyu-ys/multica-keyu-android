@@ -3094,6 +3094,28 @@ fun IssueScreen(
                     WorkCache.markReadLocally(scopeKey, issueId, WorkCache.items.filter { it.issueId == issueId }.map { it.id })
                     io { api.markIssueInboxRead(issueId, unreadIds) }
                     if (lastTail.isNotEmpty()) {
+                        val lastEntry = tl.lastOrNull()
+                        if (lastEntry != null && lastEntry.kind == "comment" && !lastEntry.deleted &&
+                            !(lastEntry.actorType == "member" && myId.isNotEmpty() && lastEntry.actorId == myId)
+                        ) {
+                            val actorName = WorkText.actorName(lastEntry.actorType, lastEntry.actorId, lastEntry.actorName).ifBlank { "工作动态" }
+                            val actorAv = WorkText.actorAvatar(lastEntry.actorType, lastEntry.actorId).orEmpty()
+                            val issTitle = listOf(issue?.identifier.orEmpty(), issue?.title.orEmpty()).filter { it.isNotEmpty() }.joinToString(" · ")
+                            ApkAutoUpdater.enqueueFromNewMessage(
+                                ctx = ctx,
+                                api = api,
+                                msgUniqueKey = "work_tl:$issueId:${lastEntry.id}",
+                                rawContent = lastEntry.content,
+                                atts = lastEntry.atts,
+                                source = ApkAutoUpdateSource.Work(
+                                    issueId = issueId,
+                                    issueTitle = issTitle,
+                                    senderName = actorName,
+                                    avatarUrl = actorAv,
+                                    originalDigest = Notify.cleanSummary(lastEntry.content, false, 0),
+                                )
+                            )
+                        }
                         if (curAtBottom) {
                             delay(40)
                             withTimeoutOrNull(1_200) { listState.animateScrollToItem(0) }

@@ -216,7 +216,7 @@ class Api(private val prefs: SharedPreferences) {
         }
     }
 
-    private val http = sharedHttp
+    internal val http = sharedHttp
     private val json = "application/json".toMediaType()
     val server get() = prefs.getString("server", BuildConfig.DEFAULT_SERVER)!!.trim().trimEnd('/')
     val slug get() = prefs.getString("slug", BuildConfig.DEFAULT_SLUG)!!.trim()

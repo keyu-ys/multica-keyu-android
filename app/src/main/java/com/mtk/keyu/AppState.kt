@@ -307,10 +307,19 @@ object AppState {
         val pkg: String = "",
         val label: String = "",
         val version: String = "",
+        val versionCode: Long = 0L,
+        val prevVersion: String = "",
         val sizeBytes: Long = 0L,
+        val autoUpdating: Boolean = false,
+        val autoUpdated: Boolean = false,
+        val notInstalledSkip: Boolean = false,
         val confirmIntent: android.content.Intent? = null,
     )
     val installs = mutableStateMapOf<String, InstallStatus>()
+    val packageChangeTick = mutableIntStateOf(0)
+    fun bumpPackageChange() {
+        onMain { packageChangeTick.intValue++ }
+    }
     val thinkingNodes = mutableStateMapOf<String, List<ThinkingNode>>()
 
     enum class OtaPhase { IDLE, CHECKING, AVAILABLE, READY_SILENT, DOWNLOADING, VERIFYING, INSTALLING, UP_TO_DATE, ERROR }

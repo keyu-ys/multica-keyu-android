@@ -518,16 +518,13 @@ fun SettingsScreen(
                     GroupDivider()
                     FeatureRow(
                         icon = { AppIcons.PackageBox(Brand.InkSoft, ROW_ICON) },
-                        title = "自动更新聊天安装包",
+                        title = "自动更新安装包",
                         checked = autoInstall
                     ) { on ->
-                        if (on && !Installer.canInstallOrEngine(ctx)) {
-                            Installer.openInstallPermissionSettings(ctx)
-                            result = "请先开启安装应用权限"
-                            resultError = false
-                        } else {
-                            autoInstall = on
-                            prefs.edit().putBoolean("auto_install", on).apply()
+                        autoInstall = on
+                        prefs.edit().putBoolean("auto_install", on).apply()
+                        if (on && LocalShellEngine.isSupported() && !LocalShellEngine.isReadyCached()) {
+                            AppState.showToast("启用下方「免确认装包与日志」后即可收到新包自动静默更新", MicroToastIcon.INFO)
                         }
                     }
                     if (LocalShellEngine.isSupported()) {

@@ -281,9 +281,9 @@ object Notify {
         val actor = WorkText.actorName(item.actorType, item.actorId).ifBlank { "工作同事" }
         val issueTitle = listOf(item.issueIdentifier, item.title).filter { it.isNotEmpty() }.joinToString(" · ").ifEmpty { "工作动态" }
         val bodyText = if (item.body.isNotBlank() && item.type in setOf("new_comment", "mentioned")) {
-            cleanSummary(item.body, false, 0)
+            cleanSummary(item.body, containsInlineApkOrPgyer(item.body), 0)
         } else {
-            WorkText.inboxVerb(item) + (item.body.takeIf { it.isNotBlank() }?.let { "：" + cleanSummary(it, false, 0) } ?: "")
+            WorkText.inboxVerb(item) + (item.body.takeIf { it.isNotBlank() }?.let { "：" + cleanSummary(it, containsInlineApkOrPgyer(it), 0) } ?: "")
         }
         val key = item.issueId.ifEmpty { item.id }
         val lines = appendHistory("i:$key", actor, "actor:${item.actorType}:${item.actorId}", bodyText, avatarBitmap)
@@ -343,5 +343,108 @@ object Notify {
             .setContentIntent(pi)
             .build()
         ctx.getSystemService(NotificationManager::class.java).notify(("inst:$pkg").hashCode(), n)
+    }
+
+    /**
+     * 自动更新完成时原地升级刚才发出的会话/工作通知（复用同一 notificationId，避免同一件事刷两条通知）：
+     * - 标题明确展示「应用名 已自动更新至 vX.Y.Z」；
+     * - 大图标优先使用本机已更新应用的真实图标；
+     * - 点击通知主体仍进入对应聊天会话或工作任务查看变更说明，底部附带「直接打开」按钮一步启动新包。
+     */
+    fun upgradeToAppAutoUpdated(
+        ctx: Context,
+        appLabel: String,
+        pkg: String,
+        newVersion: String,
+        prevVersion: String,
+        senderName: String,
+        originalDigest: String,
+        appIconBitmap: Bitmap?,
+        sessionId: String = "",
+        agentId: String = "",
+        sessionTitle: String = "",
+        issueId: String = "",
+        issueTitle: String = "",
+    ) {
+        ensure(ctx)
+        val nm = ctx.getSystemService(NotificationManager::class.java)
+        if (!nm.areNotificationsEnabled()) return
+
+        val cleanNewVer = newVersion.trim().takeIf { it.isNotEmpty() }?.let { "v${it.trimStart('v', 'V')}" }
+        val cleanOldVer = prevVersion.trim().takeIf { it.isNotEmpty() }?.let { "v${it.trimStart('v', 'V')}" }
+        val title = if (cleanNewVer != null) "$appLabel 已自动更新至 $cleanNewVer" else "$appLabel 已自动更新完成"
+
+        val transitionNote = when {
+            cleanOldVer != null && cleanNewVer != null && cleanOldVer != cleanNewVer -> "已从 $cleanOldVer 静默更新至 $cleanNewVer"
+            cleanNewVer != null -> "已静默覆盖更新至 $cleanNewVer"
+            else -> "已静默覆盖更新完成"
+        }
+        val strippedDigest = originalDigest.removePrefix("[安装包]").trim()
+        val senderPrefix = senderName.trim().takeIf { it.isNotEmpty() }?.let { "$it：" }.orEmpty()
+        val bodyText = buildString {
+            append(senderPrefix)
+            append(transitionNote)
+            if (strippedDigest.isNotEmpty()) {
+                append(" · ")
+                append(strippedDigest)
+            }
+        }.let { if (it.length > 160) it.take(160) + "…" else it }
+
+        val isWork = issueId.isNotEmpty() && sessionId.isEmpty()
+        val convKey = if (isWork) "i:$issueId" else "s:$sessionId"
+        val notifId = if (isWork) ("issue:$issueId").hashCode() else sessionId.hashCode()
+        val contentIntent = when {
+            isWork -> openIssueIntent(ctx, issueId)
+            sessionId.isNotEmpty() -> openAppIntent(ctx, sessionId, agentId.takeIf { it.isNotEmpty() })
+            else -> openAppIntent(ctx)
+        }
+        val subLabel = when {
+            isWork -> issueTitle.ifBlank { "工作 · 已自动更新" }.take(20)
+            sessionTitle.isNotBlank() && sessionTitle != senderName -> sessionTitle.take(20)
+            else -> "已自动更新"
+        }
+
+        // 同步更新叠行历史末尾文案，防止后续同会话新消息把旧「[安装包]」再次叠出
+        conversationHistory[convKey]?.let { deque ->
+            synchronized(deque) {
+                val last = deque.removeLastOrNull()
+                if (last != null) {
+                    deque.addLast(last.copy(text = "[$appLabel $transitionNote] $strippedDigest".take(140), timeMs = System.currentTimeMillis()))
+                }
+            }
+        }
+
+        val largeIcon = appIconBitmap ?: renderInitialAvatar(appLabel)
+        val now = System.currentTimeMillis()
+        val b = NotificationCompat.Builder(ctx, CH_REPLY_V2)
+            .setSmallIcon(R.drawable.ic_stat)
+            .setContentTitle(title)
+            .setContentText(bodyText)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(bodyText))
+            .setSubText(subLabel)
+            .setLargeIcon(largeIcon)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOnlyAlertOnce(false)
+            .setAutoCancel(true)
+            .setWhen(now)
+            .setShowWhen(true)
+            .setContentIntent(contentIntent)
+
+        val launchIntent = ctx.packageManager.getLaunchIntentForPackage(pkg)?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (launchIntent != null) {
+            val launchPi = PendingIntent.getActivity(
+                ctx,
+                ("launch_auto:$pkg").hashCode(),
+                launchIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            b.addAction(0, "直接打开", launchPi)
+        }
+
+        nm.notify(notifId, b.build())
     }
 }

@@ -288,6 +288,7 @@ class MainActivity : ComponentActivity() {
         LocalShellEngine.refreshStatusAsync(applicationContext)
         val prefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
         AppState.notifyBubble()
+        AppState.bumpPackageChange()
         val pausedAt = AppState.lastPausedAtMs
         val bgDurationMs = if (pausedAt > 0L) System.currentTimeMillis() - pausedAt else 0L
         val fromBackground = bgDurationMs > 1_500L
@@ -1499,6 +1500,34 @@ fun ChatHome(
                         (firstLoad && prevCount > 0 && (merged.size != prevCount || newVisibleArrived))
                     if (needMarkRead) {
                         launch { io { api.markRead(activeSid) } }
+                    }
+                }
+                // 前台停留或刚收到新回复（≤15秒内）时，若包含 APK 卡片则即时交由幂等自动更新引擎静默更新已装应用
+                val tailAssistant = nextVisible.lastOrNull { !it.isWakeupRow }
+                if (tailAssistant != null && tailAssistant.role == "assistant" && !tailAssistant.failed && activePending == null) {
+                    val freshEnough = if (!firstLoad) newVisibleArrived else runCatching {
+                        val ms = java.time.OffsetDateTime.parse(tailAssistant.createdAt).toInstant().toEpochMilli()
+                        System.currentTimeMillis() - ms in -30_000L..18_000L
+                    }.getOrDefault(false)
+                    if (freshEnough) {
+                        val sessMeta = sessions.firstOrNull { it.id == activeSid }
+                        val agObj = sessMeta?.agentId?.let { AppState.agent(it) }
+                        val agName = agObj?.name?.takeIf { it.isNotBlank() } ?: "智能体"
+                        ApkAutoUpdater.enqueueFromNewMessage(
+                            ctx = ctx,
+                            api = api,
+                            msgUniqueKey = "chat:$activeSid:${tailAssistant.id}",
+                            rawContent = tailAssistant.content,
+                            atts = tailAssistant.atts,
+                            source = ApkAutoUpdateSource.Chat(
+                                sessionId = activeSid,
+                                agentId = sessMeta?.agentId.orEmpty(),
+                                senderName = agName,
+                                sessionTitle = stripMentionProtocolForDisplay(sessMeta?.title.orEmpty()),
+                                avatarUrl = agObj?.avatarUrl.orEmpty(),
+                                originalDigest = Notify.cleanSummary(tailAssistant.content, false, 0),
+                            )
+                        )
                     }
                 }
                 if (!firstLoad) {
@@ -4265,41 +4294,59 @@ fun FileAttachmentCard(api: Api, att: Att) {
 fun ApkCard(api: Api, att: Att) {
     val ctx = LocalContext.current
     val st = AppState.installs[att.id] ?: AppState.InstallStatus(sizeBytes = att.size)
+    val pkgTick = AppState.packageChangeTick.intValue
     val apkUrl = remember(api.server, att.id) { "${api.server}/api/attachments/${att.id}/download" }
-    val meta = remember(st.version, st.sizeBytes, att.size) {
+    val resolved = remember(att.id, st, pkgTick, att.size) {
+        InstalledApkLedger.resolveCardState(ctx, att.id, st, att.size)
+    }
+    val effectivePhase = if (resolved.isInstalled) AppState.InstallPhase.INSTALLED else st.phase
+    val displayTitle = remember(resolved.isInstalled, resolved.appLabel, st.label, att.name) {
+        when {
+            resolved.isInstalled && resolved.appLabel.isNotEmpty() -> resolved.appLabel
+            st.label.isNotEmpty() -> st.label
+            else -> att.name
+        }
+    }
+    val meta = remember(resolved.versionSummary, resolved.sizeBytes, resolved.isInstalled, st.notInstalledSkip, st.version, st.sizeBytes, att.size) {
         buildList {
-            if (st.version.isNotEmpty()) add(verLabel(st.version))
-            val sz = Installer.formatSize(if (st.sizeBytes > 0) st.sizeBytes else att.size)
+            if (resolved.versionSummary.isNotEmpty()) add(resolved.versionSummary)
+            else if (st.version.isNotEmpty()) add(verLabel(st.version))
+            val sz = Installer.formatSize(if (resolved.sizeBytes > 0) resolved.sizeBytes else att.size)
             if (sz.isNotEmpty()) add(sz)
+            if (st.notInstalledSkip && !resolved.isInstalled) add("仅已装应用支持自动更新")
             if (isEmpty()) add("APK")
         }.joinToString(" · ")
     }
     var showActions by remember(att.id) { mutableStateOf(false) }
 
     fun triggerPrimaryInstall() {
-        when (st.phase) {
-            AppState.InstallPhase.INSTALLED -> {
-                if (st.pkg.isEmpty() || !Installer.launchApp(ctx, st.pkg)) AppState.showToast("已安装")
+        when {
+            resolved.isInstalled || st.phase == AppState.InstallPhase.INSTALLED -> {
+                val targetPkg = resolved.appPkg.ifEmpty { st.pkg }
+                if (targetPkg.isEmpty() || !Installer.launchApp(ctx, targetPkg)) AppState.showToast("已安装")
             }
-            AppState.InstallPhase.AWAITING_CONFIRM -> {
+            st.phase == AppState.InstallPhase.AWAITING_CONFIRM -> {
                 if (!Installer.launchPendingConfirm(ctx, st.confirmIntent)) {
                     ApkDownloadManager.start(ctx, api, att.id, apkUrl)
                 }
             }
-            AppState.InstallPhase.IDLE, AppState.InstallPhase.ERROR -> {
+            st.phase == AppState.InstallPhase.IDLE || st.phase == AppState.InstallPhase.ERROR -> {
                 ApkDownloadManager.start(ctx, api, att.id, apkUrl)
             }
-            else -> Unit
         }
     }
+
+    val cardBg = if (resolved.isInstalled) ApkInstalledCardBg else Color.White
+    val cardBorderColor = if (resolved.isInstalled) ApkInstalledCardBorder else Color(0xFFEAECEF)
+    val cardBorderWidth = if (resolved.isInstalled) 0.8.dp else 0.7.dp
 
     Column(
         Modifier
             .padding(top = 8.dp)
             .widthIn(max = 316.dp)
             .clip(RoundedCornerShape(14.dp))
-            .background(Color.White)
-            .border(0.7.dp, Color(0xFFEAECEF), RoundedCornerShape(14.dp))
+            .background(cardBg)
+            .border(cardBorderWidth, cardBorderColor, RoundedCornerShape(14.dp))
             .padding(horizontal = 12.dp, vertical = 10.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -4311,20 +4358,43 @@ fun ApkCard(api: Api, att: Att) {
                     .padding(end = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    Modifier.size(34.dp).clip(RoundedCornerShape(9.dp)).background(Color(0xFFEEF1F8)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    AppIcons.PackageBox(Brand.Navy, 17.dp)
-                }
+                ApkCardIconBox(
+                    appIcon = resolved.appIcon,
+                    isInstalled = resolved.isInstalled,
+                    contentDescription = displayTitle,
+                )
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(st.label.ifEmpty { att.name }, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = Brand.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(meta, fontSize = 11.5.sp, color = Brand.Muted, maxLines = 1)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            displayTitle,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Brand.Ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        val pillLabel = when {
+                            resolved.isInstalled && resolved.autoUpdated -> "已自动更新"
+                            resolved.isInstalled -> "已安装"
+                            st.autoUpdating && (st.phase == AppState.InstallPhase.DOWNLOADING || st.phase == AppState.InstallPhase.VERIFYING || st.phase == AppState.InstallPhase.INSTALLING) -> "自动更新中"
+                            st.notInstalledSkip -> "本机未装"
+                            else -> null
+                        }
+                        if (pillLabel != null) {
+                            Spacer(Modifier.width(6.dp))
+                            ApkCardStatusPill(
+                                text = pillLabel,
+                                muted = st.notInstalledSkip && !resolved.isInstalled,
+                            )
+                        }
+                    }
+                    Text(meta, fontSize = 11.5.sp, color = Brand.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
 
-            when (st.phase) {
+            when (effectivePhase) {
                 AppState.InstallPhase.DOWNLOADING -> Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -4358,12 +4428,13 @@ fun ApkCard(api: Api, att: Att) {
                 ) { Text("去确认", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
                 AppState.InstallPhase.INSTALLING -> MiniIndigoSpinner(15.dp)
                 AppState.InstallPhase.INSTALLED -> OutlinedButton(
-                    border = androidx.compose.foundation.BorderStroke(0.7.dp, Color(0xFFDCE1EE)),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(containerColor = Color.White, contentColor = Brand.Navy),
+                    border = androidx.compose.foundation.BorderStroke(0.9.dp, Brand.Navy),
+                    contentPadding = PaddingValues(horizontal = 13.dp, vertical = 0.dp),
                     shape = CircleShape,
                     onClick = { triggerPrimaryInstall() },
                     modifier = Modifier.height(29.dp)
-                ) { Text("打开", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Brand.Navy) }
+                ) { Text("打开", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Brand.Navy) }
                 AppState.InstallPhase.IDLE, AppState.InstallPhase.ERROR -> Button(
                     colors = ButtonDefaults.buttonColors(containerColor = Brand.Navy, contentColor = Color.White),
                     elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp),
@@ -4375,7 +4446,7 @@ fun ApkCard(api: Api, att: Att) {
             }
         }
 
-        if (st.phase == AppState.InstallPhase.DOWNLOADING) {
+        if (effectivePhase == AppState.InstallPhase.DOWNLOADING) {
             if (st.progress >= 0f) {
                 LinearProgressIndicator(
                     progress = { st.progress },
@@ -4391,7 +4462,7 @@ fun ApkCard(api: Api, att: Att) {
                 )
             }
         }
-        if (st.message.isNotEmpty()) {
+        if (st.message.isNotEmpty() && !resolved.isInstalled) {
             Text(
                 st.message,
                 fontSize = 11.5.sp,
@@ -4404,18 +4475,19 @@ fun ApkCard(api: Api, att: Att) {
     if (showActions) {
         ApkActionSheetDialog(
             api = api,
-            title = st.label.ifEmpty { att.name },
+            title = displayTitle,
             metaLine = meta,
             cacheKeyHint = "att_${att.id}",
             installCacheKeyHint = att.id,
-            installPhase = st.phase,
+            installPhase = effectivePhase,
+            iconBitmap = resolved.appIcon,
             copyableUrl = null,
             onPrimaryInstallAction = { triggerPrimaryInstall() },
             resolveDownload = {
                 ApkDownloadSourceResult.Ready(
                     cacheKey = "att_${att.id}",
                     url = apkUrl,
-                    fileName = Installer.sanitizeApkFileName(att.name, st.label.ifBlank { "app" }),
+                    fileName = Installer.sanitizeApkFileName(att.name, displayTitle.ifBlank { "app" }),
                     installCacheKey = att.id,
                 )
             },

@@ -45,19 +45,43 @@ class InstallReceiver : BroadcastReceiver() {
             }
 
             PackageInstaller.STATUS_SUCCESS -> {
+                val ver = intent.getStringExtra(Installer.EXTRA_VERSION).orEmpty()
+                val verCode = intent.getLongExtra(Installer.EXTRA_VERSION_CODE, 0L)
+                val prevVer = intent.getStringExtra(Installer.EXTRA_PREV_VERSION).orEmpty()
+                val sizeBytes = intent.getLongExtra(Installer.EXTRA_SIZE_BYTES, 0L)
+                val autoUpdated = intent.getBooleanExtra(Installer.EXTRA_AUTO_UPDATED, false)
                 if (attId.isNotEmpty()) {
                     Installer.deleteCachedApkAsync(ctx.applicationContext, attId)
-                    AppState.updateInstall(attId) {
-                        it.copy(
-                            phase = AppState.InstallPhase.INSTALLED,
+                    if (!attId.startsWith("ota_") && pkg.isNotEmpty()) {
+                        InstalledApkLedger.recordInstalled(
+                            ctx = ctx.applicationContext,
+                            installKey = attId,
                             pkg = pkg,
                             label = label,
-                            confirmIntent = null,
-                            message = "安装完成"
+                            versionName = ver,
+                            versionCode = verCode,
+                            prevVersionName = prevVer,
+                            sizeBytes = sizeBytes,
+                            autoUpdated = autoUpdated,
                         )
+                    } else {
+                        AppState.updateInstall(attId) {
+                            it.copy(
+                                phase = AppState.InstallPhase.INSTALLED,
+                                pkg = pkg,
+                                label = label,
+                                confirmIntent = null,
+                                message = ""
+                            )
+                        }
+                        AppState.bumpPackageChange()
                     }
                 }
-                Toast.makeText(ctx, "$label 已安装完成", Toast.LENGTH_SHORT).show()
+                if (AppState.appInForeground) {
+                    AppState.showToast(if (autoUpdated) "$label 已自动更新" else "$label 已安装完成")
+                } else {
+                    Toast.makeText(ctx, "$label 已安装完成", Toast.LENGTH_SHORT).show()
+                }
                 if (
                     pkg != ctx.packageName &&
                     AppState.appInForeground &&

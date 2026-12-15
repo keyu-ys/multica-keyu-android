@@ -507,6 +507,21 @@ object ApkDownloadManager {
         jobs[installKey] = job
     }
 
+    fun clearCancelled(installKey: String) {
+        cancelledKeys.remove(installKey)
+    }
+
+    fun isCancelled(installKey: String): Boolean = installKey in cancelledKeys
+
+    fun registerExternalCall(installKey: String, call: okhttp3.Call) {
+        activeCalls[installKey] = call
+        if (installKey in cancelledKeys) call.cancel()
+    }
+
+    fun unregisterExternalCall(installKey: String) {
+        activeCalls.remove(installKey)
+    }
+
     fun cancel(ctx: Context, installKey: String) {
         cancelledKeys.add(installKey)
         activeCalls.remove(installKey)?.cancel()
@@ -516,7 +531,7 @@ object ApkDownloadManager {
             File(appCtx.cacheDir, "apks/$installKey.apk.part").delete()
         }
         AppState.updateInstall(installKey) {
-            it.copy(phase = AppState.InstallPhase.IDLE, progress = 0f, message = "")
+            it.copy(phase = AppState.InstallPhase.IDLE, progress = 0f, autoUpdating = false, message = "")
         }
     }
 }
@@ -539,6 +554,7 @@ fun UrlApkCard(
     val ctx = LocalContext.current
     val installKey = remember(url) { "url_${urlStableHash(url)}" }
     val st = AppState.installs[installKey] ?: AppState.InstallStatus(sizeBytes = initialSize)
+    val pkgTick = AppState.packageChangeTick.intValue
     val cachedProbe = remember(url) { LinkProbeCache.peek(url) }
     var probedMeta by remember(url) { mutableStateOf(cachedProbe.second) }
     LaunchedEffect(url, initialSize) {
@@ -556,8 +572,19 @@ fun UrlApkCard(
             ?: label.takeIf { it.isNotBlank() }
             ?: "安装包.apk"
     }
-    val displayTitle = remember(st.label, label, resolvedApkFileName, fileNameHint) {
+    val effectiveSize = when {
+        st.sizeBytes > 0L -> st.sizeBytes
+        initialSize > 0L -> initialSize
+        (probedMeta?.contentLength ?: 0L) > 0L -> probedMeta!!.contentLength
+        else -> 0L
+    }
+    val resolved = remember(installKey, st, pkgTick, effectiveSize) {
+        InstalledApkLedger.resolveCardState(ctx, installKey, st, effectiveSize)
+    }
+    val effectivePhase = if (resolved.isInstalled) AppState.InstallPhase.INSTALLED else st.phase
+    val displayTitle = remember(resolved.isInstalled, resolved.appLabel, st.label, label, resolvedApkFileName, fileNameHint) {
         when {
+            resolved.isInstalled && resolved.appLabel.isNotEmpty() -> resolved.appLabel
             st.label.isNotEmpty() -> st.label
             label.isBlank() -> fileNameHint
             resolvedApkFileName != null &&
@@ -566,52 +593,52 @@ fun UrlApkCard(
             else -> label
         }
     }
-    val effectiveSize = when {
-        st.sizeBytes > 0L -> st.sizeBytes
-        initialSize > 0L -> initialSize
-        (probedMeta?.contentLength ?: 0L) > 0L -> probedMeta!!.contentLength
-        else -> 0L
-    }
     val host = remember(url) { hostLabelOfUrl(url) }
     val meta = buildList {
-        if (st.version.isNotEmpty()) add("v${st.version.trimStart('v', 'V')}")
-        val sz = Installer.formatSize(effectiveSize)
+        val verSum = resolved.versionSummary
+        if (verSum.isNotEmpty()) add(verSum)
+        val sz = Installer.formatSize(if (resolved.sizeBytes > 0L) resolved.sizeBytes else effectiveSize)
         if (sz.isNotEmpty()) add(sz)
+        if (st.notInstalledSkip && !resolved.isInstalled) add("仅已装应用支持自动更新")
         if (isEmpty() && host.isNotEmpty()) add(host)
         if (isEmpty()) add("APK")
     }.joinToString(" · ")
     var showActions by remember(url) { mutableStateOf(false) }
 
     fun triggerPrimaryInstall() {
-        when (st.phase) {
-            AppState.InstallPhase.INSTALLED -> {
-                if (st.pkg.isEmpty() || !Installer.launchApp(ctx, st.pkg)) AppState.showToast("已安装")
+        when {
+            resolved.isInstalled || st.phase == AppState.InstallPhase.INSTALLED -> {
+                val targetPkg = resolved.appPkg.ifEmpty { st.pkg }
+                if (targetPkg.isEmpty() || !Installer.launchApp(ctx, targetPkg)) AppState.showToast("已安装")
             }
-            AppState.InstallPhase.AWAITING_CONFIRM -> {
+            st.phase == AppState.InstallPhase.AWAITING_CONFIRM -> {
                 if (!Installer.launchPendingConfirm(ctx, st.confirmIntent)) {
                     ApkDownloadManager.start(ctx, api, installKey, url, extraHeaders)
                 }
             }
-            AppState.InstallPhase.IDLE, AppState.InstallPhase.ERROR -> {
+            st.phase == AppState.InstallPhase.IDLE || st.phase == AppState.InstallPhase.ERROR -> {
                 ApkDownloadManager.start(ctx, api, installKey, url, extraHeaders)
             }
-            else -> Unit
         }
     }
 
     LaunchedEffect(url, autoStart) {
-        if (autoStart && st.phase == AppState.InstallPhase.IDLE) {
+        if (autoStart && !resolved.isInstalled && st.phase == AppState.InstallPhase.IDLE) {
             ApkDownloadManager.start(ctx, api, installKey, url, extraHeaders)
         }
     }
+
+    val cardBg = if (resolved.isInstalled) ApkInstalledCardBg else Color.White
+    val cardBorderColor = if (resolved.isInstalled) ApkInstalledCardBorder else Color(0xFFEAECEF)
+    val cardBorderWidth = if (resolved.isInstalled) 0.8.dp else 0.7.dp
 
     Column(
         modifier
             .padding(top = 6.dp)
             .widthIn(max = 316.dp)
             .clip(RoundedCornerShape(14.dp))
-            .background(Color.White)
-            .border(0.7.dp, Color(0xFFEAECEF), RoundedCornerShape(14.dp))
+            .background(cardBg)
+            .border(cardBorderWidth, cardBorderColor, RoundedCornerShape(14.dp))
             .padding(horizontal = 12.dp, vertical = 10.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -623,27 +650,43 @@ fun UrlApkCard(
                     .padding(end = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    Modifier.size(34.dp).clip(RoundedCornerShape(9.dp)).background(Color(0xFFEEF1F8)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    AppIcons.PackageBox(Brand.Navy, 17.dp)
-                }
+                ApkCardIconBox(
+                    appIcon = resolved.appIcon,
+                    isInstalled = resolved.isInstalled,
+                    contentDescription = displayTitle,
+                )
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(
-                        displayTitle,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Brand.Ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            displayTitle,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Brand.Ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        val pillLabel = when {
+                            resolved.isInstalled && resolved.autoUpdated -> "已自动更新"
+                            resolved.isInstalled -> "已安装"
+                            st.autoUpdating && (st.phase == AppState.InstallPhase.DOWNLOADING || st.phase == AppState.InstallPhase.VERIFYING || st.phase == AppState.InstallPhase.INSTALLING) -> "自动更新中"
+                            st.notInstalledSkip -> "本机未装"
+                            else -> null
+                        }
+                        if (pillLabel != null) {
+                            Spacer(Modifier.width(6.dp))
+                            ApkCardStatusPill(
+                                text = pillLabel,
+                                muted = st.notInstalledSkip && !resolved.isInstalled,
+                            )
+                        }
+                    }
                     Text(meta, fontSize = 11.5.sp, color = Brand.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
 
-            when (st.phase) {
+            when (effectivePhase) {
                 AppState.InstallPhase.DOWNLOADING -> Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -676,12 +719,13 @@ fun UrlApkCard(
                 ) { Text("去确认", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
                 AppState.InstallPhase.INSTALLING -> MiniIndigoSpinner(15.dp)
                 AppState.InstallPhase.INSTALLED -> OutlinedButton(
-                    border = androidx.compose.foundation.BorderStroke(0.7.dp, Color(0xFFDCE1EE)),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(containerColor = Color.White, contentColor = Brand.Navy),
+                    border = androidx.compose.foundation.BorderStroke(0.9.dp, Brand.Navy),
+                    contentPadding = PaddingValues(horizontal = 13.dp, vertical = 0.dp),
                     shape = CircleShape,
                     onClick = { triggerPrimaryInstall() },
                     modifier = Modifier.height(29.dp)
-                ) { Text("打开", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Brand.Navy) }
+                ) { Text("打开", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Brand.Navy) }
                 AppState.InstallPhase.IDLE, AppState.InstallPhase.ERROR -> Button(
                     colors = ButtonDefaults.buttonColors(containerColor = Brand.Navy, contentColor = Color.White),
                     elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp),
@@ -693,7 +737,7 @@ fun UrlApkCard(
             }
         }
 
-        if (st.phase == AppState.InstallPhase.DOWNLOADING) {
+        if (effectivePhase == AppState.InstallPhase.DOWNLOADING) {
             if (st.progress >= 0f) {
                 LinearProgressIndicator(
                     progress = { st.progress },
@@ -709,7 +753,7 @@ fun UrlApkCard(
                 )
             }
         }
-        if (st.message.isNotEmpty()) {
+        if (st.message.isNotEmpty() && !resolved.isInstalled) {
             Text(
                 st.message,
                 fontSize = 11.5.sp,
@@ -729,7 +773,8 @@ fun UrlApkCard(
             metaLine = meta,
             cacheKeyHint = installKey,
             installCacheKeyHint = installKey,
-            installPhase = st.phase,
+            installPhase = effectivePhase,
+            iconBitmap = resolved.appIcon,
             copyableUrl = publicUrl,
             onPrimaryInstallAction = { triggerPrimaryInstall() },
             resolveDownload = {

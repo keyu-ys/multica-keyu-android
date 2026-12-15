@@ -28,6 +28,11 @@ object Installer {
     const val EXTRA_ATT_ID = "att_id"
     const val EXTRA_PKG = "pkg"
     const val EXTRA_LABEL = "label"
+    const val EXTRA_VERSION = "version"
+    const val EXTRA_VERSION_CODE = "version_code"
+    const val EXTRA_PREV_VERSION = "prev_version"
+    const val EXTRA_SIZE_BYTES = "size_bytes"
+    const val EXTRA_AUTO_UPDATED = "auto_updated"
 
     data class ApkInfo(val pkg: String, val version: String, val code: Long, val label: String, val sizeBytes: Long)
 
@@ -86,6 +91,7 @@ object Installer {
     }
 
     fun install(ctx: Context, apk: File, attId: String, info: ApkInfo) {
+        val prevVer = InstalledApkLedger.getInstalledVersionName(ctx, info.pkg)
         if (LocalShellEngine.ensureReadyBlocking(ctx)) {
             AppState.updateInstall(attId) {
                 it.copy(
@@ -93,6 +99,8 @@ object Installer {
                     pkg = info.pkg,
                     label = info.label,
                     version = info.version,
+                    versionCode = info.code,
+                    prevVersion = prevVer,
                     sizeBytes = info.sizeBytes,
                     message = "静默安装中…"
                 )
@@ -102,20 +110,34 @@ object Installer {
             }
             if (silentRes.isSuccess) {
                 deleteCachedApkAsync(ctx.applicationContext, attId)
-                AppState.updateInstall(attId) {
-                    it.copy(
-                        phase = AppState.InstallPhase.INSTALLED,
+                if (!attId.startsWith("ota_")) {
+                    InstalledApkLedger.recordInstalled(
+                        ctx = ctx.applicationContext,
+                        installKey = attId,
                         pkg = info.pkg,
                         label = info.label,
-                        confirmIntent = null,
-                        message = "已静默安装完成"
+                        versionName = info.version,
+                        versionCode = info.code,
+                        prevVersionName = prevVer,
+                        sizeBytes = info.sizeBytes,
+                        autoUpdated = false,
                     )
+                } else {
+                    AppState.updateInstall(attId) {
+                        it.copy(
+                            phase = AppState.InstallPhase.INSTALLED,
+                            pkg = info.pkg,
+                            label = info.label,
+                            confirmIntent = null,
+                            message = ""
+                        )
+                    }
+                    AppState.bumpPackageChange()
                 }
                 if (info.pkg != ctx.packageName) {
-                    android.os.Handler(android.os.Looper.getMainLooper()).post {
-                        android.widget.Toast.makeText(ctx.applicationContext, "${info.label} 已静默安装完成", android.widget.Toast.LENGTH_SHORT).show()
-                    }
-                    if (!AppState.appInForeground && info.pkg.isNotEmpty()) {
+                    if (AppState.appInForeground) {
+                        AppState.showToast("${info.label} 已安装完成")
+                    } else if (info.pkg.isNotEmpty()) {
                         Notify.ensure(ctx)
                         Notify.installDone(ctx, info.label, info.pkg)
                         if (AppState.bubbleRunning.value) {
@@ -166,8 +188,24 @@ object Installer {
                 pkg = info.pkg,
                 label = info.label,
                 version = info.version,
+                versionCode = info.code,
+                prevVersion = prevVer,
                 sizeBytes = info.sizeBytes,
                 message = "正在提交系统安装…"
+            )
+        }
+        if (info.pkg == ctx.packageName && !attId.startsWith("ota_")) {
+            InstalledApkLedger.recordInstalled(
+                ctx = ctx.applicationContext,
+                installKey = attId,
+                pkg = info.pkg,
+                label = info.label,
+                versionName = info.version,
+                versionCode = info.code,
+                prevVersionName = prevVer,
+                sizeBytes = info.sizeBytes,
+                autoUpdated = false,
+                pendingSelfCommit = true,
             )
         }
         val sessionId = installer.createSession(params)
@@ -188,6 +226,11 @@ object Installer {
                     .putExtra(EXTRA_ATT_ID, attId)
                     .putExtra(EXTRA_PKG, info.pkg)
                     .putExtra(EXTRA_LABEL, info.label)
+                    .putExtra(EXTRA_VERSION, info.version)
+                    .putExtra(EXTRA_VERSION_CODE, info.code)
+                    .putExtra(EXTRA_PREV_VERSION, prevVer)
+                    .putExtra(EXTRA_SIZE_BYTES, info.sizeBytes)
+                    .putExtra(EXTRA_AUTO_UPDATED, false)
                 val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
                 val pi = PendingIntent.getBroadcast(ctx, sessionId, intent, flags)
                 session.commit(pi.intentSender)

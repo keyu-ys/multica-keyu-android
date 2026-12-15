@@ -693,38 +693,51 @@ fun PgyerApkCard(
         }
     }
 
+    val pkgTick = AppState.packageChangeTick.intValue
+    val resolved = remember(installKey, st, pkgTick, meta?.sizeBytes) {
+        InstalledApkLedger.resolveCardState(ctx, installKey, st, meta?.sizeBytes ?: 0L)
+    }
+    val effectivePhase = if (resolved.isInstalled) AppState.InstallPhase.INSTALLED else st.phase
+
     LaunchedEffect(url, autoStart) {
-        if (autoStart && !isNonAndroid && st.phase == AppState.InstallPhase.IDLE) {
+        if (autoStart && !isNonAndroid && !resolved.isInstalled && st.phase == AppState.InstallPhase.IDLE) {
             triggerResolveAndInstall()
         }
     }
 
-    val title = meta?.appName?.takeIf { it.isNotBlank() }
+    val title = (if (resolved.isInstalled && resolved.appLabel.isNotBlank()) resolved.appLabel else null)
+        ?: meta?.appName?.takeIf { it.isNotBlank() }
         ?: st.label.takeIf { it.isNotBlank() }
         ?: label.takeIf { it.isNotBlank() && !it.startsWith("http", true) }
         ?: shortcut.ifBlank { "安装包" }
 
     val metaLine = buildList {
-        val ver = meta?.versionDisplay?.ifEmpty { null }
+        val ver = resolved.versionSummary.takeIf { it.isNotEmpty() }
+            ?: meta?.versionDisplay?.ifEmpty { null }
             ?: st.version.takeIf { it.isNotEmpty() }?.let { if (it.startsWith("v", true)) it else "v$it" }
         if (!ver.isNullOrEmpty()) add(ver)
         val sz = meta?.sizeLabel?.takeIf { it.isNotBlank() }
-            ?: Installer.formatSize(if (st.sizeBytes > 0) st.sizeBytes else (meta?.sizeBytes ?: 0L))
+            ?: Installer.formatSize(if (resolved.sizeBytes > 0L) resolved.sizeBytes else (meta?.sizeBytes ?: 0L))
         if (sz.isNotEmpty()) add(sz)
         when (meta?.platform) {
             "ios" -> add("仅支持 iOS")
             "harmony" -> add("仅支持鸿蒙")
-            else -> if (ver.isNullOrEmpty() || sz.isEmpty()) add("蒲公英直装")
+            else -> if (st.notInstalledSkip && !resolved.isInstalled) add("仅已装应用支持自动更新")
+            else if (ver.isNullOrEmpty() || sz.isEmpty()) add("蒲公英直装")
         }
     }.joinToString(" · ")
+
+    val cardBg = if (resolved.isInstalled) ApkInstalledCardBg else Color.White
+    val cardBorderColor = if (resolved.isInstalled) ApkInstalledCardBorder else Color(0xFFEAECEF)
+    val cardBorderWidth = if (resolved.isInstalled) 0.8.dp else 0.7.dp
 
     Column(
         modifier
             .padding(top = 6.dp)
             .widthIn(max = 316.dp)
             .clip(RoundedCornerShape(14.dp))
-            .background(Color.White)
-            .border(0.7.dp, Color(0xFFEAECEF), RoundedCornerShape(14.dp))
+            .background(cardBg)
+            .border(cardBorderWidth, cardBorderColor, RoundedCornerShape(14.dp))
             .padding(horizontal = 12.dp, vertical = 10.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -736,36 +749,40 @@ fun PgyerApkCard(
                     .padding(end = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(Color(0xFFEEF1F8))
-                        .border(0.5.dp, Color(0x0E141822), RoundedCornerShape(9.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    val bmp = iconBmp
-                    if (bmp != null) {
-                        Image(
-                            bitmap = bmp,
-                            contentDescription = title,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        AppIcons.PackageBox(Brand.Navy, 17.dp)
-                    }
-                }
+                ApkCardIconBox(
+                    appIcon = resolved.appIcon,
+                    fallbackIcon = iconBmp,
+                    isInstalled = resolved.isInstalled,
+                    contentDescription = title,
+                )
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(
-                        title,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Brand.Ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            title,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Brand.Ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        val pillLabel = when {
+                            isNonAndroid -> null
+                            resolved.isInstalled && resolved.autoUpdated -> "已自动更新"
+                            resolved.isInstalled -> "已安装"
+                            st.autoUpdating && (st.phase == AppState.InstallPhase.DOWNLOADING || st.phase == AppState.InstallPhase.VERIFYING || st.phase == AppState.InstallPhase.INSTALLING) -> "自动更新中"
+                            st.notInstalledSkip -> "本机未装"
+                            else -> null
+                        }
+                        if (pillLabel != null) {
+                            Spacer(Modifier.width(6.dp))
+                            ApkCardStatusPill(
+                                text = pillLabel,
+                                muted = st.notInstalledSkip && !resolved.isInstalled,
+                            )
+                        }
+                    }
                     Text(
                         metaLine,
                         fontSize = 11.5.sp,
@@ -793,7 +810,7 @@ fun PgyerApkCard(
                     Text("解析中", fontSize = 12.sp, color = Brand.Muted)
                 }
 
-                st.phase == AppState.InstallPhase.DOWNLOADING -> Row(
+                effectivePhase == AppState.InstallPhase.DOWNLOADING -> Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -815,8 +832,8 @@ fun PgyerApkCard(
                     )
                 }
 
-                st.phase == AppState.InstallPhase.VERIFYING -> Text("校验中", fontSize = 12.sp, color = Brand.Muted)
-                st.phase == AppState.InstallPhase.AWAITING_CONFIRM -> Button(
+                effectivePhase == AppState.InstallPhase.VERIFYING -> Text("校验中", fontSize = 12.sp, color = Brand.Muted)
+                effectivePhase == AppState.InstallPhase.AWAITING_CONFIRM -> Button(
                     colors = ButtonDefaults.buttonColors(containerColor = Brand.Navy, contentColor = Color.White),
                     elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
@@ -828,14 +845,18 @@ fun PgyerApkCard(
                     },
                     modifier = Modifier.height(29.dp)
                 ) { Text("去确认", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
-                st.phase == AppState.InstallPhase.INSTALLING -> MiniIndigoSpinner(15.dp)
-                st.phase == AppState.InstallPhase.INSTALLED -> OutlinedButton(
-                    border = androidx.compose.foundation.BorderStroke(0.7.dp, Color(0xFFDCE1EE)),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                effectivePhase == AppState.InstallPhase.INSTALLING -> MiniIndigoSpinner(15.dp)
+                effectivePhase == AppState.InstallPhase.INSTALLED -> OutlinedButton(
+                    colors = ButtonDefaults.outlinedButtonColors(containerColor = Color.White, contentColor = Brand.Navy),
+                    border = androidx.compose.foundation.BorderStroke(0.9.dp, Brand.Navy),
+                    contentPadding = PaddingValues(horizontal = 13.dp, vertical = 0.dp),
                     shape = CircleShape,
-                    onClick = { if (st.pkg.isEmpty() || !Installer.launchApp(ctx, st.pkg)) AppState.showToast("已安装") },
+                    onClick = {
+                        val targetPkg = resolved.appPkg.ifEmpty { st.pkg }
+                        if (targetPkg.isEmpty() || !Installer.launchApp(ctx, targetPkg)) AppState.showToast("已安装")
+                    },
                     modifier = Modifier.height(29.dp)
-                ) { Text("打开", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Brand.Navy) }
+                ) { Text("打开", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Brand.Navy) }
 
                 else -> Button(
                     colors = ButtonDefaults.buttonColors(containerColor = Brand.Navy, contentColor = Color.White),
@@ -925,7 +946,7 @@ fun PgyerApkCard(
 
         val statusMsg = when {
             resolveError.isNotEmpty() -> resolveError
-            st.message.isNotEmpty() && st.phase != AppState.InstallPhase.INSTALLED -> st.message
+            st.message.isNotEmpty() && !resolved.isInstalled && st.phase != AppState.InstallPhase.INSTALLED -> st.message
             else -> ""
         }
         if (statusMsg.isNotEmpty()) {
@@ -968,15 +989,16 @@ fun PgyerApkCard(
             metaLine = metaLine,
             cacheKeyHint = installKey,
             installCacheKeyHint = installKey,
-            installPhase = st.phase,
+            installPhase = effectivePhase,
             isNonAndroid = isNonAndroid,
-            iconBitmap = iconBmp,
+            iconBitmap = resolved.appIcon ?: iconBmp,
             copyableUrl = url,
             rememberedPassword = rememberedPwd,
             onPrimaryInstallAction = {
-                when (st.phase) {
+                when (effectivePhase) {
                     AppState.InstallPhase.INSTALLED -> {
-                        if (st.pkg.isEmpty() || !Installer.launchApp(ctx, st.pkg)) AppState.showToast("已安装")
+                        val targetPkg = resolved.appPkg.ifEmpty { st.pkg }
+                        if (targetPkg.isEmpty() || !Installer.launchApp(ctx, targetPkg)) AppState.showToast("已安装")
                     }
                     AppState.InstallPhase.AWAITING_CONFIRM -> {
                         if (!Installer.launchPendingConfirm(ctx, st.confirmIntent)) {

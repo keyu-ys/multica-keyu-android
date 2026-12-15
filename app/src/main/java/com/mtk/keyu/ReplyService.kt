@@ -32,7 +32,6 @@ class ReplyService : Service() {
     private var newestSessionAt = ""
     private val lastNotifiedChatMsgId = mutableMapOf<String, String>()
     private var sessionsPrimed = false
-    private val autoInstalled = mutableSetOf<String>()
     private val seenInbox = LinkedHashSet<String>()
     private var newestInboxAt = ""
     private var inboxPrimed = false
@@ -269,8 +268,33 @@ class ReplyService : Service() {
 
                 // 单轮最多补发最近 3 条，防止停服后恢复刷屏
                 for (s in changed.sortedByDescending { it.updatedAt }.take(3)) {
-                    if ((AppState.appInForeground && AppState.foregroundSessionId == s.id) || AppState.isSessionMuted(prefs, s.id)) {
+                    val inFgThisSession = AppState.appInForeground && AppState.foregroundSessionId == s.id
+                    val isMuted = AppState.isSessionMuted(prefs, s.id)
+                    if (inFgThisSession || isMuted) {
                         AppState.workingStatus.value = null
+                        if (prefs.getBoolean("auto_install", true)) {
+                            val fgMsgs = runCatching { api.messages(s.id) }.getOrDefault(emptyList())
+                            val fgLatest = fgMsgs.lastOrNull { !it.isWakeupRow }
+                            if (fgLatest != null && fgLatest.role == "assistant" && !fgLatest.failed) {
+                                val agObj = AppState.agent(s.agentId) ?: runCatching { api.agents(); AppState.agent(s.agentId) }.getOrNull()
+                                val agName = agObj?.name?.takeIf { it.isNotBlank() } ?: "智能体"
+                                ApkAutoUpdater.enqueueFromNewMessage(
+                                    ctx = applicationContext,
+                                    api = api,
+                                    msgUniqueKey = "chat:${s.id}:${fgLatest.id}",
+                                    rawContent = fgLatest.content,
+                                    atts = fgLatest.atts,
+                                    source = ApkAutoUpdateSource.Chat(
+                                        sessionId = s.id,
+                                        agentId = s.agentId,
+                                        senderName = agName,
+                                        sessionTitle = stripMentionProtocolForDisplay(s.title),
+                                        avatarUrl = agObj?.avatarUrl.orEmpty(),
+                                        originalDigest = Notify.cleanSummary(fgLatest.content.ifBlank { s.lastContent }, false, 0),
+                                    )
+                                )
+                            }
+                        }
                         continue
                     }
 
@@ -343,9 +367,22 @@ class ReplyService : Service() {
                         FloatPanelOverlay.showCompletion(applicationContext, notice)
                     }
 
-                    if (apkAtt != null && prefs.getBoolean("auto_install", true) && apkAtt.id !in autoInstalled) {
-                        autoInstalled.add(apkAtt.id)
-                        scope.launch { tryAutoInstall(apkAtt, s.id, agentName) }
+                    if (lastMsg != null && !lastMsg.failed && hasApkInMsg && prefs.getBoolean("auto_install", true)) {
+                        ApkAutoUpdater.enqueueFromNewMessage(
+                            ctx = applicationContext,
+                            api = api,
+                            msgUniqueKey = "chat:${s.id}:${lastMsg.id}",
+                            rawContent = rawSummary,
+                            atts = lastMsg.atts,
+                            source = ApkAutoUpdateSource.Chat(
+                                sessionId = s.id,
+                                agentId = s.agentId,
+                                senderName = agentName,
+                                sessionTitle = stripMentionProtocolForDisplay(s.title),
+                                avatarUrl = avatarUrl,
+                                originalDigest = summary,
+                            )
+                        )
                     }
                 }
                 if (watermarkChanged) {
@@ -401,60 +438,84 @@ class ReplyService : Service() {
         if (inboxChanged) {
             NotifWatermark.saveInboxWatermark(this, scopeKey, newestInboxAt, seenInbox)
         }
-        if (!NotifPrefs.isWorkNotifyEnabled(prefs)) return
         val grouped = fresh.groupBy { it.issueId.ifEmpty { it.id } }.values
             .map { it.maxBy { item -> item.createdAt } }
             .sortedByDescending { it.createdAt }
             .take(3)
+        val workNotifyOn = NotifPrefs.isWorkNotifyEnabled(prefs)
         for (latest in grouped) {
-            if (AppState.appInForeground && latest.issueId.isNotEmpty() && AppState.foregroundIssueId == latest.issueId) continue
             val issueKey = latest.issueId.ifEmpty { latest.id }
             val rootKey = if (latest.issueId.isNotEmpty()) WorkCache.resolveRootIssueId(latest.issueId) else ""
-            if (AppState.isIssueMuted(prefs, issueKey) || (rootKey.isNotEmpty() && AppState.isIssueMuted(prefs, rootKey))) continue
-            android.util.Log.i("MFLOAT", "New work event issue=${latest.issueId} bubble=${AppState.bubbleRunning.value} fg=${AppState.appInForeground}")
+            val isMuted = AppState.isIssueMuted(prefs, issueKey) || (rootKey.isNotEmpty() && AppState.isIssueMuted(prefs, rootKey))
+            val inFgThisIssue = AppState.appInForeground && latest.issueId.isNotEmpty() && AppState.foregroundIssueId == latest.issueId
 
             val actor = WorkText.actorName(latest.actorType, latest.actorId).ifBlank { "工作同事" }
             val avatar = WorkText.actorAvatar(latest.actorType, latest.actorId).orEmpty()
             val title = listOf(latest.issueIdentifier, latest.title).filter { it.isNotEmpty() }.joinToString(" · ").ifEmpty { "工作动态" }
+            val hasApkInWork = latest.body.isNotBlank() &&
+                latest.type in setOf("new_comment", "mentioned") &&
+                containsInlineApkOrPgyer(latest.body)
             val bodyText = if (latest.body.isNotBlank() && latest.type in setOf("new_comment", "mentioned")) {
-                Notify.cleanSummary(latest.body, false, 0)
+                Notify.cleanSummary(latest.body, hasApkInWork, 0)
             } else {
                 WorkText.inboxVerb(latest)
             }
 
-            if (AppState.appInForeground) {
-                if (NotifPrefs.isInAppBannerEnabled(prefs)) {
-                    AppState.showInAppBanner(
-                        title = title,
-                        tag = if (latest.type == "mentioned") "@我" else "工作",
-                        summary = "$actor：$bodyText",
-                        avatarUrl = avatar,
+            if (workNotifyOn && !isMuted && !inFgThisIssue) {
+                android.util.Log.i("MFLOAT", "New work event issue=${latest.issueId} bubble=${AppState.bubbleRunning.value} fg=${AppState.appInForeground}")
+                if (AppState.appInForeground) {
+                    if (NotifPrefs.isInAppBannerEnabled(prefs)) {
+                        AppState.showInAppBanner(
+                            title = title,
+                            tag = if (latest.type == "mentioned") "@我" else "工作",
+                            summary = "$actor：$bodyText",
+                            avatarUrl = avatar,
+                            issueId = latest.issueId,
+                        )
+                    }
+                } else if (NotifPrefs.isNotifDesired(prefs)) {
+                    val avatarBmp = withTimeoutOrNull(1_500L) {
+                        if (avatar.isNotBlank()) AvatarLoader.load(this@ReplyService, api, avatar) else null
+                    }
+                    runCatching { Notify.work(this, latest, avatarBmp) }
+                }
+
+                // 悬浮助手运行且在后台时，工作模块的新回复/@我也同步弹出悬浮提醒卡片
+                if (AppState.bubbleRunning.value && prefs.getBoolean("bubble_alert", true) && !AppState.appInForeground) {
+                    val summary = if (latest.body.isNotBlank() && latest.type in setOf("new_comment", "mentioned")) {
+                        "${latest.title.ifEmpty { "工作动态" }} · " + bodyText
+                    } else {
+                        "${latest.title.ifEmpty { "工作动态" }} · ${WorkText.inboxVerb(latest)}"
+                    }
+                    val notice = AppState.CompletionNotice(
                         issueId = latest.issueId,
+                        agentName = actor,
+                        avatarUrl = avatar,
+                        summary = summary,
+                        hasApk = hasApkInWork,
                     )
+                    AppState.completionNotice.value = notice
+                    AppState.notifyBubble()
+                    FloatPanelOverlay.showCompletion(applicationContext, notice)
                 }
-            } else if (NotifPrefs.isNotifDesired(prefs)) {
-                val avatarBmp = withTimeoutOrNull(1_500L) {
-                    if (avatar.isNotBlank()) AvatarLoader.load(this@ReplyService, api, avatar) else null
-                }
-                runCatching { Notify.work(this, latest, avatarBmp) }
             }
 
-            // 悬浮助手运行且在后台时，工作模块的新回复/@我也同步弹出悬浮提醒卡片
-            if (AppState.bubbleRunning.value && prefs.getBoolean("bubble_alert", true) && !AppState.appInForeground) {
-                val summary = if (latest.body.isNotBlank() && latest.type in setOf("new_comment", "mentioned")) {
-                    "${latest.title.ifEmpty { "工作动态" }} · " + Notify.cleanSummary(latest.body, false, 0)
-                } else {
-                    "${latest.title.ifEmpty { "工作动态" }} · ${WorkText.inboxVerb(latest)}"
-                }
-                val notice = AppState.CompletionNotice(
-                    issueId = latest.issueId,
-                    agentName = actor,
-                    avatarUrl = avatar,
-                    summary = summary
+            // 工作新评论 / @我 包含 APK 卡片时，同样触发已装应用静默自动更新与通知原地升级
+            if (hasApkInWork && prefs.getBoolean("auto_install", true)) {
+                ApkAutoUpdater.enqueueFromNewMessage(
+                    ctx = applicationContext,
+                    api = api,
+                    msgUniqueKey = "work:$issueKey:${latest.id}",
+                    rawContent = latest.body,
+                    atts = emptyList(),
+                    source = ApkAutoUpdateSource.Work(
+                        issueId = issueKey,
+                        issueTitle = title,
+                        senderName = actor,
+                        avatarUrl = avatar,
+                        originalDigest = bodyText,
+                    )
                 )
-                AppState.completionNotice.value = notice
-                AppState.notifyBubble()
-                FloatPanelOverlay.showCompletion(applicationContext, notice)
             }
         }
     }
@@ -463,46 +524,6 @@ class ReplyService : Service() {
         if (AppState.unreadCount.intValue != count) {
             AppState.unreadCount.intValue = count
             AppState.notifyBubble()
-        }
-    }
-
-    private suspend fun tryAutoInstall(att: Att, sessionId: String, agentName: String) {
-        LocalShellEngine.ensureReadyBlocking(applicationContext)
-        if (!Installer.canInstallOrEngine(this)) return
-        runCatching {
-            val file = File(cacheDir, "apks/${att.id}.apk")
-            DownloadCacheCleaner.clearOtherApksBlocking(this, keepPath = file.absolutePath)
-            AppState.updateInstall(att.id) {
-                it.copy(phase = AppState.InstallPhase.DOWNLOADING, progress = 0f, message = "自动下载安装包…")
-            }
-            if (!file.exists() || file.length() < 1024) {
-                api.download(att.id, file) { p ->
-                    AppState.updateInstall(att.id) { it.copy(progress = p) }
-                }
-            }
-            AppState.updateInstall(att.id) {
-                it.copy(phase = AppState.InstallPhase.VERIFYING, message = "校验包名与签名…")
-            }
-            val info = Installer.inspect(this, file) ?: error("不是有效的安装包")
-            if (!Installer.isSafeForAutoInstall(this, file, info)) {
-                AppState.updateInstall(att.id) {
-                    it.copy(
-                        phase = AppState.InstallPhase.IDLE,
-                        pkg = info.pkg,
-                        label = info.label,
-                        version = info.version,
-                        sizeBytes = info.sizeBytes,
-                        message = "非本机已装同签名包，请手动确认安装"
-                    )
-                }
-                return
-            }
-            // 在 Dispatchers.IO 提交系统安装会话，避免几百兆大包阻塞主线程
-            Installer.install(this@ReplyService, file, att.id, info)
-        }.onFailure { e ->
-            AppState.updateInstall(att.id) {
-                it.copy(phase = AppState.InstallPhase.ERROR, message = e.message ?: "自动安装失败")
-            }
         }
     }
 
