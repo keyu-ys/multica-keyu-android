@@ -573,8 +573,10 @@ object LocalStore {
     }
 
     // ---------------- Drafts ----------------
+    private val draftMem = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     fun saveDraft(scope: String, key: String, text: String) {
+        draftMem["$scope|$key"] = if (text.isBlank()) "" else text
         val d = db() ?: return
         runCatching {
             if (text.isBlank()) {
@@ -592,13 +594,17 @@ object LocalStore {
     }
 
     fun loadDraft(scope: String, key: String): String {
+        val memKey = "$scope|$key"
+        draftMem[memKey]?.let { return it }
         val d = db() ?: return ""
-        return runCatching {
+        val loaded = runCatching {
             d.rawQuery(
                 "SELECT content FROM drafts WHERE scope = ? AND draft_key = ? LIMIT 1",
                 arrayOf(scope, key)
             ).use { c -> if (c.moveToFirst()) c.getString(0) else "" }
         }.getOrDefault("")
+        draftMem[memKey] = loaded
+        return loaded
     }
 
     // ---------------- Maintenance ----------------
@@ -619,6 +625,8 @@ object LocalStore {
                 d.execSQL("VACUUM")
             }
         }
+        draftMem.clear()
+        thinkingMem.clear()
         WorkCache.clear()
         MediaCache.clearAll(ctx)
         MarkdownCache.clear()

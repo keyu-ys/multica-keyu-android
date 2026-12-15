@@ -109,8 +109,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -120,8 +125,14 @@ import java.time.OffsetDateTime
 import java.time.ZoneId
 import kotlin.math.abs
 
+data class OpenSessionReq(
+    val sessionId: String,
+    val agentId: String = "",
+    val seq: Long = SystemClock.uptimeMillis(),
+)
+
 class MainActivity : ComponentActivity() {
-    private val openSession = mutableStateOf<Pair<String, Long>?>(null)
+    private val openSession = mutableStateOf<OpenSessionReq?>(null)
     private var reauthCapture: (() -> Unit)? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -138,8 +149,11 @@ class MainActivity : ComponentActivity() {
         if (intent?.getBooleanExtra(LocalAdbPairingService.EXTRA_OPEN_LOCAL_ENGINE, false) == true) {
             AppState.openLocalEngineReq.intValue++
         }
-        intent?.getStringExtra("open_session")?.takeIf { it.isNotEmpty() }?.let {
-            openSession.value = it to SystemClock.uptimeMillis()
+        intent?.getStringExtra("open_session")?.takeIf { it.isNotEmpty() }?.let { sid ->
+            openSession.value = OpenSessionReq(
+                sessionId = sid,
+                agentId = intent?.getStringExtra("open_agent_id").orEmpty(),
+            )
         }
         intent?.getStringExtra("open_issue")?.takeIf { it.isNotEmpty() }?.let {
             AppState.openIssueReq.value = AppState.OpenIssueRequest(issueId = it, switchToWorkTab = true)
@@ -252,8 +266,8 @@ class MainActivity : ComponentActivity() {
                     Box(Modifier.fillMaxSize()) {
                         App(api, prefs, openSession, control)
                         InAppNoticeBannerHost(
-                            onOpenSession = { sid ->
-                                openSession.value = sid to SystemClock.uptimeMillis()
+                            onOpenSession = { sid, aid ->
+                                openSession.value = OpenSessionReq(sessionId = sid, agentId = aid)
                             },
                             onOpenIssue = { iid ->
                                 AppState.openIssueReq.value = AppState.OpenIssueRequest(issueId = iid, switchToWorkTab = true)
@@ -275,14 +289,17 @@ class MainActivity : ComponentActivity() {
         val prefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
         AppState.notifyBubble()
         val pausedAt = AppState.lastPausedAtMs
-        val fromBackground = pausedAt > 0L && System.currentTimeMillis() - pausedAt > 1_500L
+        val bgDurationMs = if (pausedAt > 0L) System.currentTimeMillis() - pausedAt else 0L
+        val fromBackground = bgDurationMs > 1_500L
         if (fromBackground) {
-            // 后台期间旧连接大概率已被系统/NAT 静默断开：先清连接池，再让各页面立即重拉，不等下一轮轮询
-            Api.resetConnections()
+            // 仅长时间退后台才清空连接池重握手；短切回（如点通知秒回）直接复用热连接池
+            if (bgDurationMs > 25_000L) {
+                Api.resetConnections()
+            }
             AppState.resumeTick.intValue++
         }
         if (Api(prefs).loggedIn) {
-            RealtimeClient.start(prefs, force = fromBackground)
+            RealtimeClient.start(prefs, force = !RealtimeClient.connected.value || bgDurationMs > 25_000L)
             val wantNotif = NotifPrefs.isNotifDesired(prefs) || AppState.bubbleRunning.value || prefs.getBoolean("bubble", false)
             val permOk = Build.VERSION.SDK_INT < 33 ||
                 checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED
@@ -332,8 +349,11 @@ class MainActivity : ComponentActivity() {
         if (intent.getBooleanExtra(LocalAdbPairingService.EXTRA_OPEN_LOCAL_ENGINE, false)) {
             AppState.openLocalEngineReq.intValue++
         }
-        intent.getStringExtra("open_session")?.takeIf { it.isNotEmpty() }?.let {
-            openSession.value = it to SystemClock.uptimeMillis()
+        intent.getStringExtra("open_session")?.takeIf { it.isNotEmpty() }?.let { sid ->
+            openSession.value = OpenSessionReq(
+                sessionId = sid,
+                agentId = intent.getStringExtra("open_agent_id").orEmpty(),
+            )
         }
         intent.getStringExtra("open_issue")?.takeIf { it.isNotEmpty() }?.let {
             AppState.openIssueReq.value = AppState.OpenIssueRequest(issueId = it, switchToWorkTab = true)
@@ -356,7 +376,7 @@ interface Control {
 fun App(
     api: Api,
     prefs: android.content.SharedPreferences,
-    openSession: MutableState<Pair<String, Long>?>,
+    openSession: MutableState<OpenSessionReq?>,
     control: Control
 ) {
     val appCtx = LocalContext.current
@@ -481,7 +501,7 @@ fun timeLabel(iso: String): String = runCatching {
 fun ChatHome(
     api: Api,
     prefs: android.content.SharedPreferences,
-    openSession: MutableState<Pair<String, Long>?>,
+    openSession: MutableState<OpenSessionReq?>,
     control: Control,
     onSettings: () -> Unit,
     onQuota: () -> Unit = {},
@@ -569,7 +589,10 @@ fun ChatHome(
     var sessionId by remember { mutableStateOf(prefs.getString("current_session", "")!!) }
     var msgs by remember {
         val initialSid = prefs.getString("current_session", "")!!
-        mutableStateOf(if (initialSid.isNotEmpty()) LocalStore.loadChatMessages(scopeKey, initialSid, 80) else emptyList())
+        val initialMsgs = if (initialSid.isNotEmpty()) {
+            AppState.getHotMessages(scopeKey, initialSid) ?: LocalStore.loadChatMessages(scopeKey, initialSid, 80)
+        } else emptyList()
+        mutableStateOf(initialMsgs)
     }
     var hasMoreOlder by remember(sessionId) { mutableStateOf(false) }
     var loadingOlder by remember(sessionId) { mutableStateOf(false) }
@@ -580,12 +603,10 @@ fun ChatHome(
     var pendingLocalMsg by remember(sessionId) { mutableStateOf<Msg?>(null) }
     var pendingLocalQueued by remember(sessionId) { mutableStateOf<String?>(null) }
     var loadingSession by remember { mutableStateOf(sessionId.isNotEmpty() && msgs.isEmpty()) }
-    // 方案 2 过渡幕布：切进未读/运行中/缓存落后会话时用极简骨架过渡，待最新消息与运行态贴底定位完成后一次性淡出
+    // 方案 2 过渡幕布：切进未读/运行中/缓存落后会话时用极简骨架过渡，待最新消息贴底定位完成后一次性淡出
     var sessionCurtain by remember { mutableStateOf(false) }
-    var curtainShownAtMs by remember { mutableLongStateOf(0L) }
     // 已完成两帧测量并锁死最底端像素的会话 ID；切换会话瞬间先置空隐藏正文（0ms），彻底消灭首帧旧滚动位闪现与顶→底跳动
     var listSettledForSession by remember { mutableStateOf("") }
-    val prefetchedUpdatedAt = remember(scopeKey) { mutableMapOf<String, String>() }
     var reloadTrigger by remember { mutableIntStateOf(0) }
     var lastLocalSendAtMs by remember(sessionId) { mutableLongStateOf(0L) }
     var hasNewBelow by remember(sessionId) { mutableStateOf(false) }
@@ -940,11 +961,15 @@ fun ChatHome(
         if (!sameSession) {
             if (pendingTaskId != null || waiting) AppState.workingStatus.value = null
             val targetSession = sessions.firstOrNull { it.id == sid }
-            val cached = if (sid.isNotEmpty()) LocalStore.loadChatMessages(scopeKey, sid, 80) else emptyList()
+            val hotCached = if (sid.isNotEmpty()) AppState.getHotMessages(scopeKey, sid) else null
+            val cached = hotCached ?: if (sid.isNotEmpty()) LocalStore.loadChatMessages(scopeKey, sid, 80) else emptyList()
             val targetIsUnread = targetSession?.unread == true
             val targetIsRunning = AppState.runningTasks.containsKey(sid)
-            val alreadyPrefetched = targetSession != null && targetSession.updatedAt.isNotEmpty() &&
-                prefetchedUpdatedAt[sid] == targetSession.updatedAt
+            val alreadyPrefetched = sid.isNotEmpty() && (
+                (targetSession != null && targetSession.updatedAt.isNotEmpty() &&
+                    AppState.isSessionPrefetchedAt(scopeKey, sid, targetSession.updatedAt)) ||
+                (targetSession == null && hotCached != null)
+            )
             val cachedTailMs = parseIsoMs(cached.lastOrNull()?.createdAt)
             val sessionUpdMs = parseIsoMs(targetSession?.updatedAt)
             // 未读、跨端缓存落后或正在运行（需拉取实时思考节点）的会话均启用骨架幕布，其余在纯白遮罩下两帧贴底后淡入
@@ -965,7 +990,6 @@ fun ChatHome(
             pendingLocalQueued = null
             loadingSession = sid.isNotEmpty() && cached.isEmpty()
             sessionCurtain = needCurtain
-            if (needCurtain) curtainShownAtMs = SystemClock.uptimeMillis()
             sending = false
             stopping = false
             pendingTaskId = AppState.runningTasks[sid]
@@ -1137,10 +1161,21 @@ fun ChatHome(
     LaunchedEffect(openSession.value) {
         val ev = openSession.value
         if (ev != null) {
-            val sid = ev.first
+            val sid = ev.sessionId
             val localHit = AppState.sessions.firstOrNull { it.id == sid }
-            if (localHit != null) {
-                openSessionById(sid, localHit.agentId.ifEmpty { agentId })
+            val hintAgent = localHit?.agentId?.takeIf { it.isNotEmpty() } ?: ev.agentId.takeIf { it.isNotEmpty() } ?: ""
+            if (localHit != null || hintAgent.isNotEmpty()) {
+                openSessionById(sid, hintAgent)
+                if (localHit == null) {
+                    launch {
+                        val meta = io { api.getSessionMeta(sid) }.getOrNull()
+                        if (meta != null && !meta.active && sessionId == sid) {
+                            val aid = meta.agentId.ifEmpty { hintAgent }
+                            AppState.markSessionArchivedLocally(prefs, sid, aid)
+                            openSessionById(AppState.preferredSessionForAgent(prefs, aid), aid)
+                        }
+                    }
+                }
             } else {
                 val meta = io { api.getSessionMeta(sid) }.getOrNull()
                 val aid = meta?.agentId?.takeIf { it.isNotEmpty() } ?: agentId
@@ -1205,15 +1240,23 @@ fun ChatHome(
                 }
             }
             launch { AutoUpdater.check(ctx, api, prefs, manual = false) }
-            // 静默预取最近活跃的前 3 个会话最新消息，侧边栏点开秒出
+            // 静默并发预取未读会话及最近活跃会话（写入进程热缓存 + SQLite），点开秒出
             launch {
-                val topSids = s.take(3).map { it.id }.filter { it != sessionId }
-                for (sid in topSids) {
-                    io {
-                        val page = api.messagesPage(sid, limit = 30)
-                        LocalStore.upsertChatMessages(scopeKey, sid, page.messages)
+                val targets = (s.filter { it.unread } + s.filterNot { it.unread })
+                    .distinctBy { it.id }
+                    .filter { it.id != sessionId && !AppState.isSessionPrefetchedAt(scopeKey, it.id, it.updatedAt) }
+                    .take(4)
+                targets.forEach { target ->
+                    launch {
+                        io { api.messagesPage(target.id, limit = 30) }.onSuccess { page ->
+                            if (page.messages.isNotEmpty()) {
+                                AppState.putHotMessages(scopeKey, target.id, page.messages, target.updatedAt)
+                                io { LocalStore.upsertChatMessages(scopeKey, target.id, page.messages) }
+                            } else if (target.updatedAt.isNotEmpty()) {
+                                AppState.markSessionPrefetched(scopeKey, target.id, target.updatedAt)
+                            }
+                        }
                     }
-                    delay(200)
                 }
             }
         }.onFailure(::fail)
@@ -1224,15 +1267,18 @@ fun ChatHome(
     LaunchedEffect(sessionSwitcherOpen) {
         fun prefetchUnreadSessions(list: List<Session>) {
             val targets = list.filter { s ->
-                s.unread && s.id != sessionId && s.updatedAt.isNotEmpty() && prefetchedUpdatedAt[s.id] != s.updatedAt
-            }.take(2)
+                s.unread && s.id != sessionId && s.updatedAt.isNotEmpty() &&
+                    !AppState.isSessionPrefetchedAt(scopeKey, s.id, s.updatedAt)
+            }.take(4)
             targets.forEach { target ->
                 launch {
                     io { api.messagesPage(target.id, limit = 35) }.onSuccess { page ->
                         if (page.messages.isNotEmpty()) {
+                            AppState.putHotMessages(scopeKey, target.id, page.messages, target.updatedAt)
                             io { LocalStore.upsertChatMessages(scopeKey, target.id, page.messages) }
+                        } else {
+                            AppState.markSessionPrefetched(scopeKey, target.id, target.updatedAt)
                         }
-                        prefetchedUpdatedAt[target.id] = target.updatedAt
                     }
                 }
             }
@@ -1279,26 +1325,53 @@ fun ChatHome(
         }
     }
 
-    // 当前会话消息（分页合并 + 本地持久化）+ pending-task + 关键思考节点增量同步
-    // resumeTick：回前台立即重拉一轮，不等下一次轮询
-    LaunchedEffect(sessionId, reloadTrigger, wsChatTick, resumeTick) {
-        // 仅「打开/切换会话、手动重载」算首次加载并强制贴底；实时事件（wsChatTick）触发的重启只是即时刷新，
-        // 不得把正在往上翻看历史的用户拽回底部
+    // 当前会话消息（并发首屏、拆解阻塞、不因 WS/resume 取消正在飞的首屏请求）
+    val chatSyncWake = remember { Channel<Unit>(Channel.CONFLATED) }
+    val loadingThinkingIds = remember { java.util.Collections.synchronizedSet(HashSet<String>()) }
+    LaunchedEffect(wsChatTick) { if (wsChatTick > 0) chatSyncWake.trySend(Unit) }
+    LaunchedEffect(resumeTick) { if (resumeTick > 0) chatSyncWake.trySend(Unit) }
+
+    LaunchedEffect(sessionId, reloadTrigger) {
+        // 仅「打开/切换会话、手动重载」算首次加载并强制贴底；实时事件（wsChatTick）只唤醒当前循环，
+        // 绝不取消正在进行的首屏请求，也不把正在往上翻看历史的用户拽回底部
         val loadKey = "$sessionId#$reloadTrigger"
         var firstLoad = loadKey != chatLoadedKey
         var lastVisibleTailId = msgs.lastOrNull()?.id.orEmpty()
         while (sessionId.isNotEmpty()) {
+            chatSyncWake.tryReceive()
             val activeSid = sessionId
-            io { api.messagesPage(activeSid, limit = 35) to api.pendingTask(activeSid) }.onSuccess { (page, p) ->
-                if (activeSid != sessionId) return@onSuccess
+            val fetchStartMs = SystemClock.uptimeMillis()
+            val msgDeferred = async(Dispatchers.IO) { runCatching { api.messagesPage(activeSid, limit = 35) } }
+            val pendingDeferred = async(Dispatchers.IO) { runCatching { api.pendingTask(activeSid) } }
+            val pageRes = msgDeferred.await()
+            if (pageRes.isFailure) {
+                pendingDeferred.cancel()
+                val e = pageRes.exceptionOrNull() ?: IllegalStateException("加载失败")
+                loadingSession = false
+                if (activeSid == sessionId) {
+                    listSettledForSession = activeSid
+                    sessionCurtain = false
+                }
+                fail(e)
+            } else if (activeSid != sessionId) {
+                pendingDeferred.cancel()
+                break
+            } else {
+                val page = pageRes.getOrThrow()
                 val wasBottom = isAtBottom
                 val prevCount = msgs.size
                 val hadPrevMsgs = msgs.isNotEmpty()
                 val prevLiveCount = liveTaskMsgs.size
                 val prevQueuedIds = pendingTask?.queuedTasks?.mapNotNull { it.messageId.takeIf { id -> id.isNotEmpty() } }?.toSet().orEmpty()
-                val nextQueuedIds = p?.queuedTasks?.mapNotNull { it.messageId.takeIf { id -> id.isNotEmpty() } }?.toSet().orEmpty()
 
-                // 增量合并：保留用户已翻页加载的更早历史，同时更新最新页消息并写盘
+                val fastPending = if (pendingDeferred.isCompleted || AppState.runningTasks.containsKey(activeSid)) {
+                    pendingDeferred.await().getOrNull()
+                } else {
+                    null
+                }
+                val fastQueuedIds = fastPending?.queuedTasks?.mapNotNull { it.messageId.takeIf { id -> id.isNotEmpty() } }?.toSet().orEmpty()
+
+                // 增量合并：保留用户已翻页加载的更早历史，最新页消息写入热缓存并异步落盘
                 val merged = mergeChatMessages(msgs, page.messages)
                 val msgsChanged = merged != msgs
                 if (nextOlderCreatedAt == null && page.hasMore) {
@@ -1311,19 +1384,54 @@ fun ChatHome(
                     nextOlderId = page.nextId
                 }
 
-                val nextVisible = if (nextQueuedIds.isEmpty()) merged else merged.filterNot { it.id in nextQueuedIds }
-                val nextTailId = nextVisible.lastOrNull()?.id.orEmpty()
-                val newVisibleArrived = nextTailId.isNotEmpty() && nextTailId != lastVisibleTailId
-                val promotedFromQueue = prevQueuedIds.any { it !in nextQueuedIds }
-
                 if (merged != msgs) {
                     msgs = merged
-                    io { LocalStore.upsertChatMessages(scopeKey, activeSid, page.messages) }
+                    val sessUpd = sessions.firstOrNull { it.id == activeSid }?.updatedAt.orEmpty()
+                    AppState.putHotMessages(scopeKey, activeSid, merged, sessUpd)
+                    launch(Dispatchers.IO) { LocalStore.upsertChatMessages(scopeKey, activeSid, page.messages) }
+                } else if (page.messages.isNotEmpty()) {
+                    val sessUpd = sessions.firstOrNull { it.id == activeSid }?.updatedAt.orEmpty()
+                    AppState.putHotMessages(scopeKey, activeSid, merged, sessUpd)
                 }
                 if (pendingLocalMsg != null && merged.any { it.role == "user" && it.content.trim() == pendingLocalMsg?.content?.trim() }) {
                     pendingLocalMsg = null
                 }
                 loadingSession = false
+
+                if (fastPending != null) {
+                    val persistedPending = merged.any { it.role == "assistant" && it.taskId == fastPending.taskId }
+                    val activeFast = if (persistedPending) null else fastPending
+                    pendingTask = activeFast
+                    pendingTaskId = activeFast?.taskId
+                    AppState.setSessionTask(activeSid, activeFast?.taskId)
+                    val inSendGrace = (System.currentTimeMillis() - lastLocalSendAtMs) < 6_000L
+                    waiting = activeFast != null || (inSendGrace && merged.lastOrNull()?.role == "user" && !stopping)
+                }
+
+                // 关键优化：首屏仅等最新消息就绪，立刻两帧贴底并撤掉骨架幕布（零 220ms 人为硬等）
+                val hadCurtain = sessionCurtain
+                if (firstLoad) {
+                    val skipRedundantSettle = !hadCurtain && listSettledForSession == activeSid && hadPrevMsgs && !msgsChanged
+                    if (!skipRedundantSettle && (merged.isNotEmpty() || waiting)) {
+                        withTimeoutOrNull(1_200) { settleToBottomTwice() }
+                    }
+                    hasNewBelow = false
+                    listSettledForSession = activeSid
+                    sessionCurtain = false
+                    android.util.Log.i("MFLOAT", "ChatOpen sid=$activeSid curtain=$hadCurtain msgs=${merged.size} costMs=${SystemClock.uptimeMillis() - fetchStartMs}")
+                    sessions.firstOrNull { it.id == activeSid }?.updatedAt?.takeIf { it.isNotEmpty() }?.let {
+                        AppState.markSessionPrefetched(scopeKey, activeSid, it)
+                    }
+                }
+
+                // 幕布撤掉后再收尾运行态、思考过程与已读回执，完全不阻塞开屏
+                val p = fastPending ?: pendingDeferred.await().getOrNull()
+                if (activeSid != sessionId) break
+                val nextQueuedIds = p?.queuedTasks?.mapNotNull { it.messageId.takeIf { id -> id.isNotEmpty() } }?.toSet().orEmpty()
+                val nextVisible = if (nextQueuedIds.isEmpty()) merged else merged.filterNot { it.id in nextQueuedIds }
+                val nextTailId = nextVisible.lastOrNull()?.id.orEmpty()
+                val newVisibleArrived = nextTailId.isNotEmpty() && nextTailId != lastVisibleTailId
+                val promotedFromQueue = prevQueuedIds.any { it !in nextQueuedIds }
 
                 val persistedPending = p != null && merged.any { it.role == "assistant" && it.taskId == p.taskId }
                 val activePending = if (persistedPending) null else p
@@ -1340,7 +1448,7 @@ fun ChatHome(
                     }
                     val sinceSeq = liveTaskMsgs.lastOrNull()?.seq ?: 0
                     val delta = io { api.taskMessages(activePending.taskId, sinceSeq) }.getOrNull().orEmpty()
-                    if (delta.isNotEmpty()) {
+                    if (delta.isNotEmpty() && activeSid == sessionId) {
                         val mergedLive = (liveTaskMsgs + delta)
                             .associateBy { it.seq }
                             .values
@@ -1354,7 +1462,7 @@ fun ChatHome(
                 } else {
                     if (liveTaskId.isNotEmpty()) {
                         val doneId = liveTaskId
-                        AppState.thinkingNodes[doneId]?.let { n -> io { LocalStore.saveThinking(doneId, n) } }
+                        AppState.thinkingNodes[doneId]?.let { n -> launch(Dispatchers.IO) { LocalStore.saveThinking(doneId, n) } }
                         liveTaskId = ""
                         liveTaskMsgs = emptyList()
                     }
@@ -1363,67 +1471,74 @@ fun ChatHome(
                     val latestAssistant = merged.lastOrNull { it.role == "assistant" && !it.taskId.isNullOrEmpty() }
                     val tid = latestAssistant?.taskId
                     if (tid != null && tid !in AppState.thinkingNodes && (latestAssistant.elapsedMs ?: 0L) >= 3000L &&
-                        io { LocalStore.loadThinking(tid) }.getOrNull() == null
+                        loadingThinkingIds.add(tid)
                     ) {
-                        val historyTaskMsgs = io { api.taskMessages(tid) }.getOrNull()
-                        if (historyTaskMsgs != null) {
-                            val extracted = extractThinkingNodes(historyTaskMsgs)
-                            AppState.thinkingNodes[tid] = extracted
-                            io { LocalStore.saveThinking(tid, extracted) }
+                        launch {
+                            try {
+                                if (io { LocalStore.loadThinking(tid) }.getOrNull() == null) {
+                                    val historyTaskMsgs = io { api.taskMessages(tid) }.getOrNull()
+                                    if (historyTaskMsgs != null) {
+                                        val extracted = extractThinkingNodes(historyTaskMsgs)
+                                        AppState.thinkingNodes[tid] = extracted
+                                        io { LocalStore.saveThinking(tid, extracted) }
+                                    }
+                                }
+                            } finally {
+                                loadingThinkingIds.remove(tid)
+                            }
                         }
                     }
                 }
 
                 val liveGrew = liveTaskMsgs.size > prevLiveCount
                 val viewingThisChat = AppState.appInForeground && tab == "chat" && openIssue == null
-                if (viewingThisChat && merged.isNotEmpty() && (firstLoad || merged.size != prevCount || newVisibleArrived)) {
+                if (viewingThisChat && merged.isNotEmpty()) {
                     AppState.markSessionReadLocally(activeSid)
-                    io { api.markRead(activeSid) }
+                    // 切入新会话时 L798 已发 markRead；仅在停留当前会话新消息到达或同会话重载增补时发，消除重复请求
+                    val needMarkRead = (!firstLoad && (merged.size != prevCount || newVisibleArrived)) ||
+                        (firstLoad && prevCount > 0 && (merged.size != prevCount || newVisibleArrived))
+                    if (needMarkRead) {
+                        launch { io { api.markRead(activeSid) } }
+                    }
                 }
-                if (firstLoad) {
-                    val hadCurtain = sessionCurtain
-                    val skipRedundantSettle = !hadCurtain && listSettledForSession == activeSid && hadPrevMsgs && !msgsChanged
-                    // 仅在首次/带幕布/消息有增量变化时执行两帧测量锁底，避免命中新鲜缓存时无谓重跳
-                    if (!skipRedundantSettle && (merged.isNotEmpty() || waiting)) {
-                        withTimeoutOrNull(1_200) { settleToBottomTwice() }
+                if (!firstLoad) {
+                    if ((newVisibleArrived || promotedFromQueue || liveGrew) && wasBottom) {
+                        delay(45)
+                        withTimeoutOrNull(1_200) { scrollToBottom(animate = true) }
+                        hasNewBelow = false
+                    } else if (newVisibleArrived && !wasBottom) {
+                        hasNewBelow = true
                     }
-                    hasNewBelow = false
-                    listSettledForSession = activeSid
-                    if (hadCurtain) {
-                        val remain = (220L - (SystemClock.uptimeMillis() - curtainShownAtMs)).coerceAtLeast(0L)
-                        if (remain > 0L) delay(remain)
-                        withTimeoutOrNull(120) { withFrameNanos { } }
-                    }
-                    sessionCurtain = false
-                    sessions.firstOrNull { it.id == activeSid }?.updatedAt?.takeIf { it.isNotEmpty() }?.let {
-                        prefetchedUpdatedAt[activeSid] = it
-                    }
-                } else if ((newVisibleArrived || promotedFromQueue || liveGrew) && wasBottom) {
-                    delay(45)
-                    // 滚动动画依赖帧时钟，页面不可见时可能长时间挂起；限时，绝不让它卡住后续同步
-                    withTimeoutOrNull(1_200) { scrollToBottom(animate = true) }
-                    hasNewBelow = false
-                } else if (newVisibleArrived && !wasBottom) {
-                    hasNewBelow = true
+                } else if ((liveGrew || fastQueuedIds.isNotEmpty() || (activePending != null && fastPending == null)) && isAtBottom) {
+                    withTimeoutOrNull(600) { scrollToBottom(animate = false) }
                 }
                 lastVisibleTailId = nextTailId
                 firstLoad = false
                 chatLoadedKey = loadKey
                 status = ""
-            }.onFailure { e ->
-                loadingSession = false
-                if (activeSid == sessionId) {
-                    listSettledForSession = activeSid
-                    sessionCurtain = false
-                }
-                fail(e)
             }
             val nextDelay = when {
                 waiting -> 1400L
                 RealtimeClient.connected.value -> 25_000L
                 else -> 8000L
             }
-            AppState.foregroundPause(nextDelay)
+            coroutineScope {
+                val done = CompletableDeferred<Unit>()
+                val pauseJob = launch {
+                    AppState.foregroundPause(nextDelay)
+                    done.complete(Unit)
+                }
+                val wakeJob = launch {
+                    chatSyncWake.receive()
+                    if (!AppState.appInForegroundState.value) {
+                        snapshotFlow { AppState.appInForegroundState.value }.first { it }
+                    }
+                    done.complete(Unit)
+                }
+                done.await()
+                pauseJob.cancel()
+                wakeJob.cancel()
+            }
         }
     }
 
@@ -2146,11 +2261,11 @@ fun ChatHome(
                     }
                 }
 
-                // 方案 2：带未读会话首帧直接以纯白极简流光骨架承接，待最新消息贴底就绪后 190ms 柔和淡出
+                // 方案 2：带未读会话首帧直接以纯白极简流光骨架承接，待最新消息贴底就绪后 150ms 柔和淡出
                 androidx.compose.animation.AnimatedVisibility(
                     visible = sessionCurtain,
                     enter = EnterTransition.None,
-                    exit = fadeOut(tween(190)),
+                    exit = fadeOut(tween(150)),
                     modifier = Modifier.matchParentSize().padding(top = mainTopBarDp + chatTopBarDp, bottom = chatBottomBarDp)
                 ) {
                     ChatSyncSkeleton()
@@ -3030,10 +3145,10 @@ fun ChatHome(
                         onPrefetchSession = { s ->
                             io { api.messagesPage(s.id, limit = 30) }.getOrNull()?.let { page ->
                                 if (page.messages.isNotEmpty()) {
+                                    AppState.putHotMessages(scopeKey, s.id, page.messages, s.updatedAt)
                                     io { LocalStore.upsertChatMessages(scopeKey, s.id, page.messages) }
-                                }
-                                if (s.updatedAt.isNotEmpty()) {
-                                    prefetchedUpdatedAt[s.id] = s.updatedAt
+                                } else if (s.updatedAt.isNotEmpty()) {
+                                    AppState.markSessionPrefetched(scopeKey, s.id, s.updatedAt)
                                 }
                                 page.messages
                             }

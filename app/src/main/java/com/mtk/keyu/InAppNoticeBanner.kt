@@ -38,7 +38,7 @@ import kotlin.math.roundToInt
  */
 @Composable
 fun InAppNoticeBannerHost(
-    onOpenSession: (String) -> Unit,
+    onOpenSession: (String, String) -> Unit,
     onOpenIssue: (String) -> Unit,
 ) {
     val cur = AppState.inAppBanner.value
@@ -108,7 +108,7 @@ fun InAppNoticeBannerHost(
                         .clickable {
                             AppState.dismissInAppBanner(shown.id)
                             when {
-                                shown.sessionId.isNotEmpty() -> onOpenSession(shown.sessionId)
+                                shown.sessionId.isNotEmpty() -> onOpenSession(shown.sessionId, shown.agentId)
                                 shown.issueId.isNotEmpty() -> onOpenIssue(shown.issueId)
                             }
                         }

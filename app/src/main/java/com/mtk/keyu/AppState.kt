@@ -38,6 +38,7 @@ object AppState {
         val summary: String,
         val avatarUrl: String = "",
         val sessionId: String = "",
+        val agentId: String = "",
         val issueId: String = "",
     )
 
@@ -50,6 +51,7 @@ object AppState {
         summary: String,
         avatarUrl: String = "",
         sessionId: String = "",
+        agentId: String = "",
         issueId: String = "",
     ) {
         val msg = InAppBannerMsg(
@@ -59,6 +61,7 @@ object AppState {
             summary = summary,
             avatarUrl = avatarUrl,
             sessionId = sessionId,
+            agentId = agentId,
             issueId = issueId,
         )
         onMain { inAppBanner.value = msg }
@@ -88,6 +91,36 @@ object AppState {
     private val recentlyRenamedSession = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Long>>()
     /** 刚在本地标已读的会话：12 秒防回弹窗口（记录当时已见 updatedAt，防止并发旧 sessions() 响应把红点闪回）。 */
     private val recentlyReadSessionAt = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Long>>()
+
+    // 进程级会话热消息缓存（按 "$scopeKey|$sessionId" 严格隔离，LRU 上限 8 个）与共享预热版本戳
+    private const val HOT_MSG_CACHE_LIMIT = 8
+    private val hotMsgLock = Any()
+    private val hotMsgCache = object : LinkedHashMap<String, List<Msg>>(12, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<Msg>>?): Boolean = size > HOT_MSG_CACHE_LIMIT
+    }
+    private val prefetchedSessionAt = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    fun putHotMessages(scopeKey: String, sessionId: String, msgs: List<Msg>, updatedAt: String = "") {
+        if (scopeKey.isEmpty() || sessionId.isEmpty() || msgs.isEmpty()) return
+        val k = "$scopeKey|$sessionId"
+        synchronized(hotMsgLock) { hotMsgCache[k] = msgs }
+        if (updatedAt.isNotEmpty()) prefetchedSessionAt[k] = updatedAt
+    }
+
+    fun getHotMessages(scopeKey: String, sessionId: String): List<Msg>? {
+        if (scopeKey.isEmpty() || sessionId.isEmpty()) return null
+        return synchronized(hotMsgLock) { hotMsgCache["$scopeKey|$sessionId"] }
+    }
+
+    fun markSessionPrefetched(scopeKey: String, sessionId: String, updatedAt: String) {
+        if (scopeKey.isEmpty() || sessionId.isEmpty() || updatedAt.isEmpty()) return
+        prefetchedSessionAt["$scopeKey|$sessionId"] = updatedAt
+    }
+
+    fun isSessionPrefetchedAt(scopeKey: String, sessionId: String, updatedAt: String): Boolean {
+        if (scopeKey.isEmpty() || sessionId.isEmpty() || updatedAt.isEmpty()) return false
+        return prefetchedSessionAt["$scopeKey|$sessionId"] == updatedAt
+    }
 
     /** 正在运行/排队中的聊天会话映射：chatSessionId -> taskId。 */
     val runningTasks = mutableStateMapOf<String, String>()
@@ -421,6 +454,8 @@ object AppState {
             recentlyRenamedSession.clear()
             recentlyReadSessionAt.clear()
         }
+        synchronized(hotMsgLock) { hotMsgCache.clear() }
+        prefetchedSessionAt.clear()
         myUserId = ""
         onMain {
             sessions.clear()
@@ -559,6 +594,8 @@ object AppState {
             sessionsSnapshot = out
             out
         }
+        synchronized(hotMsgLock) { hotMsgCache.keys.removeIf { it.endsWith("|$sessionId") } }
+        prefetchedSessionAt.keys.removeIf { it.endsWith("|$sessionId") }
         val e = prefs.edit()
         if (prefs.getString("current_session", "") == sessionId) {
             e.putString("current_session", "")

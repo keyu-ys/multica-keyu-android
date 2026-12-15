@@ -142,7 +142,7 @@ object FloatPanelOverlay {
                             openMainApp(ctx, sessionId = null, issueId = notice.issueId)
                             mainHandler.postDelayed({ close() }, 120)
                         } else {
-                            openMainApp(ctx, sessionId = notice.sessionId.ifEmpty { null })
+                            openMainApp(ctx, sessionId = notice.sessionId.ifEmpty { null }, agentId = notice.agentId.ifEmpty { null })
                             mainHandler.postDelayed({ close() }, 120)
                         }
                     }
@@ -276,11 +276,14 @@ object FloatPanelOverlay {
         dismissBanner(wm)
     }
 
-    private fun openMainApp(ctx: Context, sessionId: String? = null, issueId: String? = null) {
+    private fun openMainApp(ctx: Context, sessionId: String? = null, issueId: String? = null, agentId: String? = null) {
         val i = Intent(ctx, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         if (!issueId.isNullOrEmpty()) i.putExtra("open_issue", issueId)
-        else if (!sessionId.isNullOrEmpty()) i.putExtra("open_session", sessionId)
+        else if (!sessionId.isNullOrEmpty()) {
+            i.putExtra("open_session", sessionId)
+            if (!agentId.isNullOrEmpty()) i.putExtra("open_agent_id", agentId)
+        }
         val started = runCatching { ctx.startActivity(i) }.isSuccess
         if (!started) {
             if (!issueId.isNullOrEmpty()) runCatching { Notify.openIssueIntent(ctx, issueId).send() }

@@ -48,6 +48,7 @@ class ReplyService : Service() {
     override fun onCreate() {
         super.onCreate()
         android.util.Log.i("MFLOAT", "ReplyService onCreate")
+        LocalStore.init(this)
         Notify.ensure(this)
         LocalShellEngine.refreshStatusAsync(applicationContext)
         prefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
@@ -261,6 +262,11 @@ class ReplyService : Service() {
                     changed.add(s)
                 }
 
+                val localScope = LocalStore.scopeOf(api, prefs)
+                if (changed.isNotEmpty()) {
+                    LocalStore.saveSessions(localScope, sessions)
+                }
+
                 // 单轮最多补发最近 3 条，防止停服后恢复刷屏
                 for (s in changed.sortedByDescending { it.updatedAt }.take(3)) {
                     if ((AppState.appInForeground && AppState.foregroundSessionId == s.id) || AppState.isSessionMuted(prefs, s.id)) {
@@ -269,6 +275,10 @@ class ReplyService : Service() {
                     }
 
                     val allMsgs = runCatching { api.messages(s.id) }.getOrDefault(emptyList())
+                    if (allMsgs.isNotEmpty()) {
+                        AppState.putHotMessages(localScope, s.id, allMsgs, s.updatedAt)
+                        LocalStore.upsertChatMessages(localScope, s.id, allMsgs)
+                    }
                     val latestReal = allMsgs.lastOrNull { !it.isWakeupRow }
                     if (latestReal != null && latestReal.role != "assistant") continue
                     val lastMsg = allMsgs.lastOrNull { it.role == "assistant" }
@@ -297,6 +307,7 @@ class ReplyService : Service() {
                                 summary = summary,
                                 avatarUrl = avatarUrl,
                                 sessionId = s.id,
+                                agentId = s.agentId,
                             )
                         }
                     } else if (NotifPrefs.isNotifDesired(prefs)) {
@@ -311,6 +322,7 @@ class ReplyService : Service() {
                                 sessionTitle = stripMentionProtocolForDisplay(s.title),
                                 summary = summary,
                                 avatarBitmap = avatarBmp,
+                                agentId = s.agentId,
                             )
                         }
                     }

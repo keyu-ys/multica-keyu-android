@@ -82,10 +82,11 @@ object Notify {
         return ch.importance >= NotificationManager.IMPORTANCE_HIGH
     }
 
-    fun openAppIntent(ctx: Context, sessionId: String? = null): PendingIntent {
+    fun openAppIntent(ctx: Context, sessionId: String? = null, agentId: String? = null): PendingIntent {
         val i = Intent(ctx, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         if (sessionId != null) i.putExtra("open_session", sessionId)
+        if (!agentId.isNullOrEmpty()) i.putExtra("open_agent_id", agentId)
         return PendingIntent.getActivity(
             ctx,
             sessionId?.hashCode() ?: 0,
@@ -257,6 +258,7 @@ object Notify {
         sessionTitle: String,
         summary: String,
         avatarBitmap: Bitmap? = null,
+        agentId: String = "",
     ) {
         ensure(ctx)
         val title = agentName.ifEmpty { "智能体" }
@@ -268,7 +270,7 @@ object Notify {
             fallbackTitle = title,
             conversationTitle = convTitle,
             singleSubText = convTitle,
-            intent = openAppIntent(ctx, sessionId),
+            intent = openAppIntent(ctx, sessionId, agentId.takeIf { it.isNotEmpty() }),
         )
         ctx.getSystemService(NotificationManager::class.java).notify(sessionId.hashCode(), n)
     }
