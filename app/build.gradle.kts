@@ -62,7 +62,7 @@ android {
             if (fixedStore.exists()) {
                 signingConfig = signingConfigs.getByName("fixed")
             }
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
         }
     }
 
@@ -76,7 +76,6 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
-        aidl = true
     }
 }
 
@@ -92,6 +91,4 @@ dependencies {
     implementation("androidx.savedstate:savedstate:1.4.0")
     implementation("androidx.customview:customview-poolingcontainer:1.0.0")
     implementation("com.caverock:androidsvg-aar:1.4")
-    implementation("dev.rikka.shizuku:api:13.1.5")
-    implementation("dev.rikka.shizuku:provider:13.1.5")
 }

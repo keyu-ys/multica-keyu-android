@@ -33,8 +33,6 @@ object Installer {
 
     fun canInstall(ctx: Context): Boolean = ctx.packageManager.canRequestPackageInstalls()
 
-    fun canInstallOrShizuku(ctx: Context): Boolean = canInstall(ctx) || ShizukuHelper.isReady()
-
     fun isSelfInstalled(ctx: Context): Boolean =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             runCatching { ctx.packageManager.getInstallSourceInfo(ctx.packageName).installingPackageName == ctx.packageName }
@@ -86,57 +84,6 @@ object Installer {
     }
 
     fun install(ctx: Context, apk: File, attId: String, info: ApkInfo) {
-        if (ShizukuHelper.isReady()) {
-            AppState.updateInstall(attId) {
-                it.copy(
-                    phase = AppState.InstallPhase.INSTALLING,
-                    pkg = info.pkg,
-                    label = info.label,
-                    version = info.version,
-                    sizeBytes = info.sizeBytes,
-                    message = "Shizuku 静默安装中…"
-                )
-            }
-            val silentRes = kotlinx.coroutines.runBlocking {
-                ShizukuHelper.installApk(ctx.applicationContext, apk)
-            }
-            if (silentRes.isSuccess) {
-                deleteCachedApkAsync(ctx.applicationContext, attId)
-                AppState.updateInstall(attId) {
-                    it.copy(
-                        phase = AppState.InstallPhase.INSTALLED,
-                        pkg = info.pkg,
-                        label = info.label,
-                        confirmIntent = null,
-                        message = "已静默安装完成"
-                    )
-                }
-                if (info.pkg != ctx.packageName) {
-                    android.os.Handler(android.os.Looper.getMainLooper()).post {
-                        android.widget.Toast.makeText(ctx.applicationContext, "${info.label} 已静默安装完成", android.widget.Toast.LENGTH_SHORT).show()
-                    }
-                    if (!AppState.appInForeground && info.pkg.isNotEmpty()) {
-                        Notify.ensure(ctx)
-                        Notify.installDone(ctx, info.label, info.pkg)
-                        if (AppState.bubbleRunning.value) {
-                            val notice = AppState.CompletionNotice(
-                                sessionId = "",
-                                agentName = info.label,
-                                summary = "新版本已静默安装完成，可直接打开验收",
-                                hasApk = true,
-                                installedPkg = info.pkg
-                            )
-                            AppState.completionNotice.value = notice
-                            AppState.notifyBubble()
-                            FloatPanelOverlay.showCompletion(ctx.applicationContext, notice)
-                        }
-                    }
-                }
-                return
-            } else {
-                android.util.Log.w("MFLOAT", "Shizuku silent install failed, falling back: ${silentRes.exceptionOrNull()?.message}")
-            }
-        }
         val installer = ctx.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(info.pkg)

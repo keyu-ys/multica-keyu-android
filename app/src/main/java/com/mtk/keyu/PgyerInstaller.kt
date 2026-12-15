@@ -647,7 +647,7 @@ fun PgyerApkCard(
 
     fun triggerResolveAndInstall(manualPwd: String? = null) {
         if (resolving) return
-        if (!Installer.canInstallOrShizuku(ctx.applicationContext)) {
+        if (!Installer.canInstall(ctx.applicationContext)) {
             resolveError = "需先开启允许安装应用权限"
             Installer.openInstallPermissionSettings(ctx)
             return

@@ -132,7 +132,6 @@ class MainActivity : ComponentActivity() {
         )
         val prefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
         LocalStore.init(this)
-        ShizukuHelper.init()
         val api = Api(prefs)
         intent?.getStringExtra("open_session")?.takeIf { it.isNotEmpty() }?.let {
             openSession.value = it to SystemClock.uptimeMillis()
