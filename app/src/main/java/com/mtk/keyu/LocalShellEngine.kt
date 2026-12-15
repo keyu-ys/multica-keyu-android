@@ -1,6 +1,5 @@
 package com.mtk.keyu
 
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -174,26 +173,6 @@ object LocalShellEngine {
         if (!runCatching { ctx.startActivity(wifi); true }.getOrDefault(false)) {
             runCatching { ctx.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
         }
-    }
-
-    /** 跳转小米「通知显示方式」或系统通知设置，便于开启原生样式直接回复。 */
-    fun openXiaomiNotifStyleSettings(ctx: Context): Boolean {
-        val candidates = listOf(
-            ComponentName("com.miui.notification", "miui.notification.management.activity.NotificationDisplaySettingsActivity"),
-            ComponentName("com.android.settings", "com.android.settings.Settings\$ConfigureNotificationSettingsActivity"),
-        )
-        for (cn in candidates) {
-            val i = Intent().setComponent(cn).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            if (runCatching {
-                    val resolved = ctx.packageManager.resolveActivity(i, 0) ?: return@runCatching false
-                    if (!resolved.activityInfo.exported) return@runCatching false
-                    ctx.startActivity(i)
-                    true
-                }.getOrDefault(false)
-            ) return true
-        }
-        RomNotifHelper.openAppNotifSettings(ctx)
-        return false
     }
 
     fun appLabelForPackage(ctx: Context, pkg: String): String {

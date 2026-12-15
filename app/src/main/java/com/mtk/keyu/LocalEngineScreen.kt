@@ -375,22 +375,6 @@ fun LocalEngineScreen(
                             modifier = Modifier.padding(horizontal = 6.dp)
                         )
 
-                        if (
-                            isXiaomi &&
-                            (pairingPhase == LocalShellEngine.PairingPhase.SEARCHING ||
-                                pairingPhase == LocalShellEngine.PairingPhase.PORT_FOUND)
-                        ) {
-                            Text(
-                                "通知栏未见输入框？去切换原生通知样式",
-                                fontSize = 12.sp,
-                                color = Brand.Navy,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { LocalShellEngine.openXiaomiNotifStyleSettings(ctx) }
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-
                         if (feedbackErr && feedback.isNotEmpty()) {
                             Text(
                                 feedback,
