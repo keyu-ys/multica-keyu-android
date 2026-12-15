@@ -4040,13 +4040,24 @@ fun MessageRow(
                     }
                 }
                 val hasText = displayText.isNotEmpty() && displayText != "（见图片）"
+                val userInlineApks = remember(text, m.atts) { extractInlineApkTargets(text, m.atts) }
+                if (userInlineApks.isNotEmpty()) {
+                    InlineApkTargetCards(userInlineApks, api, m.atts)
+                }
+                val userRefAtts = remember(m.id, m.content) {
+                    Regex("/api/attachments/([0-9a-fA-F-]{36})/").findAll(m.content).map { it.groupValues[1] }.toSet()
+                }
                 val imgs = m.atts.filter { it.isImage() }
                 if (imgs.isNotEmpty()) {
                     Box(Modifier.padding(top = if (hasText) 8.dp else 0.dp)) { MediaGallery(api, imgs.map { it.toMediaRef() }) }
                 }
-                m.atts.filterNot { it.isImage() }.forEach { a ->
+                m.atts.filterNot { it.isImage() || it.id in userRefAtts }.forEach { a ->
                     Box(Modifier.padding(top = 8.dp)) {
-                        if (a.isVideo()) VideoCard(api, a.toMediaRef()) else FileAttachmentCard(api, a)
+                        when {
+                            a.isVideo() -> VideoCard(api, a.toMediaRef())
+                            a.name.endsWith(".apk", true) -> ApkCard(api, a)
+                            else -> FileAttachmentCard(api, a)
+                        }
                     }
                 }
             }

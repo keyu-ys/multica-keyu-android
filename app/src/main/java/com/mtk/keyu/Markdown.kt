@@ -71,6 +71,7 @@ internal sealed class MdBlock {
     data class Audio(val ref: MediaRef) : MdBlock()
     data class ApkLink(val label: String, val url: String) : MdBlock()
     data class PgyerLink(val label: String, val url: String) : MdBlock()
+    data class InlineApkProbe(val label: String, val url: String) : MdBlock()
     data class SmartLink(val label: String, val url: String) : MdBlock()
     data class FileCard(val name: String, val url: String) : MdBlock()
     data class RawHtml(val html: String) : MdBlock()
@@ -155,11 +156,12 @@ private fun mediaOnlyLine(t: String): List<MdBlock>? {
         }
     }
     LINK_LINE.find(t)?.let { m ->
-        val label = m.groupValues[1].trim()
+        val label = cleanInlineLinkLabel(m.groupValues[1])
         val url = m.groupValues[2].trim()
-        if (isWebUrl(url) && !url.startsWith("mailto:", true)) {
+        val canHandle = (isWebUrl(url) && !url.startsWith("mailto:", true)) || url.startsWith("/api/attachments/", true)
+        if (canHandle) {
             when {
-                looksLikeApk(url) -> return listOf(MdBlock.ApkLink(label, url))
+                looksLikeApkLink(label, url) -> return listOf(MdBlock.ApkLink(label, url))
                 isPgyerAppUrl(url) -> return listOf(MdBlock.PgyerLink(label, url))
                 looksLikeVideo(url) -> return listOf(MdBlock.Video(MediaRef(url, label)))
                 looksLikeImage(url) -> return listOf(MdBlock.Gallery(listOf(MediaRef(url, label))))
@@ -353,6 +355,144 @@ private fun RevealBlock(index: Int, content: @Composable () -> Unit) {
     }) { content() }
 }
 
+internal val LocalSuppressInlineApkCards = compositionLocalOf { false }
+
+internal sealed class InlineApkTarget {
+    abstract val dedupKey: String
+    data class DirectApk(val label: String, val url: String, override val dedupKey: String) : InlineApkTarget()
+    data class Pgyer(val label: String, val url: String, override val dedupKey: String) : InlineApkTarget()
+    data class ProbeCandidate(val label: String, val url: String, override val dedupKey: String) : InlineApkTarget()
+}
+
+private val INLINE_CODE_SPAN_RE = Regex("`[^`]*`")
+private val MULTICA_ATT_PATH_RE = Regex("/api/attachments/([0-9a-fA-F-]{36})/(?:download|thumbnail)")
+private val INLINE_LINK_OR_URL_RE = Regex(
+    "!file\\[((?:\\\\.|[^\\]\\\\])*)]\\(\\s*<?([^)\\s>]+)>?\\)" +
+        "|(?<!!)\\[((?:\\\\.|\\[[^\\]]*]|[^\\[\\]])+)]\\(\\s*<?([^)\\s>]+)>?(?:\\s+\"[^\"]*\")?\\s*\\)" +
+        "|(?<![\\w(\\[<\"'=])(https?://[^\\s<>()\\[\\]\"'，。、；（）【】《》：“”！？]+)"
+)
+
+internal fun cleanInlineLinkLabel(raw: String): String =
+    raw.trim()
+        .removeSurrounding("***")
+        .removeSurrounding("**")
+        .removeSurrounding("__")
+        .removeSurrounding("*")
+        .removeSurrounding("`")
+        .replace(Regex("\\\\([\\[\\]()])"), "$1")
+        .trim()
+
+/**
+ * 从段落、列表项、引用块或表格单元格文本中按出现顺序提取去重后的行内 APK / 蒲公英安装目标：
+ * - 自动忽略反引号行内代码（避免文档示例误挂安装包卡片）；
+ * - 兼容 Markdown 链接、HTML `<a>` 标签、`!file[...]`、站内 `/api/attachments/...`、裸 URL 及网关下载候选链接。
+ */
+internal fun extractInlineApkTargets(rawText: String, atts: List<Att> = emptyList()): List<InlineApkTarget> {
+    if (rawText.isBlank()) return emptyList()
+    val fastMayHaveLink = rawText.contains("http://", ignoreCase = true) ||
+        rawText.contains("https://", ignoreCase = true) ||
+        rawText.contains("/api/attachments/", ignoreCase = true) ||
+        rawText.contains("<a ", ignoreCase = true)
+    if (!fastMayHaveLink) return emptyList()
+
+    val normalized = normalizeInlineHtml(INLINE_CODE_SPAN_RE.replace(rawText, " "))
+    val seen = LinkedHashSet<String>()
+    val out = mutableListOf<InlineApkTarget>()
+
+    INLINE_LINK_OR_URL_RE.findAll(normalized).forEach { m ->
+        val rawLabel: String
+        val rawUrl: String
+        when {
+            m.groups[2] != null -> {
+                rawLabel = m.groupValues[1]
+                rawUrl = m.groupValues[2]
+            }
+            m.groups[4] != null -> {
+                rawLabel = m.groupValues[3]
+                rawUrl = m.groupValues[4]
+            }
+            else -> {
+                rawLabel = ""
+                rawUrl = m.groupValues[5].trimEnd('.', ',', ';', ':', '!', '?', ')', ']', '）', '。', '，', '；')
+            }
+        }
+        val label = cleanInlineLinkLabel(rawLabel)
+        val url = rawUrl.trim()
+        if (url.isEmpty()) return@forEach
+
+        val attId = MULTICA_ATT_PATH_RE.find(url)?.groupValues?.get(1)
+        if (attId != null) {
+            val att = atts.firstOrNull { it.id == attId }
+            val isApkAtt = att?.name?.endsWith(".apk", ignoreCase = true) ?: looksLikeApkLink(label, url)
+            if (isApkAtt) {
+                val key = "att:${attId.lowercase()}"
+                if (seen.add(key)) {
+                    out.add(InlineApkTarget.DirectApk(label.ifBlank { att?.name ?: nameFromUrl(url) }, url, key))
+                }
+            }
+            return@forEach
+        }
+
+        val shortcut = extractPgyerShortcut(url)?.lowercase()
+        if (shortcut != null) {
+            val key = "pgyer:$shortcut"
+            if (seen.add(key)) {
+                out.add(InlineApkTarget.Pgyer(label, url, key))
+            }
+            return@forEach
+        }
+
+        if ((url.startsWith("http://", true) || url.startsWith("https://", true)) && looksLikeApkLink(label, url)) {
+            val key = "apk:$url"
+            if (seen.add(key)) {
+                out.add(InlineApkTarget.DirectApk(label, url, key))
+            }
+            return@forEach
+        }
+
+        if (label.isNotEmpty() && shouldProbeInlineApkCandidate(label, url)) {
+            val key = "probe:$url"
+            if (seen.add(key)) {
+                out.add(InlineApkTarget.ProbeCandidate(label, url, key))
+            }
+        }
+    }
+    return out
+}
+
+internal fun extractBlockInlineApkTargets(block: MdBlock, atts: List<Att> = emptyList()): List<InlineApkTarget> =
+    when (block) {
+        is MdBlock.Paragraph -> extractInlineApkTargets(block.text, atts)
+        is MdBlock.ListItem -> extractInlineApkTargets(block.text, atts)
+        is MdBlock.Quote -> extractInlineApkTargets(block.lines.joinToString("\n"), atts)
+        is MdBlock.Table -> extractInlineApkTargets(block.rows.flatten().joinToString("\n"), atts)
+        else -> emptyList()
+    }
+
+internal fun containsInlineApkOrPgyer(rawText: String, atts: List<Att> = emptyList()): Boolean =
+    extractInlineApkTargets(rawText, atts).any { it is InlineApkTarget.DirectApk || it is InlineApkTarget.Pgyer }
+
+@Composable
+internal fun InlineApkTargetCards(targets: List<InlineApkTarget>, api: Api, atts: List<Att>) {
+    if (targets.isEmpty() || LocalSuppressInlineApkCards.current) return
+    targets.forEach { t ->
+        when (t) {
+            is InlineApkTarget.DirectApk -> {
+                val id = api.attachmentIdOf(t.url)
+                if (id != null) {
+                    val att = atts.firstOrNull { it.id == id }
+                        ?: Att(id, t.label.ifBlank { nameFromUrl(t.url) }, "application/vnd.android.package-archive", 0L)
+                    ApkCard(api, att)
+                } else {
+                    UrlApkCard(api = api, url = t.url, label = t.label)
+                }
+            }
+            is InlineApkTarget.Pgyer -> PgyerApkCard(api = api, url = t.url, label = t.label)
+            is InlineApkTarget.ProbeCandidate -> InlineProbedApkCard(api = api, url = t.url, label = t.label)
+        }
+    }
+}
+
 @Composable
 internal fun MdBlockView(block: MdBlock, api: Api, atts: List<Att>) {
     when (block) {
@@ -362,7 +502,17 @@ internal fun MdBlockView(block: MdBlock, api: Api, atts: List<Att>) {
             else -> CodeBlock(block)
         }
         is MdBlock.RawHtml -> RichFenceCard("html", block.html, null)
-        is MdBlock.Table -> MdTable(block)
+        is MdBlock.Table -> {
+            val inlineApks = remember(block.rows, atts) { extractBlockInlineApkTargets(block, atts) }
+            if (inlineApks.isEmpty()) {
+                MdTable(block)
+            } else {
+                Column {
+                    MdTable(block)
+                    InlineApkTargetCards(inlineApks, api, atts)
+                }
+            }
+        }
         is MdBlock.Gallery -> MediaGallery(api, block.items)
         is MdBlock.Video -> VideoCard(api, block.ref)
         is MdBlock.Audio -> AudioCard(api, block.ref.url, block.ref.name)
@@ -376,6 +526,7 @@ internal fun MdBlockView(block: MdBlock, api: Api, atts: List<Att>) {
             }
         }
         is MdBlock.PgyerLink -> PgyerApkCard(api = api, url = block.url, label = block.label)
+        is MdBlock.InlineApkProbe -> InlineProbedApkCard(api = api, url = block.url, label = block.label)
         is MdBlock.SmartLink -> SmartLinkBlock(api, block.url, block.label)
         is MdBlock.FileCard -> {
             val id = api.attachmentIdOf(block.url)
@@ -387,23 +538,29 @@ internal fun MdBlockView(block: MdBlock, api: Api, atts: List<Att>) {
                 else UrlFileCard(api, block.url, block.name)
             }
         }
-        is MdBlock.Quote -> Row(
-            Modifier
-                .fillMaxWidth()
-                .height(IntrinsicSize.Min)
-                .clip(RoundedCornerShape(12.dp))
-                .background(Color(0xFFF6F7FA))
-                .padding(horizontal = 11.dp, vertical = 8.dp)
-        ) {
-            Box(
-                Modifier
-                    .width(2.5.dp)
-                    .fillMaxHeight()
-                    .clip(CircleShape)
-                    .background(Brand.Navy.copy(alpha = 0.28f))
-            )
-            Column(Modifier.padding(start = 10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                block.lines.forEach { ql -> PillText(inline(ql), color = Color(0xFF4C5364), fontSize = 14.5.sp, lineHeight = 21.sp) }
+        is MdBlock.Quote -> {
+            val inlineApks = remember(block.lines, atts) { extractBlockInlineApkTargets(block, atts) }
+            Column {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFFF6F7FA))
+                        .padding(horizontal = 11.dp, vertical = 8.dp)
+                ) {
+                    Box(
+                        Modifier
+                            .width(2.5.dp)
+                            .fillMaxHeight()
+                            .clip(CircleShape)
+                            .background(Brand.Navy.copy(alpha = 0.28f))
+                    )
+                    Column(Modifier.padding(start = 10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        block.lines.forEach { ql -> PillText(inline(ql), color = Color(0xFF4C5364), fontSize = 14.5.sp, lineHeight = 21.sp) }
+                    }
+                }
+                InlineApkTargetCards(inlineApks, api, atts)
             }
         }
         is MdBlock.Heading -> PillText(
@@ -412,7 +569,7 @@ internal fun MdBlockView(block: MdBlock, api: Api, atts: List<Att>) {
             lineHeight = 24.sp, modifier = Modifier.padding(top = 6.dp)
         )
         is MdBlock.ListItem -> {
-            val pgyerUrls = remember(block.text) { extractPgyerUrlsInText(block.text) }
+            val inlineApks = remember(block.text, atts) { extractInlineApkTargets(block.text, atts) }
             Column(Modifier.padding(start = (block.indent * 16).dp)) {
                 Row {
                     when (block.checked) {
@@ -433,18 +590,18 @@ internal fun MdBlockView(block: MdBlock, api: Api, atts: List<Att>) {
                         textDecoration = if (block.checked == true) TextDecoration.LineThrough else null
                     )
                 }
-                pgyerUrls.forEach { pUrl -> PgyerApkCard(api = api, url = pUrl) }
+                InlineApkTargetCards(inlineApks, api, atts)
             }
         }
         is MdBlock.Divider -> HorizontalDivider(color = Brand.Border, thickness = 1.dp, modifier = Modifier.padding(vertical = 4.dp))
         is MdBlock.Paragraph -> {
-            val pgyerUrls = remember(block.text) { extractPgyerUrlsInText(block.text) }
-            if (pgyerUrls.isEmpty()) {
+            val inlineApks = remember(block.text, atts) { extractInlineApkTargets(block.text, atts) }
+            if (inlineApks.isEmpty()) {
                 PillText(inline(block.text), fontSize = 15.sp, lineHeight = 23.sp, color = Brand.InkSoft)
             } else {
                 Column {
                     PillText(inline(block.text), fontSize = 15.sp, lineHeight = 23.sp, color = Brand.InkSoft)
-                    pgyerUrls.forEach { pUrl -> PgyerApkCard(api = api, url = pUrl) }
+                    InlineApkTargetCards(inlineApks, api, atts)
                 }
             }
         }

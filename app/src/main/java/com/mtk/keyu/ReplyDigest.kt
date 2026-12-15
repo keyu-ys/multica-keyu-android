@@ -264,8 +264,59 @@ private fun matchParagraphDecisionHeader(rawParagraph: String): Triple<Boolean, 
 private fun isInlinePassThrough(b: MdBlock): Boolean = when (b) {
     is MdBlock.Code -> b.closed && (b.lang == "html" || b.lang == "mermaid") && b.text.isNotBlank()
     is MdBlock.RawHtml -> true
-    is MdBlock.Gallery, is MdBlock.Video, is MdBlock.Audio, is MdBlock.ApkLink, is MdBlock.PgyerLink, is MdBlock.SmartLink, is MdBlock.FileCard -> true
+    is MdBlock.Gallery, is MdBlock.Video, is MdBlock.Audio, is MdBlock.ApkLink, is MdBlock.PgyerLink, is MdBlock.InlineApkProbe, is MdBlock.SmartLink, is MdBlock.FileCard -> true
     else -> false
+}
+
+/**
+ * 将折叠详情区（或 320dp 渐隐裁切预览区）内嵌在列表项、段落、引用块、表格中的 APK / 蒲公英卡片提升至折缝下方直出，
+ * 同时与顶部完整可见区去重，确保长回复折叠时绝不把安装包藏进抽屉，也绝不重复出双卡。
+ */
+private fun appendHiddenInlineApkPassThrough(
+    basePass: List<MdBlock>,
+    allWorkBlocks: List<MdBlock>,
+    visibleUnclippedBlocks: List<MdBlock>,
+): List<MdBlock> {
+    val seenKeys = HashSet<String>()
+    val attPathRe = Regex("/api/attachments/([0-9a-fA-F-]{36})/(?:download|thumbnail)")
+    fun recordUrlKey(url: String) {
+        val u = url.trim()
+        attPathRe.find(u)?.groupValues?.get(1)?.let { seenKeys.add("att:${it.lowercase()}") }
+        extractPgyerShortcut(u)?.lowercase()?.let { seenKeys.add("pgyer:$it") }
+        seenKeys.add("apk:$u")
+        seenKeys.add("probe:$u")
+    }
+    basePass.forEach { b ->
+        when (b) {
+            is MdBlock.ApkLink -> recordUrlKey(b.url)
+            is MdBlock.PgyerLink -> recordUrlKey(b.url)
+            is MdBlock.InlineApkProbe -> recordUrlKey(b.url)
+            is MdBlock.SmartLink -> recordUrlKey(b.url)
+            is MdBlock.FileCard -> recordUrlKey(b.url)
+            else -> Unit
+        }
+    }
+    val visibleSet = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<MdBlock, Boolean>())
+    visibleUnclippedBlocks.forEach { b ->
+        visibleSet.add(b)
+        extractBlockInlineApkTargets(b).forEach { t -> seenKeys.add(t.dedupKey) }
+    }
+    val merged = basePass.toMutableList()
+    allWorkBlocks.forEach { b ->
+        if (b in visibleSet) return@forEach
+        extractBlockInlineApkTargets(b).forEach { t ->
+            if (seenKeys.add(t.dedupKey)) {
+                merged.add(
+                    when (t) {
+                        is InlineApkTarget.DirectApk -> MdBlock.ApkLink(t.label, t.url)
+                        is InlineApkTarget.Pgyer -> MdBlock.PgyerLink(t.label, t.url)
+                        is InlineApkTarget.ProbeCandidate -> MdBlock.InlineApkProbe(t.label, t.url)
+                    }
+                )
+            }
+        }
+    }
+    return merged
 }
 
 private fun isDecisionFence(b: MdBlock): Boolean =
@@ -1230,7 +1281,7 @@ internal fun buildReplyDigest(raw: String): ReplyDigest? = DigestCache.getOrPut(
                 creaseMetaLabel = approxCharsLabel(afterChars),
                 sections = emptyList(),
                 decisions = decisions,
-                inlinePassThrough = inlinePass,
+                inlinePassThrough = appendHiddenInlineApkPassThrough(inlinePass, workBlocks, beforeDiv),
                 totalChars = totalContentChars,
             )
         }
@@ -1262,7 +1313,7 @@ internal fun buildReplyDigest(raw: String): ReplyDigest? = DigestCache.getOrPut(
                 creaseMetaLabel = approxCharsLabel(restChars),
                 sections = emptyList(),
                 decisions = decisions,
-                inlinePassThrough = inlinePass,
+                inlinePassThrough = appendHiddenInlineApkPassThrough(inlinePass, workBlocks, leadBlocks),
                 totalChars = totalContentChars,
             )
         }
@@ -1279,7 +1330,7 @@ internal fun buildReplyDigest(raw: String): ReplyDigest? = DigestCache.getOrPut(
             creaseMetaLabel = approxCharsLabel(totalContentChars),
             sections = emptyList(),
             decisions = decisions,
-            inlinePassThrough = inlinePass,
+            inlinePassThrough = appendHiddenInlineApkPassThrough(inlinePass, workBlocks, emptyList()),
             totalChars = totalContentChars,
         )
     }
@@ -1295,7 +1346,7 @@ internal fun buildReplyDigest(raw: String): ReplyDigest? = DigestCache.getOrPut(
             creaseMetaLabel = "",
             sections = emptyList(),
             decisions = decisions,
-            inlinePassThrough = inlinePass,
+            inlinePassThrough = appendHiddenInlineApkPassThrough(inlinePass, workBlocks, displayBlocks),
             totalChars = totalContentChars,
         )
     }
@@ -1419,7 +1470,9 @@ internal fun ReplyDigestView(
                             .wrapContentHeight(align = Alignment.Top, unbounded = true),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        digest.previewBlocks.forEach { b -> MdBlockView(b, api, atts) }
+                        CompositionLocalProvider(LocalSuppressInlineApkCards provides true) {
+                            digest.previewBlocks.forEach { b -> MdBlockView(b, api, atts) }
+                        }
                     }
                     Box(
                         Modifier
@@ -2011,8 +2064,8 @@ private fun EditorialBlockView(block: MdBlock, api: Api, atts: List<Att>, compac
             lineHeight = 22.5.sp,
         )
         is MdBlock.Paragraph -> {
-            val pgyerUrls = remember(block.text) { extractPgyerUrlsInText(block.text) }
-            if (pgyerUrls.isEmpty()) {
+            val inlineApks = remember(block.text, atts) { extractInlineApkTargets(block.text, atts) }
+            if (inlineApks.isEmpty()) {
                 PillText(
                     inline(block.text),
                     fontSize = bodySize,
@@ -2027,12 +2080,12 @@ private fun EditorialBlockView(block: MdBlock, api: Api, atts: List<Att>, compac
                         lineHeight = bodyLine,
                         color = EDITORIAL_BODY_INK,
                     )
-                    pgyerUrls.forEach { pUrl -> PgyerApkCard(api = api, url = pUrl) }
+                    InlineApkTargetCards(inlineApks, api, atts)
                 }
             }
         }
         is MdBlock.ListItem -> {
-            val pgyerUrls = remember(block.text) { extractPgyerUrlsInText(block.text) }
+            val inlineApks = remember(block.text, atts) { extractInlineApkTargets(block.text, atts) }
             Column(Modifier.fillMaxWidth().padding(start = (block.indent * 15).dp)) {
                 Row(
                     Modifier.fillMaxWidth(),
@@ -2081,19 +2134,25 @@ private fun EditorialBlockView(block: MdBlock, api: Api, atts: List<Att>, compac
                         modifier = Modifier.weight(1f)
                     )
                 }
-                pgyerUrls.forEach { pUrl -> PgyerApkCard(api = api, url = pUrl) }
+                InlineApkTargetCards(inlineApks, api, atts)
             }
         }
-        is MdBlock.Quote -> Column(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .background(Color(0xFFF6F7FA))
-                .padding(horizontal = 13.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            block.lines.forEach { ql ->
-                PillText(inline(ql), color = Color(0xFF4C5364), fontSize = 13.5.sp, lineHeight = 22.sp)
+        is MdBlock.Quote -> {
+            val inlineApks = remember(block.lines, atts) { extractBlockInlineApkTargets(block, atts) }
+            Column {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFFF6F7FA))
+                        .padding(horizontal = 13.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    block.lines.forEach { ql ->
+                        PillText(inline(ql), color = Color(0xFF4C5364), fontSize = 13.5.sp, lineHeight = 22.sp)
+                    }
+                }
+                InlineApkTargetCards(inlineApks, api, atts)
             }
         }
         is MdBlock.Divider -> HorizontalDivider(color = Color(0xFFEEF0F5), thickness = 0.6.dp)

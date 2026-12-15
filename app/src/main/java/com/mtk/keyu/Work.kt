@@ -7390,9 +7390,12 @@ private fun TaskOriginStreamCard(
     val allBlocks = remember(desc) {
         MarkdownCache.get(desc) ?: parseMarkdown(desc).also { MarkdownCache.put(desc, it) }
     }
-    val hasHeavy = remember(desc, allBlocks) {
+    val hasHeavy = remember(desc, allBlocks, atts) {
         desc.contains("![") || desc.contains("```") || allBlocks.any {
-            it is MdBlock.Code || it is MdBlock.Table || it is MdBlock.Gallery || it is MdBlock.Video || it is MdBlock.Audio || it is MdBlock.ApkLink || it is MdBlock.RawHtml
+            it is MdBlock.Code || it is MdBlock.Table || it is MdBlock.Gallery || it is MdBlock.Video ||
+                it is MdBlock.Audio || it is MdBlock.ApkLink || it is MdBlock.PgyerLink ||
+                it is MdBlock.InlineApkProbe || it is MdBlock.RawHtml ||
+                extractBlockInlineApkTargets(it, atts).isNotEmpty()
         }
     }
     val long = remember(desc, allBlocks, hasHeavy) {

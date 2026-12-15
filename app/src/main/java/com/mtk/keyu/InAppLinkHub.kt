@@ -95,6 +95,30 @@ enum class UrlKind { APK, VIDEO, IMAGE, AUDIO, PREVIEW_FILE, DOWNLOAD_FILE, WEB 
 
 private val AUDIO_EXT_RE = Regex("\\.(mp3|m4a|aac|wav|ogg|flac|opus|amr)(\\?.*)?$", RegexOption.IGNORE_CASE)
 private val APK_EXT_RE = Regex("\\.apk(\\?.*)?$", RegexOption.IGNORE_CASE)
+private val APK_QUERY_FILE_RE = Regex(
+    "(?:^|[?&;=\"'\\s/])([A-Za-z0-9._\\-\\u4e00-\\u9fa5]+\\.apk)(?=$|[&;\"'\\s])",
+    RegexOption.IGNORE_CASE
+)
+private val CODE_REPO_WEB_PATH_RE = Regex(
+    "/(blob|tree|wiki|commit|commits|pull|pulls|merge_requests|issues)(/|$)",
+    RegexOption.IGNORE_CASE
+)
+private val APK_INLINE_LABEL_HINT_RE = Regex(
+    "(?:^|[^A-Za-z])apk(?:$|[^A-Za-z])|安卓包|安装包|测试包|正式包|预览包|构建包|渠道包",
+    RegexOption.IGNORE_CASE
+)
+private val NON_ANDROID_PKG_HINT_RE = Regex(
+    "(?:^|[^A-Za-z])(ipa|ios|hap|appstore|testflight|dmg|exe|msi|pkg|deb|rpm)(?:$|[^A-Za-z])|鸿蒙|苹果",
+    RegexOption.IGNORE_CASE
+)
+private val GENERIC_APK_ACTION_LABEL_RE = Regex(
+    "^(?:点击|立即|点此|直接|前往|去)?\\s*(?:下载|获取|安装)?\\s*(?:最新|当前|安卓|Android)?\\s*(?:测试包|正式包|安装包|预览包|构建包|渠道包|新包|应用|包)?\\s*(?:apk)?\\s*(?:下载|安装|链接|地址)?$",
+    RegexOption.IGNORE_CASE
+)
+private val GENERIC_OR_HASH_APK_FILE_RE = Regex(
+    "^(?:[0-9a-f]{16,}|app|base|output|download|package|release|debug|app-release|app-debug|universal)\\.apk$",
+    RegexOption.IGNORE_CASE
+)
 private val DOWNLOAD_FILE_EXT_RE = Regex(
     "\\.(zip|rar|7z|tar|gz|tgz|bz2|xz|docx?|xlsx?|pptx?|ipa|hap|dmg|exe|msi|pkg|deb|rpm|bin|iso)(\\?.*)?$",
     RegexOption.IGNORE_CASE
@@ -102,8 +126,46 @@ private val DOWNLOAD_FILE_EXT_RE = Regex(
 private val DOWNLOAD_HINT_URL_RE = Regex("/(download|dl|artifact|artifacts|package|packages|file|files|release|apk)(/|$|\\?)", RegexOption.IGNORE_CASE)
 private val DOWNLOAD_HINT_LABEL_RE = Regex("(apk|安装包|下载|正式包|测试包|构建包|附件|录像|视频|音频|录音|pdf|文档|报告)", RegexOption.IGNORE_CASE)
 
+fun isCodeRepoWebViewUrl(nameOrUrl: String): Boolean {
+    val path = nameOrUrl.substringBefore('?').substringBefore('#')
+    return CODE_REPO_WEB_PATH_RE.containsMatchIn(path)
+}
+
+fun extractApkNameFromQuery(rawUrl: String): String? {
+    val noHash = rawUrl.substringBefore('#')
+    val qIdx = noHash.indexOf('?')
+    if (qIdx < 0 || qIdx + 1 >= noHash.length) return null
+    val rawQuery = noHash.substring(qIdx + 1)
+    val decoded = runCatching { URLDecoder.decode(rawQuery, "UTF-8") }.getOrDefault(rawQuery)
+    return APK_QUERY_FILE_RE.find(decoded)?.groupValues?.get(1)
+        ?: APK_QUERY_FILE_RE.find(rawQuery)?.groupValues?.get(1)
+}
+
 fun looksLikeAudio(nameOrUrl: String): Boolean = AUDIO_EXT_RE.containsMatchIn(nameOrUrl.substringBefore('#'))
-fun looksLikeApk(nameOrUrl: String): Boolean = APK_EXT_RE.containsMatchIn(nameOrUrl.substringBefore('#'))
+fun looksLikeApk(nameOrUrl: String): Boolean {
+    val noHash = nameOrUrl.substringBefore('#').trim()
+    if (noHash.isEmpty() || isCodeRepoWebViewUrl(noHash)) return false
+    if (APK_EXT_RE.containsMatchIn(noHash)) return true
+    return extractApkNameFromQuery(noHash) != null
+}
+fun looksLikeApkLink(label: String, url: String): Boolean {
+    val u = url.trim()
+    if (u.isEmpty() || isCodeRepoWebViewUrl(u)) return false
+    if (looksLikeApk(u)) return true
+    val l = label.trim()
+    return l.isNotEmpty() && looksLikeApk(l) && !isFeishuWebUrl(u) && !isPgyerAppUrl(u)
+}
+fun shouldProbeInlineApkCandidate(label: String, url: String): Boolean {
+    val u = url.trim()
+    val l = label.trim()
+    if (l.isEmpty() || u.isEmpty()) return false
+    val supportedScheme = u.startsWith("http://", true) || u.startsWith("https://", true) || u.startsWith("/api/attachments/", true)
+    if (!supportedScheme) return false
+    if (isFeishuWebUrl(u) || isPgyerAppUrl(u) || isCodeRepoWebViewUrl(u) || looksLikeApkLink(l, u)) return false
+    if (looksLikeDownloadFile(u) || looksLikeImage(u) || looksLikeVideo(u) || looksLikeAudio(u) || looksLikeBinaryPreviewFileUrl(u)) return false
+    if (NON_ANDROID_PKG_HINT_RE.containsMatchIn(l) || NON_ANDROID_PKG_HINT_RE.containsMatchIn(u.substringBefore('?'))) return false
+    return APK_INLINE_LABEL_HINT_RE.containsMatchIn(l)
+}
 fun looksLikeDownloadFile(nameOrUrl: String): Boolean = DOWNLOAD_FILE_EXT_RE.containsMatchIn(nameOrUrl.substringBefore('#'))
 
 fun looksLikePreviewFileUrl(url: String): Boolean {
@@ -275,8 +337,11 @@ fun classifyUrl(
 fun guessFileNameFromUrl(rawUrl: String): String {
     val clean = rawUrl.substringBefore('?').substringBefore('#').trimEnd('/')
     val seg = clean.substringAfterLast('/')
-    if (seg.isBlank() || seg.equals("download", true)) return ""
-    return runCatching { URLDecoder.decode(seg, "UTF-8") }.getOrDefault(seg)
+    val decodedSeg = if (seg.isBlank() || seg.equals("download", true)) ""
+    else runCatching { URLDecoder.decode(seg, "UTF-8") }.getOrDefault(seg)
+    if (decodedSeg.endsWith(".apk", true)) return decodedSeg
+    extractApkNameFromQuery(rawUrl)?.let { return it }
+    return decodedSeg
 }
 
 fun hostLabelOfUrl(rawUrl: String): String {
@@ -474,15 +539,43 @@ fun UrlApkCard(
     val ctx = LocalContext.current
     val installKey = remember(url) { "url_${urlStableHash(url)}" }
     val st = AppState.installs[installKey] ?: AppState.InstallStatus(sizeBytes = initialSize)
-    val fileNameHint = remember(url, label) {
-        guessFileNameFromUrl(url).takeIf { it.endsWith(".apk", true) }
+    val cachedProbe = remember(url) { LinkProbeCache.peek(url) }
+    var probedMeta by remember(url) { mutableStateOf(cachedProbe.second) }
+    LaunchedEffect(url, initialSize) {
+        if (initialSize <= 0L && st.sizeBytes <= 0L && !cachedProbe.first) {
+            probedMeta = LinkProbeCache.probe(api, url, timeoutMs = 2200L)
+        }
+    }
+    val resolvedApkFileName = remember(url, probedMeta) {
+        probedMeta?.fileName?.takeIf { it.endsWith(".apk", true) }
+            ?: guessFileNameFromUrl(probedMeta?.finalUrl?.ifBlank { url } ?: url).takeIf { it.endsWith(".apk", true) }
+            ?: guessFileNameFromUrl(url).takeIf { it.endsWith(".apk", true) }
+    }
+    val fileNameHint = remember(url, label, resolvedApkFileName) {
+        resolvedApkFileName
             ?: label.takeIf { it.isNotBlank() }
             ?: "安装包.apk"
+    }
+    val displayTitle = remember(st.label, label, resolvedApkFileName, fileNameHint) {
+        when {
+            st.label.isNotEmpty() -> st.label
+            label.isBlank() -> fileNameHint
+            resolvedApkFileName != null &&
+                GENERIC_APK_ACTION_LABEL_RE.matches(label.trim()) &&
+                !GENERIC_OR_HASH_APK_FILE_RE.matches(resolvedApkFileName) -> resolvedApkFileName
+            else -> label
+        }
+    }
+    val effectiveSize = when {
+        st.sizeBytes > 0L -> st.sizeBytes
+        initialSize > 0L -> initialSize
+        (probedMeta?.contentLength ?: 0L) > 0L -> probedMeta!!.contentLength
+        else -> 0L
     }
     val host = remember(url) { hostLabelOfUrl(url) }
     val meta = buildList {
         if (st.version.isNotEmpty()) add("v${st.version.trimStart('v', 'V')}")
-        val sz = Installer.formatSize(if (st.sizeBytes > 0) st.sizeBytes else initialSize)
+        val sz = Installer.formatSize(effectiveSize)
         if (sz.isNotEmpty()) add(sz)
         if (isEmpty() && host.isNotEmpty()) add(host)
         if (isEmpty()) add("APK")
@@ -539,7 +632,7 @@ fun UrlApkCard(
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
-                        st.label.ifEmpty { label.ifBlank { fileNameHint } },
+                        displayTitle,
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Brand.Ink,
@@ -632,7 +725,7 @@ fun UrlApkCard(
         }
         ApkActionSheetDialog(
             api = api,
-            title = st.label.ifEmpty { label.ifBlank { fileNameHint } },
+            title = displayTitle,
             metaLine = meta,
             cacheKeyHint = installKey,
             installCacheKeyHint = installKey,
@@ -1025,6 +1118,40 @@ fun SmartLinkBlock(api: Api, url: String, label: String) {
             fontSize = 15.sp,
             lineHeight = 23.sp,
             color = Brand.Ink
+        )
+    }
+}
+
+/**
+ * 行内疑似安装包下载接口（如无 `.apk` 后缀的网关/制品下载链接）的静默升级卡片：
+ * - 上方正文/列表行已正常展示文字链接，此处仅在后台响应头明确判定为 APK 时才在下方挂出原生安装卡片；
+ * - 若服务端返回普通网页或其他文件，完全静默不占空间、不产生重复文字链。
+ */
+@Composable
+fun InlineProbedApkCard(api: Api, url: String, label: String) {
+    val cached = remember(url) { LinkProbeCache.peek(url) }
+    var meta by remember(url) { mutableStateOf(cached.second) }
+    var probed by remember(url) { mutableStateOf(cached.first) }
+
+    LaunchedEffect(url) {
+        if (!probed) {
+            meta = LinkProbeCache.probe(api, url, timeoutMs = 2200L)
+            probed = true
+        }
+    }
+
+    val m = meta ?: return
+    val detectedKind = remember(url, label, m) {
+        classifyUrl(m.finalUrl.ifBlank { url }, label, m.contentType, m.fileName)
+    }
+    if (detectedKind == UrlKind.APK) {
+        val resolvedUrl = m.finalUrl.ifBlank { url }
+        val resolvedName = m.fileName.ifBlank { label }
+        UrlApkCard(
+            api = api,
+            url = resolvedUrl,
+            label = label.ifBlank { resolvedName },
+            initialSize = m.contentLength.coerceAtLeast(0L)
         )
     }
 }

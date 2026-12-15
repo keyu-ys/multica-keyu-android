@@ -294,7 +294,8 @@ class ReplyService : Service() {
                     val agentName = agentObj?.name?.takeIf { it.isNotBlank() } ?: "智能体"
                     val avatarUrl = agentObj?.avatarUrl.orEmpty()
                     val rawSummary = lastMsg?.content?.ifBlank { s.lastContent } ?: s.lastContent
-                    val summary = Notify.cleanSummary(rawSummary, apkAtt != null, imgCount)
+                    val hasApkInMsg = apkAtt != null || containsInlineApkOrPgyer(rawSummary, lastMsg?.atts.orEmpty())
+                    val summary = Notify.cleanSummary(rawSummary, hasApkInMsg, imgCount)
 
                     android.util.Log.i("MFLOAT", "New reply detected sid=${s.id} bubble=${AppState.bubbleRunning.value} fg=${AppState.appInForeground} unread=${s.unread}")
                     AppState.workingStatus.value = null
@@ -335,7 +336,7 @@ class ReplyService : Service() {
                             agentName = agentName,
                             avatarUrl = avatarUrl,
                             summary = summary,
-                            hasApk = apkAtt != null
+                            hasApk = hasApkInMsg
                         )
                         AppState.completionNotice.value = notice
                         AppState.notifyBubble()
