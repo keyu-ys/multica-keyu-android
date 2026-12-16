@@ -259,8 +259,9 @@ class BootReceiver : BroadcastReceiver() {
         val action = intent?.action ?: return
         if (action != Intent.ACTION_BOOT_COMPLETED && action != Intent.ACTION_MY_PACKAGE_REPLACED) return
         val appCtx = context.applicationContext
+        AccessRevocationManager.init(appCtx)
         val prefs = appCtx.getSharedPreferences("settings", Context.MODE_PRIVATE)
-        if (!Api(prefs).loggedIn) return
+        if (!Api(prefs).loggedIn || AccessRevocationManager.isCurrentWorkspaceBlocked(prefs)) return
         if (NotifPrefs.isNotifDesired(prefs) || prefs.getBoolean("bubble", false)) {
             runCatching { ReplyService.start(appCtx) }
             KeepAliveScheduler.schedule(appCtx)
@@ -316,8 +317,10 @@ class BootReceiver : BroadcastReceiver() {
 class KeepAliveReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val appCtx = context.applicationContext
+        AccessRevocationManager.init(appCtx)
         val prefs = appCtx.getSharedPreferences("settings", Context.MODE_PRIVATE)
         val shouldRun = Api(prefs).loggedIn &&
+            !AccessRevocationManager.isCurrentWorkspaceBlocked(prefs) &&
             (NotifPrefs.isNotifDesired(prefs) || AppState.bubbleRunning.value || prefs.getBoolean("bubble", false))
         if (!shouldRun) {
             KeepAliveScheduler.cancel(appCtx)

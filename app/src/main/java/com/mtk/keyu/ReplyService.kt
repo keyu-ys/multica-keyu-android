@@ -66,6 +66,10 @@ class ReplyService : Service() {
                 ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Multica:KeepAliveWake")
                 ?.apply { setReferenceCounted(false) }
         }.getOrNull()
+        if (!api.loggedIn || AccessRevocationManager.isCurrentWorkspaceBlocked(prefs)) {
+            stopSelf()
+            return
+        }
         loadWatermarksForCurrentScope()
         registerNetworkWatcher()
         KeepAliveScheduler.schedule(this)
@@ -126,7 +130,7 @@ class ReplyService : Service() {
     }
 
     internal fun onWakeSignal(forceReconnect: Boolean = false, holdWakeLock: Boolean = false) {
-        if (!::prefs.isInitialized || !::api.isInitialized || !api.loggedIn) return
+        if (!::prefs.isInitialized || !::api.isInitialized || !api.loggedIn || AccessRevocationManager.isCurrentWorkspaceBlocked(prefs)) return
         if (holdWakeLock) {
             runCatching { wakeLock?.acquire(15_000L) }
         }
@@ -165,6 +169,11 @@ class ReplyService : Service() {
                 updateUnread(list.count { it.unread && it.id !in runningIds && !AppState.isSessionMuted(prefs, it.id) })
             }.onFailure { e ->
                 android.util.Log.w("MFLOAT", "ReplyService prime error: ${e.message}")
+                if (e is AuthExpired || e is WorkspaceAccessRevoked) {
+                    AccessRevocationManager.handleException(prefs, e)
+                    stopSelf()
+                    return@launch
+                }
             }
         }
 
@@ -199,9 +208,10 @@ class ReplyService : Service() {
             if (gap < 1_200L) delay(1_200L - gap)
             lastPollMs = System.currentTimeMillis()
             round++
-            if (!api.loggedIn) {
+            if (!api.loggedIn || AccessRevocationManager.isCurrentWorkspaceBlocked(prefs)) {
                 releaseWakeLockQuietly()
-                continue
+                stopSelf()
+                break
             }
             try {
                 val sk = currentScopeKey()
@@ -394,6 +404,14 @@ class ReplyService : Service() {
                         lastNotifiedChatMsgId,
                     )
                 }
+            } catch (e: AuthExpired) {
+                AccessRevocationManager.handleException(prefs, e)
+                stopSelf()
+                break
+            } catch (e: WorkspaceAccessRevoked) {
+                AccessRevocationManager.handleException(prefs, e)
+                stopSelf()
+                break
             } catch (e: Throwable) {
                 android.util.Log.w("MFLOAT", "ReplyService poll error: ${e.message}")
             } finally {

@@ -147,6 +147,21 @@ object Notify {
         }
     }
 
+    /** 退出登录或权限被撤销时清理所有业务通知及内存叠行历史（不误伤无线调试配对通知等系统级通道）。 */
+    fun clearAllBusinessNotifications(ctx: Context) {
+        conversationHistory.clear()
+        runCatching {
+            val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
+            val businessChannels = setOf(CH_REPLY_V2, CH_REPLY, CH_INSTALL)
+            nm.activeNotifications.forEach { sbn ->
+                val ch = sbn.notification?.channelId.orEmpty()
+                if (ch in businessChannels) {
+                    nm.cancel(sbn.tag, sbn.id)
+                }
+            }
+        }
+    }
+
     private fun toCircleBitmap(src: Bitmap): Bitmap {
         val size = 128
         val scaled = if (src.width == size && src.height == size) src else Bitmap.createScaledBitmap(src, size, size, true)

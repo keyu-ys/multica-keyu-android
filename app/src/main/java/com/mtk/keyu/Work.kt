@@ -860,7 +860,8 @@ fun WorkInbox(
                 }
             }
         }.onFailure { e ->
-            if (e is AuthExpired) onAuthExpired() else error = e.message ?: "加载失败"
+            if (e is AuthExpired) onAuthExpired()
+            else if (e !is WorkspaceAccessRevoked) error = e.message ?: "加载失败"
         }
         loading = false
     }
@@ -2803,7 +2804,7 @@ fun IssueScreen(
                 prevIssue?.let { mutateCachedMissionStatus(listOf(it.id), it.status) }
                 prevChildren.forEach { mutateCachedMissionStatus(listOf(it.id), it.status) }
                 if (e is AuthExpired) onAuthExpired()
-                else AppState.showToast("修改状态失败：${e.message}", MicroToastIcon.INFO, danger = true)
+                else if (e !is WorkspaceAccessRevoked) AppState.showToast("修改状态失败：${e.message}", MicroToastIcon.INFO, danger = true)
             }
         }
     }
@@ -3137,6 +3138,7 @@ fun IssueScreen(
                 error = ""
             }.onFailure { e ->
                 if (e is AuthExpired) { onAuthExpired(); return@LaunchedEffect }
+                if (e is WorkspaceAccessRevoked) return@LaunchedEffect
                 error = e.message ?: "加载失败"
             }
             loading = false
@@ -3503,7 +3505,7 @@ fun IssueScreen(
                 entries = prev
                 WorkCache.setTimeline(scopeKey, issueId, prev)
                 if (e is AuthExpired) onAuthExpired()
-                else AppState.showToast("表情回应失败：${e.message}", MicroToastIcon.INFO, danger = true)
+                else if (e !is WorkspaceAccessRevoked) AppState.showToast("表情回应失败：${e.message}", MicroToastIcon.INFO, danger = true)
             }
         }
     }
@@ -3529,7 +3531,7 @@ fun IssueScreen(
                 issue = prev
                 WorkCache.setIssue(scopeKey, prev)
                 if (e is AuthExpired) onAuthExpired()
-                else AppState.showToast("表情回应失败：${e.message}", MicroToastIcon.INFO, danger = true)
+                else if (e !is WorkspaceAccessRevoked) AppState.showToast("表情回应失败：${e.message}", MicroToastIcon.INFO, danger = true)
             }
         }
     }
@@ -4766,7 +4768,7 @@ fun IssueScreen(
                                     }
                                     if (images.isEmpty() && imgs.isNotEmpty()) images = imgs
                                     if (e is AuthExpired) onAuthExpired()
-                                    else AppState.showToast("发送失败：${e.message}", MicroToastIcon.INFO, danger = true)
+                                    else if (e !is WorkspaceAccessRevoked) AppState.showToast("发送失败：${e.message}", MicroToastIcon.INFO, danger = true)
                                 }
                             } finally {
                                 sending = false

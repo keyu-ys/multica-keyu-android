@@ -55,8 +55,9 @@ class BubbleService : Service() {
         }
 
         // 开启悬浮助手时同步拉起后台消息监听服务，确保回复弹窗与未读提醒正常触发
+        AccessRevocationManager.init(this)
         val prefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
-        if (Api(prefs).loggedIn && prefs.getBoolean("bubble_alert", true) && !AppState.notifRunning.value) {
+        if (Api(prefs).loggedIn && !AccessRevocationManager.isCurrentWorkspaceBlocked(prefs) && prefs.getBoolean("bubble_alert", true) && !AppState.notifRunning.value) {
             runCatching { ReplyService.start(this) }
         }
 

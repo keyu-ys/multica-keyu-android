@@ -193,7 +193,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         fun ensureDefaultNotif() {
-            if (!Api(prefs).loggedIn || !NotifPrefs.isNotifDesired(prefs)) return
+            if (!Api(prefs).loggedIn || AccessRevocationManager.isCurrentWorkspaceBlocked(prefs) || !NotifPrefs.isNotifDesired(prefs)) return
             if (Build.VERSION.SDK_INT >= 33 &&
                 checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
             ) {
@@ -315,7 +315,7 @@ class MainActivity : ComponentActivity() {
             }
             AppState.resumeTick.intValue++
         }
-        if (Api(prefs).loggedIn) {
+        if (Api(prefs).loggedIn && !AccessRevocationManager.isCurrentWorkspaceBlocked(prefs)) {
             RealtimeClient.start(prefs, force = !RealtimeClient.connected.value || bgDurationMs > 25_000L)
             val wantNotif = NotifPrefs.isNotifDesired(prefs) || AppState.bubbleRunning.value || prefs.getBoolean("bubble", false)
             val permOk = Build.VERSION.SDK_INT < 33 ||
@@ -404,14 +404,30 @@ fun App(
     control: Control
 ) {
     val appCtx = LocalContext.current
-    var screen by remember { mutableStateOf(if (api.loggedIn) "chat" else "settings") }
-    var notice by remember { mutableStateOf("") }
+    var workspaceBlocked by remember { mutableStateOf(AccessRevocationManager.isCurrentWorkspaceBlocked(prefs)) }
+    var availableWorkspaces by remember { mutableStateOf(AccessRevocationManager.loadAvailableWorkspaces(prefs)) }
+    var screen by remember { mutableStateOf(if (api.loggedIn && !workspaceBlocked) "chat" else "settings") }
+    var notice by remember { mutableStateOf(AccessRevocationManager.peekPendingNotice(prefs)) }
     var openNotifSubPage by remember { mutableStateOf(false) }
     var openLocalEngineSubPage by remember { mutableStateOf(false) }
     var showNotifGuide by remember { mutableStateOf(false) }
 
-    LaunchedEffect(screen, api.loggedIn) {
-        if (screen == "chat" && api.loggedIn && !showNotifGuide) {
+    val revocationEv by AppState.accessRevocation
+    LaunchedEffect(revocationEv?.seq) {
+        val ev = revocationEv ?: return@LaunchedEffect
+        AppState.consumeAccessRevocation(ev.seq)
+        notice = ev.message
+        workspaceBlocked = !ev.loggedOut && AccessRevocationManager.isCurrentWorkspaceBlocked(prefs)
+        availableWorkspaces = ev.remainingWorkspaces
+        openSession.value = null
+        AppState.openIssueReq.value = null
+        openNotifSubPage = false
+        openLocalEngineSubPage = false
+        screen = "settings"
+    }
+
+    LaunchedEffect(screen, api.loggedIn, workspaceBlocked) {
+        if (screen == "chat" && api.loggedIn && !workspaceBlocked && !showNotifGuide) {
             delay(700L)
             if (NotifInstallGuide.needsGuide(appCtx, prefs)) {
                 showNotifGuide = true
@@ -420,13 +436,13 @@ fun App(
     }
 
     // 无论当前停留在设置页还是对话页，点击系统通知或悬浮提醒都立即回到对话并打开目标会话
-    LaunchedEffect(openSession.value) {
-        if (openSession.value != null && api.loggedIn && screen != "chat") {
+    LaunchedEffect(openSession.value, workspaceBlocked) {
+        if (openSession.value != null && api.loggedIn && !workspaceBlocked && screen != "chat") {
             screen = "chat"
         }
     }
-    LaunchedEffect(AppState.openIssueReq.value) {
-        if (AppState.openIssueReq.value != null && api.loggedIn && screen != "chat") {
+    LaunchedEffect(AppState.openIssueReq.value, workspaceBlocked) {
+        if (AppState.openIssueReq.value != null && api.loggedIn && !workspaceBlocked && screen != "chat") {
             screen = "chat"
         }
     }
@@ -440,6 +456,10 @@ fun App(
         }
     }
 
+    fun triggerAuthExpired() {
+        AccessRevocationManager.revokeForAuthExpired(prefs, AuthExpired())
+    }
+
     Box(Modifier.fillMaxSize()) {
         when (screen) {
             "chat" -> ChatHome(
@@ -449,13 +469,7 @@ fun App(
                 control = control,
                 onSettings = { openNotifSubPage = false; openLocalEngineSubPage = false; screen = "settings" },
                 onQuota = { screen = "quota" },
-                onAuthExpired = {
-                    prefs.edit().remove("token").apply()
-                    notice = "登录已失效，请重新登录"
-                    openNotifSubPage = false
-                    openLocalEngineSubPage = false
-                    screen = "settings"
-                }
+                onAuthExpired = ::triggerAuthExpired
             )
             "quota" -> {
                 BackHandler { screen = "chat" }
@@ -463,27 +477,46 @@ fun App(
                     api = api,
                     prefs = prefs,
                     onBack = { screen = "chat" },
-                    onAuthExpired = {
-                        prefs.edit().remove("token").apply()
-                        notice = "登录已失效，请重新登录"
-                        openNotifSubPage = false
-                        openLocalEngineSubPage = false
-                        screen = "settings"
-                    }
+                    onAuthExpired = ::triggerAuthExpired
                 )
             }
             else -> {
-                BackHandler(api.loggedIn) { openNotifSubPage = false; openLocalEngineSubPage = false; screen = "chat" }
+                val canReturnToChat = api.loggedIn && !workspaceBlocked
+                BackHandler(canReturnToChat) { openNotifSubPage = false; openLocalEngineSubPage = false; screen = "chat" }
                 Box(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
                     SettingsScreen(
                         api = api,
                         prefs = prefs,
                         notice = notice,
                         control = control,
+                        workspaceBlocked = workspaceBlocked,
+                        availableWorkspaces = availableWorkspaces,
                         initialOpenNotif = openNotifSubPage,
                         initialOpenLocalEngine = openLocalEngineSubPage,
                         onConsumeLocalEngine = { openLocalEngineSubPage = false },
-                        onDone = { notice = ""; openNotifSubPage = false; openLocalEngineSubPage = false; screen = "chat" }
+                        onWorkspaceUnlocked = {
+                            workspaceBlocked = false
+                            availableWorkspaces = emptyList()
+                            notice = ""
+                            openNotifSubPage = false
+                            openLocalEngineSubPage = false
+                            if (api.loggedIn) {
+                                RealtimeClient.start(prefs, force = true)
+                                control.ensureDefaultNotif()
+                                screen = "chat"
+                            }
+                        },
+                        onDone = {
+                            if (api.loggedIn && !AccessRevocationManager.isCurrentWorkspaceBlocked(prefs)) {
+                                workspaceBlocked = false
+                                availableWorkspaces = emptyList()
+                                notice = ""
+                                AccessRevocationManager.clearPendingNotice(prefs)
+                                openNotifSubPage = false
+                                openLocalEngineSubPage = false
+                                screen = "chat"
+                            }
+                        }
                     )
                 }
             }
@@ -846,7 +879,10 @@ fun ChatHome(
 
     fun fail(e: Throwable) {
         if (e is AuthExpired) {
+            AccessRevocationManager.handleException(prefs, e)
             onAuthExpired()
+        } else if (e is WorkspaceAccessRevoked) {
+            AccessRevocationManager.handleException(prefs, e)
         } else {
             val isNet = e is java.io.IOException ||
                 e.message?.contains("Unable to resolve host", true) == true ||

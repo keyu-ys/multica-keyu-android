@@ -23,8 +23,21 @@ object AppState {
     val bubbleRunning = mutableStateOf(false)
     val inMultiWindowMode = mutableStateOf(false)
     val openLocalEngineReq = mutableIntStateOf(0)
+    val accessRevocation = mutableStateOf<AccessRevocationEvent?>(null)
     val microToast = mutableStateOf<MicroToastMsg?>(null)
     private val toastSeq = java.util.concurrent.atomic.AtomicLong(1L)
+
+    fun emitAccessRevocation(ev: AccessRevocationEvent) {
+        onMain { accessRevocation.value = ev }
+    }
+
+    fun consumeAccessRevocation(seq: Long) {
+        onMain {
+            if (accessRevocation.value?.seq == seq) {
+                accessRevocation.value = null
+            }
+        }
+    }
 
     fun showToast(text: String, icon: MicroToastIcon = MicroToastIcon.CHECK, danger: Boolean = false) {
         val msg = MicroToastMsg(toastSeq.incrementAndGet(), text, icon, danger)
@@ -471,6 +484,12 @@ object AppState {
             runningTasks.clear()
             meProfile.value = null
             workspaceIssuePrefix.value = ""
+            inAppBanner.value = null
+            completionNotice.value = null
+            workingStatus.value = null
+            openIssueReq.value = null
+            unreadCount.intValue = 0
+            workUnread.intValue = 0
             membersVersion.intValue++
             agentsVersion.intValue++
             squadsVersion.intValue++

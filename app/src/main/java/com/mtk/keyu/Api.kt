@@ -13,7 +13,10 @@ import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.TimeUnit
 
-class AuthExpired : Exception("登录已失效，请重新登录")
+class AuthExpired(
+    message: String = "登录已失效，请重新登录",
+    val kind: AccessRevocationKind = AccessRevocationKind.SESSION_EXPIRED,
+) : Exception(message)
 
 data class UserProfile(val name: String, val email: String, val avatarUrl: String)
 data class AgentSkillRef(
@@ -200,7 +203,7 @@ data class UrlProbeMeta(
     val contentLength: Long,
 )
 
-/** 直连 Multica 服务端的极简客户端。只在 401 时视为登录失效，网络抖动不会清掉登录态。 */
+/** 直连 Multica 服务端的极简客户端。严格以服务端 401/账号停用 403/二次核验工作区成员失效为准，网络抖动不会清掉登录态。 */
 class Api(private val prefs: SharedPreferences) {
     companion object {
         /** 全应用共用一个连接池：回前台时可一次性清掉后台期间被系统/NAT 静默断开的死连接。 */
@@ -209,6 +212,10 @@ class Api(private val prefs: SharedPreferences) {
             .readTimeout(45, TimeUnit.SECONDS)
             .writeTimeout(45, TimeUnit.SECONDS)
             .build()
+
+        private val wsVerifyLock = Any()
+        @Volatile private var lastWsVerifiedOkKey: String = ""
+        @Volatile private var lastWsVerifiedOkAtMs: Long = 0L
 
         /** 丢弃所有空闲连接，下一次请求必定新建连接，避免复用死连接卡满读超时。 */
         fun resetConnections() {
@@ -233,41 +240,195 @@ class Api(private val prefs: SharedPreferences) {
         return exec(b.build())
     }
 
+    private fun parseErrorBody(text: String): Pair<String, String> {
+        val obj = runCatching { JSONObject(text) }.getOrNull()
+        val msg = obj?.optString("error").orEmpty().trim()
+        val code = obj?.optString("code").orEmpty().trim()
+        return msg to code
+    }
+
+    private fun buildAuthExpiredOrNull(httpCode: Int, text: String): AuthExpired? {
+        val (msg, code) = parseErrorBody(text)
+        return when {
+            httpCode == 401 && code.equals("account_deleted", ignoreCase = true) ->
+                AuthExpired("当前账号已注销，本地离线缓存已清理", AccessRevocationKind.ACCOUNT_DELETED)
+            httpCode == 401 ->
+                AuthExpired("登录已失效，本地离线缓存已清理，请重新登录", AccessRevocationKind.SESSION_EXPIRED)
+            httpCode == 403 && (
+                code.equals("access_not_allowed", ignoreCase = true) ||
+                    msg.equals("account disabled", ignoreCase = true)
+                ) ->
+                AuthExpired("当前账号已停用或无权访问，本地离线缓存已清理", AccessRevocationKind.ACCOUNT_DISABLED)
+            else -> null
+        }
+    }
+
     private fun exec(req: Request): String = http.newCall(req).execute().use { r ->
         val text = r.body?.string().orEmpty()
-        if (r.code == 401 && req.header("Authorization") != null) throw AuthExpired()
+        val hasAuth = req.header("Authorization") != null
+        if (hasAuth) {
+            buildAuthExpiredOrNull(r.code, text)?.let { ex ->
+                AccessRevocationManager.handleException(prefs, ex)
+                throw ex
+            }
+            if (r.code == 404) {
+                val reqSlug = req.header("X-Workspace-Slug").orEmpty().trim()
+                val (msg, _) = parseErrorBody(text)
+                if (reqSlug.isNotEmpty() &&
+                    req.url.encodedPath != "/api/workspaces" &&
+                    msg.equals("workspace not found", ignoreCase = true)
+                ) {
+                    verifyWorkspaceAccess(expectedSlug = reqSlug, force = false)
+                }
+            }
+        }
         if (!r.isSuccessful) {
-            val msg = runCatching { JSONObject(text).optString("error") }.getOrNull().orEmpty()
+            val (msg, _) = parseErrorBody(text)
             error("HTTP ${r.code} ${msg.ifEmpty { text.take(160) }}")
         }
         text
+    }
+
+    private fun parseWorkspaceSummaries(raw: String): List<WorkspaceSummary>? {
+        val trimmed = raw.trimStart()
+        val arr = when {
+            trimmed.startsWith("[") -> runCatching { JSONArray(trimmed) }.getOrNull()
+            trimmed.startsWith("{") -> runCatching { JSONObject(trimmed).optJSONArray("workspaces") }.getOrNull()
+            else -> null
+        } ?: return null
+        return (0 until arr.length()).mapNotNull { idx ->
+            val o = arr.optJSONObject(idx) ?: return@mapNotNull null
+            val s = o.optString("slug").trim()
+            if (s.isEmpty()) null
+            else WorkspaceSummary(
+                id = o.optString("id").trim(),
+                slug = s,
+                name = o.optString("name").trim().ifEmpty { s },
+            )
+        }
+    }
+
+    /** 拉取当前账号有权限访问的全部工作区摘要（走标准鉴权，不附带 X-Workspace-Slug）。 */
+    fun listWorkspaces(): List<WorkspaceSummary> {
+        val raw = call("/api/workspaces")
+        return parseWorkspaceSummaries(raw).orEmpty()
+    }
+
+    /**
+     * 权威核验当前账号是否仍属于 `expectedSlug` 工作区：
+     * - 仅当服务端 `GET /api/workspaces` 明确返回 200 且合法工作区列表中不含 `expectedSlug` 时，
+     *   才判定已失去访问权限并触发清理；网络超时、5xx 或格式异常绝不误清。
+     */
+    fun verifyWorkspaceAccess(expectedSlug: String = slug, force: Boolean = false): Boolean {
+        val reqServer = server
+        val reqToken = token
+        val reqSlug = expectedSlug.trim()
+        if (reqServer.isEmpty() || reqToken.isEmpty() || reqSlug.isEmpty()) return true
+        // 若用户刚在设置里改了 slug，放弃旧请求的核验，避免误杀新配置
+        if (!slug.equals(reqSlug, ignoreCase = true)) return true
+
+        val okKey = "$reqServer|$reqSlug|${reqToken.takeLast(12)}"
+        if (!force) {
+            synchronized(wsVerifyLock) {
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (lastWsVerifiedOkKey == okKey && now - lastWsVerifiedOkAtMs < 3_000L) {
+                    return true
+                }
+            }
+        }
+
+        val req = Request.Builder()
+            .url("$reqServer/api/workspaces")
+            .header("Authorization", "Bearer $reqToken")
+            .build()
+        val outcome = runCatching {
+            http.newCall(req).execute().use { r ->
+                val text = r.body?.string().orEmpty()
+                r.code to text
+            }
+        }.getOrNull() ?: return true
+
+        val (code, text) = outcome
+        buildAuthExpiredOrNull(code, text)?.let { ex ->
+            if (token == reqToken) {
+                AccessRevocationManager.handleException(prefs, ex)
+                throw ex
+            }
+            return true
+        }
+        if (code != 200) return true
+        val list = parseWorkspaceSummaries(text) ?: return true
+
+        // 二次确认配置未在核验期间被用户切走
+        if (server != reqServer || token != reqToken || !slug.equals(reqSlug, ignoreCase = true)) {
+            return true
+        }
+        if (list.any { it.slug.equals(reqSlug, ignoreCase = true) }) {
+            synchronized(wsVerifyLock) {
+                lastWsVerifiedOkKey = okKey
+                lastWsVerifiedOkAtMs = android.os.SystemClock.elapsedRealtime()
+            }
+            return true
+        }
+
+        val ex = WorkspaceAccessRevoked(lostSlug = reqSlug, remainingWorkspaces = list)
+        AccessRevocationManager.handleException(prefs, ex)
+        throw ex
+    }
+
+    /** 权威核验当前账号凭证是否仍有效（用于 WebSocket 收到账号级拒绝信号后的二次确认）。 */
+    fun verifyAccountAlive(): Boolean {
+        val reqServer = server
+        val reqToken = token
+        if (reqServer.isEmpty() || reqToken.isEmpty()) return false
+        val req = Request.Builder()
+            .url("$reqServer/api/me")
+            .header("Authorization", "Bearer $reqToken")
+            .build()
+        val outcome = runCatching {
+            http.newCall(req).execute().use { r ->
+                val text = r.body?.string().orEmpty()
+                r.code to text
+            }
+        }.getOrNull() ?: return true
+        val (code, text) = outcome
+        buildAuthExpiredOrNull(code, text)?.let { ex ->
+            if (token == reqToken) {
+                AccessRevocationManager.handleException(prefs, ex)
+                throw ex
+            }
+        }
+        return code in 200..299
     }
 
     fun sendCode(email: String) { call("/auth/send-code", "POST", JSONObject().put("email", email), auth = false) }
     fun verify(email: String, code: String) {
         val t = JSONObject(call("/auth/verify-code", "POST", JSONObject().put("email", email).put("code", code), auth = false)).optString("token")
         require(t.isNotEmpty()) { "服务器没有返回登录凭证" }
-        prefs.edit().putString("token", t).putString("email", email).apply()
+        prefs.edit().putString("token", t).putString("email", email).commit()
+        AccessRevocationManager.clearBlockedState(prefs)
         if (slug.isEmpty()) ensureDefaultWorkspaceSlug()
     }
 
     /** 未预设工作区时，登录后自动拉取账号下第一个工作区并写入本地，做到官方云端开箱即登。 */
     fun ensureDefaultWorkspaceSlug() {
         runCatching {
-            val wsRaw = call("/api/workspaces")
-            val wsArr = if (wsRaw.trimStart().startsWith("[")) JSONArray(wsRaw) else JSONObject(wsRaw).optJSONArray("workspaces") ?: JSONArray()
-            val firstSlug = (0 until wsArr.length())
-                .mapNotNull { wsArr.optJSONObject(it)?.optString("slug")?.trim() }
-                .firstOrNull { it.isNotEmpty() }
-            if (!firstSlug.isNullOrEmpty()) {
-                prefs.edit().putString("slug", firstSlug).apply()
+            val firstSlug = listWorkspaces().firstOrNull()?.slug.orEmpty()
+            if (firstSlug.isNotEmpty()) {
+                prefs.edit().putString("slug", firstSlug).commit()
             }
         }
     }
 
-    fun refresh() = runCatching {
-        JSONObject(call("/api/auth/refresh", "POST")).optString("token").takeIf { it.isNotEmpty() }
-            ?.let { prefs.edit().putString("token", it).apply() }
+    fun refresh() {
+        try {
+            JSONObject(call("/api/auth/refresh", "POST")).optString("token").takeIf { it.isNotEmpty() }
+                ?.let { prefs.edit().putString("token", it).apply() }
+        } catch (e: AuthExpired) {
+            throw e
+        } catch (_: Throwable) {
+            // 兼容旧版未实现 refresh 的服务端与瞬时网络抖动
+        }
     }
 
     fun meProfile(): UserProfile {
@@ -730,6 +891,8 @@ class Api(private val prefs: SharedPreferences) {
         return try {
             getSessionMeta(sessionId).active
         } catch (e: AuthExpired) {
+            throw e
+        } catch (e: WorkspaceAccessRevoked) {
             throw e
         } catch (e: Throwable) {
             if (isArchivedOrInvalidSessionError(e)) false else null
@@ -1812,17 +1975,31 @@ class Api(private val prefs: SharedPreferences) {
 
     /** 当前工作区对象（按 slug 匹配，同时静默同步 `issue_prefix` 到全局状态与本地缓存）。 */
     private fun fetchCurrentWorkspaceObj(): JSONObject? {
+        val reqSlug = slug
         val wsRaw = call("/api/workspaces")
-        val wsArr = if (wsRaw.trimStart().startsWith("[")) JSONArray(wsRaw) else JSONObject(wsRaw).optJSONArray("workspaces") ?: JSONArray()
-        val ws = (0 until wsArr.length()).map { wsArr.getJSONObject(it) }
-            .firstOrNull { it.optString("slug") == slug }
+        val trimmed = wsRaw.trimStart()
+        val wsArr = when {
+            trimmed.startsWith("[") -> runCatching { JSONArray(trimmed) }.getOrNull()
+            trimmed.startsWith("{") -> runCatching { JSONObject(trimmed).optJSONArray("workspaces") }.getOrNull()
+            else -> null
+        } ?: return null
+        val ws = (0 until wsArr.length()).mapNotNull { wsArr.optJSONObject(it) }
+            .firstOrNull { it.optString("slug").trim().equals(reqSlug, ignoreCase = true) }
         if (ws != null) {
             val prefix = ws.optString("issue_prefix").trim().uppercase()
             if (prefix.isNotEmpty()) {
-                AppState.setWorkspaceIssuePrefix(prefs, "$server|$slug", prefix)
+                AppState.setWorkspaceIssuePrefix(prefs, "$server|$reqSlug", prefix)
             }
+            return ws
         }
-        return ws
+        // `/api/workspaces` 合法返回却不含当前 slug：二次确认未切配置后立即触发撤权清理
+        if (reqSlug.isNotEmpty() && slug.equals(reqSlug, ignoreCase = true)) {
+            val remaining = parseWorkspaceSummaries(wsRaw).orEmpty()
+            val ex = WorkspaceAccessRevoked(lostSlug = reqSlug, remainingWorkspaces = remaining)
+            AccessRevocationManager.handleException(prefs, ex)
+            throw ex
+        }
+        return null
     }
 
     /** 主动同步当前工作区 `issue_prefix`（供冷启动快速生效）。 */

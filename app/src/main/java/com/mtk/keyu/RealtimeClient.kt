@@ -24,6 +24,8 @@ data class RealtimeEvent(
     val issueId: String = "",
     val sessionId: String = "",
     val taskId: String = "",
+    val userId: String = "",
+    val workspaceId: String = "",
 )
 
 /**
@@ -45,6 +47,7 @@ object RealtimeClient {
 
     @Volatile private var ws: WebSocket? = null
     @Volatile private var activeKey: String = ""
+    @Volatile private var activePrefs: SharedPreferences? = null
     @Volatile private var desiredRunning = false
     @Volatile private var retryJob: Job? = null
     @Volatile private var backoffMs = 2_000L
@@ -54,10 +57,11 @@ object RealtimeClient {
     /** @param force 从后台回来时强制重连，不信任后台期间可能已半死的连接。 */
     fun start(prefs: SharedPreferences, force: Boolean = false) {
         val api = Api(prefs)
-        if (!api.loggedIn || api.server.isBlank() || api.slug.isBlank()) {
+        if (!api.loggedIn || api.server.isBlank() || api.slug.isBlank() || AccessRevocationManager.isCurrentWorkspaceBlocked(prefs)) {
             stop()
             return
         }
+        activePrefs = prefs
         val key = "${api.server}|${api.slug}|${api.token}"
         desiredRunning = true
         if (!force && key == activeKey && (ws != null || retryJob?.isActive == true)) return
@@ -116,8 +120,51 @@ object RealtimeClient {
                 runCatching {
                     val o = JSONObject(text)
                     val type = o.optString("type")
-                    if (type.isEmpty() || type == "pong" || type == "auth_ok") return
+                    val errText = o.optString("error").trim()
+                    val errCode = o.optString("code").trim()
+                    if (type.isEmpty()) {
+                        // 首帧认证拒绝帧（由服务端 Hub 直接写回并随后断连）
+                        if (errText.isNotEmpty() || errCode.isNotEmpty()) {
+                            val prefsRef = activePrefs
+                            if (prefsRef != null) {
+                                when {
+                                    errText.contains("not a member", ignoreCase = true) ||
+                                        errText.contains("workspace not found", ignoreCase = true) ->
+                                        AccessRevocationManager.verifyWorkspaceFromRealtime(prefsRef, slug, "ws_auth_error:$errText")
+                                    errCode.equals("account_deleted", ignoreCase = true) ||
+                                        errCode.equals("access_not_allowed", ignoreCase = true) ||
+                                        errText.equals("account disabled", ignoreCase = true) ||
+                                        errText.equals("invalid token", ignoreCase = true) ->
+                                        AccessRevocationManager.verifyAccountFromRealtime(prefsRef, "ws_auth_error:${errCode.ifEmpty { errText }}")
+                                }
+                            }
+                        }
+                        return
+                    }
+                    if (type == "pong" || type == "auth_ok" || type == "auth_ack") return
                     val p = o.optJSONObject("payload")
+                    val userId = p?.optString("user_id").orEmpty().trim()
+                    val workspaceId = p?.optString("workspace_id").orEmpty().trim()
+                    val prefsRef = activePrefs
+                    if (prefsRef != null) {
+                        when (type) {
+                            "member:removed" -> {
+                                val myUid = AppState.myUserId.ifEmpty { prefsRef.getString("user_id", "").orEmpty().trim() }
+                                if (userId.isEmpty() || myUid.isEmpty() || userId == myUid) {
+                                    AccessRevocationManager.verifyWorkspaceFromRealtime(prefsRef, slug, "ws_member_removed")
+                                }
+                            }
+                            "workspace:deleted" -> {
+                                AccessRevocationManager.verifyWorkspaceFromRealtime(prefsRef, slug, "ws_workspace_deleted")
+                            }
+                            "account:deleted" -> {
+                                val myUid = AppState.myUserId.ifEmpty { prefsRef.getString("user_id", "").orEmpty().trim() }
+                                if (userId.isEmpty() || myUid.isEmpty() || userId == myUid) {
+                                    AccessRevocationManager.verifyAccountFromRealtime(prefsRef, "ws_account_deleted")
+                                }
+                            }
+                        }
+                    }
                     val issueId = p?.optString("issue_id").orEmpty()
                         .ifEmpty { p?.optJSONObject("issue")?.optString("id").orEmpty() }
                         .ifEmpty { p?.optJSONObject("comment")?.optString("issue_id").orEmpty() }
@@ -129,7 +176,7 @@ object RealtimeClient {
                         .ifEmpty { p?.optJSONObject("message")?.optString("chat_session_id").orEmpty() }
                     val taskId = p?.optString("task_id").orEmpty()
                         .ifEmpty { p?.optJSONObject("task")?.optString("id").orEmpty() }
-                    _events.tryEmit(RealtimeEvent(type, issueId, sessionId, taskId))
+                    _events.tryEmit(RealtimeEvent(type, issueId, sessionId, taskId, userId, workspaceId))
                 }
             }
 
@@ -142,6 +189,15 @@ object RealtimeClient {
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                val httpCode = response?.code ?: 0
+                val prefsRef = activePrefs
+                if (prefsRef != null) {
+                    when (httpCode) {
+                        404 -> AccessRevocationManager.verifyWorkspaceFromRealtime(prefsRef, slug, "ws_handshake_404")
+                        401 -> AccessRevocationManager.verifyAccountFromRealtime(prefsRef, "ws_handshake_401")
+                        403 -> AccessRevocationManager.verifyWorkspaceFromRealtime(prefsRef, slug, "ws_handshake_403")
+                    }
+                }
                 onDead(gen, server, slug, token, key)
             }
         })

@@ -1556,7 +1556,11 @@ private fun SendConfirmSheet(
                                         label.take(18)
                                     )
                                 }.onFailure {
-                                    errorMsg = if (it is AuthExpired) "登录已失效" else "发送失败：${it.message}"
+                                    errorMsg = when (it) {
+                                        is AuthExpired -> it.message ?: "登录已失效"
+                                        is WorkspaceAccessRevoked -> it.message ?: "已无权访问当前工作区"
+                                        else -> "发送失败：${it.message}"
+                                    }
                                 }
                             }
                             return@Button
@@ -1639,7 +1643,11 @@ private fun SendConfirmSheet(
                                 delay(600)
                                 onSent("$sendAgentName 已接手", "已发送 ${snapshot.size} 条")
                             }.onFailure {
-                                errorMsg = if (it is AuthExpired) "登录已失效" else "发送失败：${it.message}"
+                                errorMsg = when (it) {
+                                    is AuthExpired -> it.message ?: "登录已失效"
+                                    is WorkspaceAccessRevoked -> it.message ?: "已无权访问当前工作区"
+                                    else -> "发送失败：${it.message}"
+                                }
                             }
                         }
                     },

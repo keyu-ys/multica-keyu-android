@@ -45,15 +45,19 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** 极客纯净分组设置页：单色细线图标、零花哨底盒、真实用户头像、文字极度克制。 */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     api: Api,
     prefs: android.content.SharedPreferences,
     notice: String,
     control: Control,
+    workspaceBlocked: Boolean = false,
+    availableWorkspaces: List<WorkspaceSummary> = emptyList(),
     initialOpenNotif: Boolean = false,
     initialOpenLocalEngine: Boolean = false,
     onConsumeLocalEngine: () -> Unit = {},
+    onWorkspaceUnlocked: () -> Unit = {},
     onDone: () -> Unit
 ) {
     val ctx = LocalContext.current
@@ -74,10 +78,29 @@ fun SettingsScreen(
     var code by remember { mutableStateOf("") }
     var loggedIn by remember { mutableStateOf(api.loggedIn) }
     var result by remember { mutableStateOf(notice) }
-    var resultError by remember { mutableStateOf(false) }
+    var resultError by remember {
+        mutableStateOf(
+            notice.contains("失效") || notice.contains("移出") || notice.contains("无权") ||
+                notice.contains("停用") || notice.contains("注销")
+        )
+    }
     var busy by remember { mutableStateOf(false) }
     var cooldown by remember { mutableIntStateOf(0) }
-    var showServerConfig by remember { mutableStateOf(false) }
+    var showServerConfig by remember { mutableStateOf(workspaceBlocked) }
+
+    LaunchedEffect(notice, workspaceBlocked, api.loggedIn) {
+        loggedIn = api.loggedIn
+        server = api.server
+        slug = api.slug
+        if (notice.isNotEmpty()) {
+            result = notice
+            resultError = notice.contains("失效") || notice.contains("移出") || notice.contains("无权") ||
+                notice.contains("停用") || notice.contains("注销")
+        }
+        if (workspaceBlocked) {
+            showServerConfig = true
+        }
+    }
     var autoInstall by remember { mutableStateOf(prefs.getBoolean("auto_install", true)) }
     var bubbleAlert by remember { mutableStateOf(prefs.getBoolean("bubble_alert", true)) }
     var showNotifPage by remember(initialOpenNotif) { mutableStateOf(initialOpenNotif) }
@@ -113,13 +136,19 @@ fun SettingsScreen(
     val userName = me?.name?.ifEmpty { email.substringBefore("@") } ?: email.substringBefore("@")
     val userAvatar = me?.avatarUrl ?: prefs.getString("user_avatar", "").orEmpty()
 
-    fun saveServer() = prefs.edit().putString("server", server).putString("slug", slug).putString("email", email).apply()
-    fun runTask(label: String, block: () -> String) {
+    fun saveServer() = prefs.edit().putString("server", server).putString("slug", slug).putString("email", email).commit()
+    fun runTask(label: String, onOk: (() -> Unit)? = null, block: () -> String) {
         busy = true; result = label; resultError = false
         scope.launch {
-            io(block).onSuccess { result = it; resultError = false }
+            io(block).onSuccess {
+                result = it; resultError = false
+                onOk?.invoke()
+            }
                 .onFailure {
-                    if (it is AuthExpired) { prefs.edit().remove("token").apply(); loggedIn = false }
+                    if (it is AuthExpired || it is WorkspaceAccessRevoked) {
+                        AccessRevocationManager.handleException(prefs, it)
+                        loggedIn = api.loggedIn
+                    }
                     result = it.message ?: "请求失败"; resultError = true
                 }
             busy = false
@@ -263,7 +292,7 @@ fun SettingsScreen(
                     result,
                     fontSize = 12.5.sp,
                     color = when {
-                        resultError -> Brand.Danger
+                        resultError -> Brand.DangerText
                         result.contains("已发送") || result.contains("已保存") -> Brand.Navy
                         else -> Brand.Muted
                     },
@@ -289,7 +318,14 @@ fun SettingsScreen(
                     busy = true; result = "登录中…"; resultError = false
                     scope.launch {
                         io { api.verify(email, code); api.meProfile() }
-                            .onSuccess { loggedIn = true; result = ""; control.ensureDefaultNotif(); onDone() }
+                            .onSuccess {
+                                slug = api.slug
+                                AccessRevocationManager.clearBlockedState(prefs)
+                                loggedIn = true
+                                result = ""
+                                control.ensureDefaultNotif()
+                                onDone()
+                            }
                             .onFailure { result = it.message ?: "登录失败"; resultError = true }
                         busy = false
                     }
@@ -383,11 +419,15 @@ fun SettingsScreen(
     Column(Modifier.fillMaxSize().background(Brand.CanvasWork)) {
         // 极简顶栏
         Row(
-            Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 6.dp, vertical = 6.dp),
+            Modifier.fillMaxWidth().heightIn(min = 52.dp).background(Color.White).padding(horizontal = 6.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = { saveServer(); onDone() }) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Brand.Ink)
+            if (!workspaceBlocked) {
+                IconButton(onClick = { saveServer(); onDone() }) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Brand.Ink)
+                }
+            } else {
+                Spacer(Modifier.width(12.dp))
             }
             Text(
                 "设置",
@@ -433,6 +473,71 @@ fun SettingsScreen(
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            if (workspaceBlocked) {
+                val blockedName = AccessRevocationManager.blockedSlug(prefs).ifEmpty { slug }
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Brand.DangerSoft)
+                        .border(0.6.dp, Brand.Danger.copy(alpha = 0.25f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            if (blockedName.isNotEmpty()) "已无权访问工作区「$blockedName」" else "已无权访问当前工作区",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Brand.DangerText,
+                        )
+                        Text(
+                            if (availableWorkspaces.isNotEmpty()) {
+                                "该工作区本地离线缓存已清理。可直接切换到以下可用工作区，或在下方退出登录。"
+                            } else {
+                                "该工作区本地离线缓存已清理。请在下方切换至其他可用工作区，或退出登录。"
+                            },
+                            fontSize = 12.5.sp,
+                            color = Brand.DangerText,
+                            lineHeight = 18.sp,
+                        )
+                    }
+                    if (availableWorkspaces.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            availableWorkspaces.forEach { ws ->
+                                Box(
+                                    Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Color.White)
+                                        .border(0.6.dp, Brand.Danger.copy(alpha = 0.22f), RoundedCornerShape(10.dp))
+                                        .clickable(enabled = !busy) {
+                                            slug = ws.slug
+                                            saveServer()
+                                            AccessRevocationManager.clearBlockedState(prefs)
+                                            showServerConfig = false
+                                            result = ""
+                                            resultError = false
+                                            onWorkspaceUnlocked()
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                                ) {
+                                    Text(
+                                        if (ws.name != ws.slug) "切换至 ${ws.name}" else "切换至 ${ws.slug}",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = Brand.Navy,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             run {
                 // 个人账号行（真实头像 + 姓名 + 邮箱 + 极简检测）
                 SettingsGroup {
@@ -454,7 +559,15 @@ fun SettingsScreen(
                                 .background(Brand.LavenderSoft)
                                 .clickable(enabled = !busy) {
                                     saveServer()
-                                    runTask("检查连接…") {
+                                    runTask(
+                                        label = "检查连接…",
+                                        onOk = {
+                                            if (workspaceBlocked) {
+                                                AccessRevocationManager.clearBlockedState(prefs)
+                                                onWorkspaceUnlocked()
+                                            }
+                                        }
+                                    ) {
                                         api.refresh()
                                         val p = api.meProfile()
                                         "已连接 · ${p.name} · ${api.agents().count { it.canInvoke }} 个可用智能体"
@@ -634,8 +747,60 @@ fun SettingsScreen(
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth()
                         )
+                        if (availableWorkspaces.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("可用工作区（点击切换）", fontSize = 12.sp, color = Brand.Muted, fontWeight = FontWeight.Medium)
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    availableWorkspaces.forEach { ws ->
+                                        Box(
+                                            Modifier
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(Brand.LavenderSoft)
+                                                .border(0.6.dp, Brand.BorderStrong, RoundedCornerShape(10.dp))
+                                                .clickable(enabled = !busy) {
+                                                    slug = ws.slug
+                                                    saveServer()
+                                                    AccessRevocationManager.clearBlockedState(prefs)
+                                                    showServerConfig = false
+                                                    result = ""
+                                                    resultError = false
+                                                    onWorkspaceUnlocked()
+                                                }
+                                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                                        ) {
+                                            Text(
+                                                if (ws.name != ws.slug) "${ws.name} · ${ws.slug}" else ws.slug,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = Brand.Navy,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         Button(
-                            onClick = { saveServer(); showServerConfig = false; result = "已保存"; resultError = false },
+                            onClick = {
+                                val prevBlocked = AccessRevocationManager.blockedSlug(prefs)
+                                saveServer()
+                                val switched = slug.isNotEmpty() && !slug.equals(prevBlocked, ignoreCase = true)
+                                if (workspaceBlocked && switched) {
+                                    AccessRevocationManager.clearBlockedState(prefs)
+                                    showServerConfig = false
+                                    result = ""
+                                    resultError = false
+                                    onWorkspaceUnlocked()
+                                } else {
+                                    showServerConfig = false
+                                    result = "已保存"
+                                    resultError = false
+                                }
+                            },
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.align(Alignment.End)
                         ) { Text("保存") }
@@ -646,7 +811,7 @@ fun SettingsScreen(
             // 存储与缓存（展示本地数据库 + 媒体缓存占用，支持一键清理）
             if (loggedIn) {
                 var cacheBytes by remember { mutableLongStateOf(0L) }
-                LaunchedEffect(Unit) {
+                LaunchedEffect(workspaceBlocked, notice) {
                     io { LocalStore.totalCacheBytes(ctx) }.onSuccess { cacheBytes = it }
                 }
                 GroupTitle("存储")
@@ -681,7 +846,7 @@ fun SettingsScreen(
                 }
             }
 
-            if (result.isNotEmpty()) {
+            if (result.isNotEmpty() && !workspaceBlocked) {
                 Text(
                     result,
                     fontSize = 12.sp,
@@ -698,14 +863,9 @@ fun SettingsScreen(
                         .background(Color.White)
                         .border(0.6.dp, Brand.Border, RoundedCornerShape(16.dp))
                         .clickable(enabled = !busy) {
-                            ReplyService.stop(ctx)
+                            AccessRevocationManager.performManualLogout(ctx, prefs)
                             control.toggleBubble(false)
-                            RealtimeClient.stop()
-                            WorkCache.clear()
-                            AppState.clearAccountCaches()
-                            NotifWatermark.clear(ctx)
-                            prefs.edit().remove("token").apply()
-                            loggedIn = false; code = ""; result = ""
+                            loggedIn = false; code = ""; result = ""; resultError = false
                         }
                         .padding(vertical = 14.dp),
                     contentAlignment = Alignment.Center

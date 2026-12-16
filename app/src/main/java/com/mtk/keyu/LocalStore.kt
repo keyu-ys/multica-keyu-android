@@ -22,6 +22,7 @@ object LocalStore {
 
     fun init(ctx: Context) {
         if (appCtx == null) appCtx = ctx.applicationContext
+        AccessRevocationManager.init(ctx)
         if (helper == null) {
             synchronized(this) {
                 if (helper == null) {
@@ -609,15 +610,55 @@ object LocalStore {
 
     // ---------------- Maintenance ----------------
 
+    private val allCacheTables = listOf(
+        "agents", "members", "sessions", "chat_messages",
+        "inbox_items", "issues", "issue_timeline", "drafts",
+    )
+
+    /** 精准清理指定工作区 scope（server|slug|email）下的全部离线业务表与草稿内存缓存。 */
+    fun clearScope(scope: String) {
+        if (scope.isBlank()) return
+        val d = db()
+        runCatching {
+            if (d != null) {
+                d.beginTransaction()
+                try {
+                    allCacheTables.forEach { table ->
+                        d.delete(table, "scope = ?", arrayOf(scope))
+                    }
+                    d.setTransactionSuccessful()
+                } finally {
+                    d.endTransaction()
+                }
+            }
+        }
+        val prefix = "$scope|"
+        draftMem.keys.removeIf { it.startsWith(prefix) }
+    }
+
+    /** 清理不按工作区隔离的共享本地缓存（媒体/附件磁盘、思考过程、分享卡片、工作内存与 Markdown 缓存）。 */
+    fun clearSharedEphemeralCaches(ctx: Context) {
+        thinkingMem.clear()
+        runCatching { ctx.applicationContext.getSharedPreferences("share_cache", Context.MODE_PRIVATE).edit().clear().commit() }
+        runCatching { ctx.applicationContext.getSharedPreferences("thinking_cache", Context.MODE_PRIVATE).edit().clear().commit() }
+        WorkCache.clear()
+        MediaCache.clearAll(ctx)
+        MarkdownCache.clear()
+        runCatching { File(ctx.cacheDir, "shots").deleteRecursively() }
+        runCatching {
+            ctx.cacheDir.listFiles()?.forEach { f ->
+                if (f.isDirectory && f.name.startsWith("rec_")) f.deleteRecursively()
+            }
+        }
+    }
+
     fun clearAll(ctx: Context) {
         val d = db()
         runCatching {
             if (d != null) {
                 d.beginTransaction()
                 try {
-                    listOf("agents", "members", "sessions", "chat_messages", "inbox_items", "issues", "issue_timeline", "drafts").forEach {
-                        d.delete(it, null, null)
-                    }
+                    allCacheTables.forEach { d.delete(it, null, null) }
                     d.setTransactionSuccessful()
                 } finally {
                     d.endTransaction()
@@ -626,10 +667,7 @@ object LocalStore {
             }
         }
         draftMem.clear()
-        thinkingMem.clear()
-        WorkCache.clear()
-        MediaCache.clearAll(ctx)
-        MarkdownCache.clear()
+        clearSharedEphemeralCaches(ctx)
     }
 
     fun totalCacheBytes(ctx: Context): Long {
