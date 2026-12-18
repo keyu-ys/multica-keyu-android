@@ -1400,6 +1400,7 @@ fun ChatHome(
     // 当前会话消息（并发首屏、拆解阻塞、不因 WS/resume 取消正常首屏请求，但切回时自动打断超 4s 的僵尸请求）
     val chatSyncWake = remember { Channel<Unit>(Channel.CONFLATED) }
     val loadingThinkingIds = remember { java.util.Collections.synchronizedSet(HashSet<String>()) }
+    val attemptedPreToolIds = remember { java.util.Collections.synchronizedSet(HashSet<String>()) }
     var chatSyncInFlightAtMs by remember { mutableLongStateOf(0L) }
     LaunchedEffect(wsChatTick) { if (wsChatTick > 0) chatSyncWake.trySend(Unit) }
     LaunchedEffect(resumeTick) {
@@ -1550,30 +1551,105 @@ fun ChatHome(
                 } else {
                     if (liveTaskId.isNotEmpty()) {
                         val doneId = liveTaskId
+                        val doneSnapshot = liveTaskMsgs
                         AppState.thinkingNodes[doneId]?.let { n -> launch(Dispatchers.IO) { LocalStore.saveThinking(doneId, n) } }
                         liveTaskId = ""
                         liveTaskMsgs = emptyList()
+                        // 结单时始终补拉一次尾段 taskMessages（防止后台命令唤醒后的最后一段旁白未落入运行中快照）
+                        if (loadingThinkingIds.add(doneId)) {
+                            launch {
+                                try {
+                                    val since = doneSnapshot.lastOrNull()?.seq ?: 0
+                                    val tail = io { api.taskMessages(doneId, since) }.getOrNull().orEmpty()
+                                    val complete = (doneSnapshot + tail).associateBy { it.seq }.values.sortedBy { it.seq }
+                                    if (complete.isNotEmpty()) {
+                                        val nodes = extractThinkingNodes(complete)
+                                        if (nodes.isNotEmpty()) {
+                                            AppState.thinkingNodes[doneId] = nodes
+                                            io { LocalStore.saveThinking(doneId, nodes) }
+                                        }
+                                        val narrs = extractPreToolNarrations(complete)
+                                        AppState.preToolNarrations[doneId] = narrs
+                                        io { LocalStore.savePreToolNarrations(doneId, narrs) }
+                                    }
+                                } finally {
+                                    loadingThinkingIds.remove(doneId)
+                                }
+                            }
+                        }
                     }
                     if (!waiting) AppState.workingStatus.value = null
+                }
 
-                    val latestAssistant = merged.lastOrNull { it.role == "assistant" && !it.taskId.isNullOrEmpty() }
-                    val tid = latestAssistant?.taskId
-                    if (tid != null && tid !in AppState.thinkingNodes && (latestAssistant.elapsedMs ?: 0L) >= 3000L &&
-                        loadingThinkingIds.add(tid)
-                    ) {
-                        launch {
-                            try {
-                                if (io { LocalStore.loadThinking(tid) }.getOrNull() == null) {
+                // 无论当前会话是否有新任务正在运行，都为最近已完成的历史回复补齐思考过程与前置旁白对照记录
+                val runningTaskIdNow = activePending?.taskId
+                val latestAssistant = merged.lastOrNull {
+                    it.role == "assistant" && !it.taskId.isNullOrEmpty() && it.taskId != runningTaskIdNow
+                }
+                val latestTid = latestAssistant?.taskId
+                val needLatestThinking = latestTid != null &&
+                    latestTid !in AppState.thinkingNodes &&
+                    (latestAssistant.elapsedMs ?: 0L) >= 3000L &&
+                    latestTid !in attemptedPreToolIds
+                val backfillTargets = merged.asReversed()
+                    .filter {
+                        it.role == "assistant" && !it.failed &&
+                            !it.taskId.isNullOrEmpty() && it.taskId != runningTaskIdNow &&
+                            it.content.isNotBlank()
+                    }
+                    .take(8)
+                    .filter { msgItem ->
+                        val tid = msgItem.taskId!!
+                        val needPre = tid !in AppState.preToolNarrations &&
+                            tid !in attemptedPreToolIds &&
+                            ((msgItem.elapsedMs ?: 0L) >= 1500L || msgItem.elapsedMs == null || looksLikeLeadingProgress(msgItem.content))
+                        needPre || (tid == latestTid && needLatestThinking)
+                    }
+                    .mapNotNull { msgItem ->
+                        val tid = msgItem.taskId!!
+                        if (loadingThinkingIds.add(tid)) msgItem to tid else null
+                    }
+                if (backfillTargets.isNotEmpty()) {
+                    launch {
+                        try {
+                            for ((msgItem, tid) in backfillTargets) {
+                                if (activeSid != sessionId) break
+                                val diskNodes = if (tid == latestTid && tid !in AppState.thinkingNodes) {
+                                    io { LocalStore.loadThinking(tid) }.getOrNull()
+                                } else null
+                                if (diskNodes != null) {
+                                    AppState.thinkingNodes[tid] = diskNodes
+                                }
+                                val diskNarrs = io { LocalStore.loadPreToolNarrations(tid) }.getOrNull()
+                                if (diskNarrs != null) {
+                                    AppState.preToolNarrations[tid] = diskNarrs
+                                }
+                                val stillNeedThinking = tid == latestTid &&
+                                    tid !in AppState.thinkingNodes &&
+                                    (msgItem.elapsedMs ?: 0L) >= 3000L
+                                val stillNeedPre = tid !in AppState.preToolNarrations
+                                if (stillNeedThinking || stillNeedPre) {
                                     val historyTaskMsgs = io { api.taskMessages(tid) }.getOrNull()
                                     if (historyTaskMsgs != null) {
-                                        val extracted = extractThinkingNodes(historyTaskMsgs)
-                                        AppState.thinkingNodes[tid] = extracted
-                                        io { LocalStore.saveThinking(tid, extracted) }
+                                        if (historyTaskMsgs.isNotEmpty()) {
+                                            if (tid == latestTid) {
+                                                val extracted = extractThinkingNodes(historyTaskMsgs)
+                                                if (extracted.isNotEmpty()) {
+                                                    AppState.thinkingNodes[tid] = extracted
+                                                    io { LocalStore.saveThinking(tid, extracted) }
+                                                }
+                                            }
+                                            val narrs = extractPreToolNarrations(historyTaskMsgs)
+                                            AppState.preToolNarrations[tid] = narrs
+                                            io { LocalStore.savePreToolNarrations(tid, narrs) }
+                                        } else {
+                                            attemptedPreToolIds.add(tid)
+                                        }
                                     }
                                 }
-                            } finally {
-                                loadingThinkingIds.remove(tid)
                             }
+                        } finally {
+                            backfillTargets.forEach { (_, tid) -> loadingThinkingIds.remove(tid) }
                         }
                     }
                 }
@@ -1612,7 +1688,14 @@ fun ChatHome(
                                 senderName = agName,
                                 sessionTitle = stripMentionProtocolForDisplay(sessMeta?.title.orEmpty()),
                                 avatarUrl = agObj?.avatarUrl.orEmpty(),
-                                originalDigest = Notify.cleanSummary(tailAssistant.content, false, 0),
+                                originalDigest = Notify.cleanSummary(
+                                    cleanAssistantReplyText(
+                                        tailAssistant.content,
+                                        tailAssistant.taskId?.let { AppState.preToolNarrations[it] ?: LocalStore.loadPreToolNarrations(it) }
+                                    ),
+                                    false,
+                                    0
+                                ),
                             )
                         )
                     }
@@ -3546,8 +3629,17 @@ fun ChatHome(
             api = api,
             prefs = prefs,
             defaultTitle = curTitle.ifEmpty {
-                (focusMsg?.content ?: msgs.firstOrNull { it.role == "user" }?.content ?: "共创讨论")
-                    .replace(Regex("[#*`>\\n]"), " ").trim().take(28).ifEmpty { "共创讨论" }
+                val seedContent = if (focusMsg != null) {
+                    if (focusMsg.role != "user" && !focusMsg.failed) {
+                        cleanAssistantReplyText(
+                            focusMsg.content,
+                            focusMsg.taskId?.let { AppState.preToolNarrations[it] ?: LocalStore.loadPreToolNarrations(it) }
+                        )
+                    } else focusMsg.content
+                } else {
+                    msgs.firstOrNull { it.role == "user" }?.content ?: "共创讨论"
+                }
+                seedContent.replace(Regex("[#*`>\\n]"), " ").trim().take(28).ifEmpty { "共创讨论" }
             },
             agentName = agentName,
             allMsgs = msgs,
@@ -4206,6 +4298,15 @@ fun MessageRow(
         Column(Modifier.fillMaxWidth()) {
             val cachedNodes = remember(m.taskId) { m.taskId?.let { LocalStore.loadThinking(it) } }
             val nodes = m.taskId?.let { AppState.thinkingNodes[it] } ?: cachedNodes.orEmpty()
+            val cachedNarrations = remember(m.taskId) { m.taskId?.let { LocalStore.loadPreToolNarrations(it) } }
+            val preToolNarrations = m.taskId?.let { AppState.preToolNarrations[it] } ?: cachedNarrations
+            val displayContent = remember(m.id, m.content, m.failed, preToolNarrations) {
+                if (!m.failed && m.content.isNotBlank()) {
+                    cleanAssistantReplyText(m.content, preToolNarrations)
+                } else {
+                    m.content.trim()
+                }
+            }
             if (nodes.isNotEmpty()) {
                 SettledThinkingSummary(nodes = nodes, elapsedMs = m.elapsedMs)
             }
@@ -4213,26 +4314,32 @@ fun MessageRow(
                 Text("处理失败", color = Brand.Danger, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(bottom = 4.dp))
             }
             // 正文里 !file / ![](附件) 引用到的附件就地渲染，其余附件按 图片组 → 视频 → 安装包/文件 追加在后面
-            val referenced = remember(m.id, m.content) {
-                Regex("/api/attachments/([0-9a-fA-F-]{36})/").findAll(m.content).map { it.groupValues[1] }.toSet()
+            val referenced = remember(m.id, displayContent) {
+                Regex("/api/attachments/([0-9a-fA-F-]{36})/").findAll(displayContent).map { it.groupValues[1] }.toSet()
             }
-            val cleaned = m.content.replace(Regex("!(?:file)?\\[[^\\]]*]\\(/api/attachments/[^)]*\\)"), "").trim()
-            val digest = remember(m.id, m.content, smartDigest, m.failed) {
-                if (smartDigest && !m.failed && m.content.isNotBlank()) buildReplyDigest(m.content) else null
+            val cleaned = remember(displayContent) {
+                displayContent.replace(Regex("!(?:file)?\\[[^\\]]*]\\(/api/attachments/[^)]*\\)"), "").trim()
             }
-            if (m.content.isNotBlank() || m.atts.isEmpty()) {
+            val digest = remember(m.id, displayContent, smartDigest, m.failed) {
+                if (smartDigest && !m.failed && displayContent.isNotBlank()) {
+                    buildReplyDigest(displayContent, alreadyCleaned = true)
+                } else null
+            }
+            if (displayContent.isNotBlank() || m.atts.isEmpty()) {
                 if (digest != null) {
                     ReplyDigestView(
                         digest = digest,
-                        raw = m.content.trim(),
+                        raw = displayContent,
                         api = api,
                         atts = m.atts,
                         onFillInput = onFillInput,
+                        stableKey = m.id,
+                        taskId = m.taskId,
                     )
                 } else {
                     val reveal = remember(m.id) { AppState.shouldReveal(m.id, m.createdAt) }
                     SelectionContainer {
-                        Markdown(m.content.trim().ifEmpty { "（无文字回复）" }, api = api, atts = m.atts, reveal = reveal)
+                        Markdown(displayContent.ifEmpty { "（无文字回复）" }, api = api, atts = m.atts, reveal = reveal)
                     }
                 }
             }

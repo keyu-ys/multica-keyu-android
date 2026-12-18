@@ -530,11 +530,17 @@ internal fun UnreadInboxRow(
     }
     val actorName = WorkText.actorName(item.actorType, item.actorId)
     val avatarUrl = WorkText.actorAvatar(item.actorType, item.actorId)
-    val bodyText = remember(item.body, liveComment?.content, item.type) {
-        val cleaned = Notify.cleanSummary(item.body, false, 0)
+    val bodyText = remember(item.body, liveComment?.content, item.type, item.actorType, liveComment?.actorType) {
+        val rawItemBody = if (item.actorType == "agent") cleanAssistantReplyText(item.body) else item.body
+        val cleaned = Notify.cleanSummary(rawItemBody, false, 0)
         when {
             cleaned.isNotBlank() -> cleaned
-            liveComment != null && liveComment.content.isNotBlank() -> Notify.cleanSummary(liveComment.content, false, 0)
+            liveComment != null && liveComment.content.isNotBlank() -> {
+                val rawLive = if (liveComment.actorType == "agent") {
+                    cleanAssistantReplyText(liveComment.content, WorkCache.getCommentPreToolNarrations(liveComment.id))
+                } else liveComment.content
+                Notify.cleanSummary(rawLive, false, 0)
+            }
             else -> "${WorkText.inboxVerb(item)} · ${entry.title}"
         }
     }

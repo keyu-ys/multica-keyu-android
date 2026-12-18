@@ -123,6 +123,13 @@ private object DigestCache {
         if (map.containsKey(raw)) return map[raw]
         return compute().also { map[raw] = it }
     }
+    @Synchronized fun clear() {
+        map.clear()
+    }
+}
+
+internal fun clearReplyDigestCache() {
+    DigestCache.clear()
 }
 
 private val CONCLUSION_HEADING_RE = Regex("^(?:核心)?(?:结论|总结|概览|结果|要点|摘要|TL;?DR)$", RegexOption.IGNORE_CASE)
@@ -145,9 +152,44 @@ private val BOLD_HEADING_LINE_RE = Regex("^\\*\\*([^*\\n]{2,36})\\*\\*[：:。]?
 private val NUMBERED_PREFIX_RE = Regex("^([一二三四五六七八九十]+、|\\d+[.、)）]\\s*)")
 private val MD_LINK_RE = Regex("\\[([^\\]]+)]\\([^)]+\\)")
 private val MD_IMG_RE = Regex("!\\[[^\\]]*]\\([^)]+\\)")
-private val PROGRESS_LINE_RE = Regex("^(?:收到[，,。]?\\s*)?(?:开始|正在|先看|先核对|先查|稍候|准备开始)|正在(?:运行|执行|检查|构建|编译|查询|拉取|打包|处理|验证|安装|测试|校准)")
+private val CJK_CHAR_RE = Regex("[\\u4E00-\\u9FFF]")
+private val STRUCTURED_LINE_START_RE = Regex(
+    "^(?:#{1,6}\\s+|[-*+]\\s+|\\d+[.、)）]\\s+|>\\s*|```|~~~|\\||!\\[|!file\\[|\\*\\*|__|<[a-zA-Z])"
+)
+private val PRE_TOOL_STRUCTURED_RE = Regex(
+    "(?m)(?:^#{1,6}\\s+|^---+\\s*$|^```|^~~~|^\\|.*\\||待决策)"
+)
+private val ZH_NON_PROGRESS_LINE_RE = Regex(
+    "^(?:先看(?:结论|结果|效果|数据|现象|问题|下表|对比|概览|总结|摘要|核心)|开始(?:使用|前|时))"
+)
+private val ZH_PROGRESS_STRONG_RE = Regex(
+    "^(?:收到[，,。！!]?\\s*)?(?:我先|先去|先帮你|先来|现在开始|开始(?:帮你|排查|检查|查看|核对|处理|构建|编译|运行|执行|验证|测试|安装|拉取|打包|查询|分析|修复|清理)|准备开始|稍等|稍候|马上(?:帮你|去|来|查|看|核对|处理|开始)|正在(?:帮你|为你)?(?:运行|执行|检查|排查|查看|构建|编译|查询|搜索|检索|拉取|打包|处理|验证|安装|测试|校准|读取|分析|核对|确认|等待|启动|重启|抓取|下载|上传|整理|同步|切换|清理|完成|收尾|复测|复现|修复|推送|提交|回写|新建|生成|删除|部署|发布|定位|扫描|派单|建单|补截|改造|连接|调试|汇总))"
+)
+private val ZH_PROGRESS_TAIL_RE = Regex(
+    "^正在[^，,。：:\\n]{1,48}(?:清理|收尾|复测|复现|构建|编译|安装|打包|部署|推送|同步|处理|验证|排查|检查|运行|执行|恢复|生成|中)[。！!…]*$"
+)
+private val ZH_PROGRESS_PROBE_RE = Regex(
+    "^(?:收到[，,。！!]?\\s*)?先(?:查|看|核对|排查|检查|确认|读|拉|测|试|跑|扫|抓)(?:一下|下|看)?"
+)
+private val ZH_PROGRESS_CONTEXT_RE = Regex(
+    "(?:日志|代码|状态|配置|接口|文件|仓库|环境|真机|构建|打包|任务|节点|路径|依赖|报错|异常|进程|端口|权限|版本|稍等|稍候|等一下|马上|一会|结果出来|再汇报|再回复|再同步|……|\\.\\.\\.|…$)"
+)
+private val EN_ACTION_VERB_GROUP =
+    "(?:check|checking|run|running|build|building|rebuild|rebuilding|install|installing|calibrate|calibrating|capture|capturing|captured|test|testing|read|reading|search|searching|inspect|inspecting|wait|waiting|apply|applying|fix|fixing|verify|verifying|compile|compiling|deploy|deploying|fetch|fetching|download|downloading|upload|uploading|launch|launching|open|opening|tap|tapping|scroll|scrolling|start|starting|restart|restarting|switch|switching|clean|cleaning|pull|pulling|push|pushing|look|looking|analyze|analyzing|analyse|analysing|investigate|investigating|review|reviewing|audit|auditing|trace|tracing|debug|debugging|diagnose|diagnosing|gather|gathering|collect|collecting|query|querying|locate|locating|scan|scanning|probe|probing|poll|polling|monitor|monitoring|watch|watching|trigger|triggering|dispatch|dispatching|update|updating|edit|editing|write|writing|create|creating|delete|deleting|remove|removing|prepare|preparing|sync|syncing|compare|comparing|load|loading|parse|parsing|validate|validating|retry|retrying|resume|resuming|continue|continuing|confirm|confirming|identify|identifying|measure|measuring|benchmark|benchmarking|profile|profiling|find|finding|grab|grabbing|list|listing|diff|diffing|grep|grepping)"
 private val EN_PROGRESS_LINE_RE = Regex(
-    "^(?:I'm |I am |Let me |Now (?:I'll |let me |running|checking|installing|building|testing|capturing|calibrating|applying|verifying|inspecting)|Next,? (?:I'll |let me )|(?:Running|Checking|Building|Rebuilding|Installing|Calibrating|Capturing|Captured|Testing|Reading|Searching|Inspecting|Waiting|Applying|Fixing|Verifying|Compiling|Deploying|Fetching|Downloading|Uploading|Launching|Opening|Tapping|Scrolling|Starting|Restarting|Switching|Cleaning|Pulling|Pushing)\\b|The\\s+.*?(?:built cleanly|installed cleanly|compiled cleanly|succeeded).*?(?:Installing|Checking|Running|Testing|Capturing|Verifying|Calibrating|now\\b))",
+    "^(?:(?:(?:Now|Next|First|Still|Also|Then)\\s*,?\\s*)?(?:Checking|Running|Building|Rebuilding|Installing|Calibrating|Capturing|Captured|Testing|Reading|Searching|Inspecting|Waiting|Applying|Fixing|Verifying|Compiling|Deploying|Fetching|Downloading|Uploading|Launching|Opening|Tapping|Scrolling|Starting|Restarting|Switching|Cleaning|Pulling|Pushing|Looking|Analyzing|Analysing|Investigating|Reviewing|Auditing|Tracing|Debugging|Diagnosing|Gathering|Collecting|Querying|Locating|Scanning|Probing|Polling|Monitoring|Watching|Triggering|Dispatching|Updating|Editing|Writing|Creating|Deleting|Removing|Preparing|Syncing|Comparing|Loading|Parsing|Validating|Retrying|Resuming|Continuing|Confirming|Identifying|Measuring|Benchmarking|Profiling)\\b|(?:(?:Okay|OK|Got it|Sure|Alright|Now|Next|First|Hold on|One moment|Wait)\\s*[,—–-]\\s*)?(?:I'm|I am|I'll|I will|Let me|We'll|We're)\\s+(?:now\\s+|just\\s+|still\\s+|currently\\s+|first\\s+|going to\\s+|about to\\s+)?$EN_ACTION_VERB_GROUP\\b|The\\s+.*?(?:built cleanly|installed cleanly|compiled cleanly|succeeded|finished|completed).*?(?:Installing|Checking|Running|Testing|Capturing|Verifying|Calibrating|Waiting|Launching|Starting|now\\b))",
+    RegexOption.IGNORE_CASE
+)
+private val EN_WAITING_TAIL_RE = Regex(
+    "(?:^|[.!?]\\s+)(?:Waiting for [^.\\n]{2,120}(?:to finish|to complete|results?|response|output)?|Stand by|Hold on|One moment)[.…!]*$",
+    RegexOption.IGNORE_CASE
+)
+private val EN_FINDING_VERB_RE = Regex(
+    "\\b(?:showed|revealed|indicated|confirmed|means|causes|prevents|requires|returns)\\b",
+    RegexOption.IGNORE_CASE
+)
+private val EN_CONTINUATION_CUE_RE = Regex(
+    "\\b(?:Waiting for|Now |Next |Let me |I'll |I'm |now\\.?$)",
     RegexOption.IGNORE_CASE
 )
 private val TRAILING_PATH_PAREN_RE = Regex("\\s*[（(][^）)]*[/.\\\\][^）)]*[）)]\\s*$")
@@ -190,33 +232,158 @@ private val RECOMMEND_NOTE_RE = Regex(
     RegexOption.IGNORE_CASE
 )
 
-private fun isLeadingProgressLine(rawLine: String): Boolean {
-    val s = stripMd(rawLine).trim()
-    if (s.isEmpty() || s.length > 240) return false
-    return PROGRESS_LINE_RE.containsMatchIn(s) || EN_PROGRESS_LINE_RE.containsMatchIn(s)
+private fun isAsciiAlphaNum(c: Char): Boolean =
+    (c in 'a'..'z') || (c in 'A'..'Z') || (c in '0'..'9')
+
+private fun matchPrefixWhitespaceTolerant(text: String, prefix: String): Int {
+    val p = prefix.trim()
+    if (p.isEmpty() || text.isEmpty()) return -1
+    var ti = 0
+    while (ti < text.length && text[ti].isWhitespace()) ti++
+    var pi = 0
+    while (pi < p.length) {
+        if (p[pi].isWhitespace()) {
+            while (pi < p.length && p[pi].isWhitespace()) pi++
+            if (pi >= p.length) break
+            if (ti >= text.length || !text[ti].isWhitespace()) return -1
+            while (ti < text.length && text[ti].isWhitespace()) ti++
+        } else {
+            if (ti >= text.length || text[ti] != p[pi]) return -1
+            ti++
+            pi++
+        }
+    }
+    if (ti < text.length && !text[ti].isWhitespace() && isAsciiAlphaNum(p.last()) && isAsciiAlphaNum(text[ti])) {
+        return -1
+    }
+    return ti
 }
 
-/** 逐行剥离开头连续的中英文工具过程播报（兼容单换行拼接在同一 Paragraph 内的多轮播报）。 */
-private fun stripLeadingProgressBlocks(blocks: List<MdBlock>): List<MdBlock> {
-    var i = 0
-    while (i < blocks.size) {
-        val b = blocks[i]
-        if (b !is MdBlock.Paragraph) break
-        val lines = b.text.lines()
-        var li = 0
-        while (li < lines.size && (lines[li].isBlank() || isLeadingProgressLine(lines[li]))) {
-            li++
+private fun isSafePreToolNarrationChunk(chunk: String, remainder: String): Boolean {
+    if (remainder.isBlank()) return false
+    if (chunk.length > 1200) return false
+    if (chunk.lines().count { it.isNotBlank() } > 10) return false
+    if (PRE_TOOL_STRUCTURED_RE.containsMatchIn(chunk)) return false
+    if (chunk.length > 260 && remainder.length < 40 && remainder.length * 6 < chunk.length) return false
+    return true
+}
+
+private fun isEnLeadingProgressLine(rawLine: String, restHasCjk: Boolean): Boolean {
+    val trimmedRaw = rawLine.trim()
+    if (trimmedRaw.isEmpty() || STRUCTURED_LINE_START_RE.containsMatchIn(trimmedRaw)) return false
+    val s = stripMd(trimmedRaw).trim()
+    if (s.isEmpty() || s.length > 360) return false
+    if (s.endsWith(":") || s.endsWith("：")) return false
+    val hasCjk = CJK_CHAR_RE.containsMatchIn(s)
+    val matched = EN_PROGRESS_LINE_RE.containsMatchIn(s) || (!hasCjk && EN_WAITING_TAIL_RE.containsMatchIn(s))
+    if (!matched) return false
+    if (!restHasCjk && EN_FINDING_VERB_RE.containsMatchIn(s) && !EN_CONTINUATION_CUE_RE.containsMatchIn(s)) {
+        return false
+    }
+    return true
+}
+
+private fun isZhLeadingProgressLine(rawLine: String): Boolean {
+    val trimmedRaw = rawLine.trim()
+    if (trimmedRaw.isEmpty() || STRUCTURED_LINE_START_RE.containsMatchIn(trimmedRaw)) return false
+    val s = stripMd(trimmedRaw).trim()
+    if (s.isEmpty() || s.length > 180) return false
+    if (s.endsWith(":") || s.endsWith("：")) return false
+    if (ZH_NON_PROGRESS_LINE_RE.containsMatchIn(s)) return false
+    if (ZH_PROGRESS_STRONG_RE.containsMatchIn(s) || ZH_PROGRESS_TAIL_RE.containsMatchIn(s)) return true
+    return s.length <= 120 && ZH_PROGRESS_PROBE_RE.containsMatchIn(s) && ZH_PROGRESS_CONTEXT_RE.containsMatchIn(s)
+}
+
+/** 兼容平台将英文旁白与中文正文无换行直接粘在同一行（如 `Waiting for the lookup to finish.**目前...`）。 */
+private fun stripGluedEnglishPrefix(line: String): String? {
+    val cjkMatch = CJK_CHAR_RE.find(line) ?: return null
+    val cjkIdx = cjkMatch.range.first
+    if (cjkIdx < 16 || cjkIdx > 380) return null
+    var scan = cjkIdx - 1
+    while (scan >= 0 && (line[scan].isWhitespace() || line[scan] in "*_`#>[(「【“\"'")) {
+        scan--
+    }
+    if (scan < 12) return null
+    if (line[scan] != '.' && line[scan] != '!' && line[scan] != '?' && line[scan] != '…') return null
+    val enPrefix = line.substring(0, scan + 1).trim()
+    val zhTail = line.substring(scan + 1).trimStart()
+    if (zhTail.isBlank()) return null
+    return if (isEnLeadingProgressLine(enPrefix, restHasCjk = true)) zhTail else null
+}
+
+private fun stripLeadingProgressHeuristic(text: String): String {
+    val lines = text.lines()
+    if (lines.isEmpty()) return text
+    var idx = 0
+    var strippedLines = 0
+    while (idx < lines.size && strippedLines < 8) {
+        val cur = lines[idx]
+        if (cur.isBlank()) {
+            idx++
+            continue
         }
-        if (li == 0) break
-        if (li < lines.size) {
-            val rest = lines.subList(li, lines.size).joinToString("\n").trim()
-            if (rest.isNotEmpty()) {
-                return listOf(MdBlock.Paragraph(rest)) + blocks.subList(i + 1, blocks.size)
+        val remainingText = if (idx + 1 < lines.size) lines.subList(idx + 1, lines.size).joinToString("\n") else ""
+        val restHasNonBlank = remainingText.isNotBlank()
+        val restHasCjk = restHasNonBlank && CJK_CHAR_RE.containsMatchIn(remainingText)
+        if (restHasNonBlank && (isEnLeadingProgressLine(cur, restHasCjk) || isZhLeadingProgressLine(cur))) {
+            idx++
+            strippedLines++
+            continue
+        }
+        val gluedTail = stripGluedEnglishPrefix(cur)
+        if (gluedTail != null) {
+            val rest = if (idx + 1 < lines.size) "$gluedTail\n$remainingText" else gluedTail
+            return rest.trim().ifEmpty { text }
+        }
+        break
+    }
+    if (strippedLines == 0) return text
+    while (idx < lines.size && lines[idx].isBlank()) idx++
+    if (idx >= lines.size) return text
+    return lines.subList(idx, lines.size).joinToString("\n").trim().ifEmpty { text }
+}
+
+/**
+ * 统一清理智能体回复开头被平台拼接进来的阶段性过程旁白（聊天预览、短回复、详情抽屉、复制全文、分享与通知同源）：
+ * 1. 若已有该任务真实的思考过程旁白记录（[preToolNarrations] != null）：
+ *    - 记录为空列表表示已核实该任务无前置旁白，直接原样保留（零误伤正常英文正文）；
+ *    - 记录非空则逐段精准前缀对照剥离（自带结构化正文安全阀）；
+ * 2. 若尚无任务记录（[preToolNarrations] == null）或非空记录因服务端微调未命中，再以保守中英文过程播报规则兜底；
+ * 3. 任何情况下若剥离后为空，一律保留原文。
+ */
+internal fun cleanAssistantReplyText(
+    raw: String,
+    preToolNarrations: List<String>? = null,
+): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return trimmed
+    if (preToolNarrations != null) {
+        if (preToolNarrations.isEmpty()) return trimmed
+        var working = trimmed
+        var strippedAny = false
+        for (chunk in preToolNarrations) {
+            val endIdx = matchPrefixWhitespaceTolerant(working, chunk)
+            if (endIdx > 0) {
+                val rest = working.substring(endIdx).trimStart()
+                if (isSafePreToolNarrationChunk(chunk, rest)) {
+                    working = rest
+                    strippedAny = true
+                } else {
+                    break
+                }
             }
         }
-        i++
+        if (strippedAny && working.isNotBlank()) {
+            return stripLeadingProgressHeuristic(working).ifBlank { working }
+        }
     }
-    return if (i in 1 until blocks.size) blocks.subList(i, blocks.size) else blocks
+    return stripLeadingProgressHeuristic(trimmed)
+}
+
+internal fun looksLikeLeadingProgress(raw: String): Boolean {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return false
+    return stripLeadingProgressHeuristic(trimmed) != trimmed
 }
 
 /**
@@ -1152,8 +1319,10 @@ private fun buildXrayMeta(blocks: List<MdBlock>, chars: Int): String {
  * 2. 严格识别 ` ```decision ` 与 `##/### 待决策` 规范小节 → 原生待决策单选容器；
  * 3. 非规范长文（≥ 700 字）→ 原文自然渐隐预览 + 极简纸张折缝，绝不机械截断伪摘要。
  */
-internal fun buildReplyDigest(raw: String): ReplyDigest? = DigestCache.getOrPut(raw) {
-    val trimmed = raw.trim()
+internal fun buildReplyDigest(raw: String, alreadyCleaned: Boolean = false): ReplyDigest? {
+    val source = if (alreadyCleaned) raw.trim() else cleanAssistantReplyText(raw)
+    return DigestCache.getOrPut(source) {
+    val trimmed = source.trim()
     if (trimmed.isEmpty()) return@getOrPut null
     val allBlocks = MarkdownCache.get(trimmed) ?: parseMarkdown(trimmed).also { MarkdownCache.put(trimmed, it) }
     if (allBlocks.isEmpty()) return@getOrPut null
@@ -1251,8 +1420,8 @@ internal fun buildReplyDigest(raw: String): ReplyDigest? = DigestCache.getOrPut(
         decisions.addAll(extractTailStructuredDecisions(contentBlocks))
     }
 
-    // 剥离开头连续的中英文工具过程播报（支持单换行合并在同一段落内的多轮播报），避免挤爆结论识别
-    val displayBlocks = stripLeadingProgressBlocks(contentBlocks)
+    // 正文入口已由 cleanAssistantReplyText 完成同源过程旁白剥离，此处与详情抽屉、复制全文严格保持一致
+    val displayBlocks = contentBlocks
 
     val totalContentChars = contentBlocks.sumOf { blockTextLen(it) }
     val contentHasHeavy = contentBlocks.any { it is MdBlock.Code || it is MdBlock.Table }
@@ -1261,7 +1430,7 @@ internal fun buildReplyDigest(raw: String): ReplyDigest? = DigestCache.getOrPut(
     // 2. 路径 A：命中工作区「结论前置 + `---` 分隔线 + 详述」规范
     val firstDivIdx = displayBlocks.indexOfFirst { it is MdBlock.Divider }
     if (firstDivIdx > 0 && firstDivIdx < displayBlocks.lastIndex) {
-        val beforeDiv = stripLeadingProgressBlocks(displayBlocks.subList(0, firstDivIdx))
+        val beforeDiv = displayBlocks.subList(0, firstDivIdx)
         val afterDiv = displayBlocks.subList(firstDivIdx + 1, displayBlocks.size)
         val beforeChars = beforeDiv.sumOf { blockTextLen(it) }
         val afterChars = afterDiv.sumOf { blockTextLen(it) }
@@ -1352,6 +1521,7 @@ internal fun buildReplyDigest(raw: String): ReplyDigest? = DigestCache.getOrPut(
     }
 
     null
+    }
 }
 
 // ───────────────────────── 极简纸张折缝主视图 ─────────────────────────
@@ -1449,10 +1619,12 @@ internal fun ReplyDigestView(
     api: Api,
     atts: List<Att>,
     onFillInput: ((String) -> Unit)? = null,
+    stableKey: String = raw,
+    taskId: String? = null,
 ) {
     val view = LocalView.current
-    var sheetTabId by remember(raw) { mutableStateOf<String?>(null) }
-    val picked = remember(raw) { mutableStateMapOf<String, DigestOption>() }
+    var sheetTabId by remember(stableKey) { mutableStateOf<String?>(null) }
+    val picked = remember(stableKey) { mutableStateMapOf<String, DigestOption>() }
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(9.dp)) {
         if (digest.layout == DigestLayout.FREEFORM_FADE) {
@@ -1671,6 +1843,7 @@ internal fun ReplyDigestView(
             initialTabId = activeId,
             api = api,
             atts = atts,
+            taskId = taskId,
             onDismiss = { sheetTabId = null },
         )
     }
@@ -1832,9 +2005,26 @@ private fun ReplyDigestSheet(
     @Suppress("UNUSED_PARAMETER") initialTabId: String,
     api: Api,
     atts: List<Att>,
+    taskId: String? = null,
     onDismiss: () -> Unit,
 ) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
+    // 若打开的是较早的历史长回复、尚无该任务前置旁白缓存，打开抽屉时按需静默拉取一次以实现精准对照剥离
+    LaunchedEffect(taskId) {
+        val tid = taskId?.takeIf { it.isNotEmpty() } ?: return@LaunchedEffect
+        if (tid in AppState.preToolNarrations) return@LaunchedEffect
+        val disk = io { LocalStore.loadPreToolNarrations(tid) }.getOrNull()
+        if (disk != null) {
+            AppState.preToolNarrations[tid] = disk
+            return@LaunchedEffect
+        }
+        val history = io { api.taskMessages(tid) }.getOrNull()
+        if (!history.isNullOrEmpty()) {
+            val narrs = extractPreToolNarrations(history)
+            AppState.preToolNarrations[tid] = narrs
+            io { LocalStore.savePreToolNarrations(tid, narrs) }
+        }
+    }
     ProgressiveDetailSheet(
         title = "回复详情",
         onDismiss = onDismiss,

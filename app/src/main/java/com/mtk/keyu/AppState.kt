@@ -15,7 +15,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 /** 进程内响应式运行态：统一同步服务状态、会话缓存、运行中任务、用户资料与 APK 安装进度。 */
 object AppState {
     private val mainHandler = Handler(Looper.getMainLooper())
-    private fun onMain(block: () -> Unit) {
+    internal fun onMain(block: () -> Unit) {
         if (Looper.myLooper() == Looper.getMainLooper()) block() else mainHandler.post(block)
     }
 
@@ -143,6 +143,7 @@ object AppState {
         onMain {
             runningTasks.clear()
             thinkingNodes.clear()
+            preToolNarrations.clear()
             workingStatus.value = null
             unreadCount.intValue = countUnreadSessions(sessions)
             notifyBubble()
@@ -348,6 +349,8 @@ object AppState {
         onMain { packageChangeTick.intValue++ }
     }
     val thinkingNodes = mutableStateMapOf<String, List<ThinkingNode>>()
+    /** 任务在最后一次工具调用前吐出的原始阶段性旁白（按 taskId 索引，供正文/精读抽屉/复制精准剥离拼接前缀）。 */
+    val preToolNarrations = mutableStateMapOf<String, List<String>>()
 
     enum class OtaPhase { IDLE, CHECKING, AVAILABLE, READY_SILENT, DOWNLOADING, VERIFYING, INSTALLING, UP_TO_DATE, ERROR }
     data class OtaStatus(
@@ -496,6 +499,8 @@ object AppState {
         onMain {
             sessions.clear()
             runningTasks.clear()
+            thinkingNodes.clear()
+            preToolNarrations.clear()
             meProfile.value = null
             workspaceIssuePrefix.value = ""
             inAppBanner.value = null

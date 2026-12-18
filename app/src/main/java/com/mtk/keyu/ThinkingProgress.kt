@@ -316,6 +316,50 @@ fun extractThinkingNodes(rawMessages: List<TaskMsg>): List<ThinkingNode> {
     return extractThinkingNodesFromCoalesced(items, lastNonTextIdx)
 }
 
+/**
+ * 提取任务流中「最终正式回复之前」吐出的原始阶段性旁白文本列表，
+ * 供落库后的最终正文、详情抽屉与复制全文做精准前缀对照剥离。
+ * 规则：
+ * 1. 先在原始有序事件流上识别「后台命令/子代理唤醒造成的跨轮文本边界」（相邻两条 text 间隔 >= 1500ms 且前一条以句末标点收尾，
+ *    避免将「等待命令完成」的上一轮旁白与唤醒后的最终回复合并成同一块）；
+ * 2. 以最后一段非空 text 为正式回复锚点，只要此前存在过工具调用（tool_use / tool_result），
+ *    则其之前的所有阶段性 text 均收录为前置旁白；兼容末尾收尾工具与后台命令唤醒，且绝不误吞无工具纯聊回复。
+ */
+fun extractPreToolNarrations(rawMessages: List<TaskMsg>): List<String> {
+    if (rawMessages.isEmpty()) return emptyList()
+    val sorted = rawMessages.sortedBy { it.seq }
+    // 合并同轮流式碎片，但在后台唤醒造成的跨轮停顿（>= 1500ms 且前段已成句）处保留分段边界
+    val items = mutableListOf<CoalescedTaskItem>()
+    var lastTextAtMs: Long? = null
+    for (m in sorted) {
+        val prev = items.lastOrNull()
+        val curMs = parseEpochMs(m.createdAt)
+        val isNewTurnText = prev != null && prev.type == "text" && m.type == "text" &&
+            prev.content.isNotBlank() && m.content.isNotBlank() &&
+            lastTextAtMs != null && curMs != null && (curMs - lastTextAtMs) >= 1_500L &&
+            prev.content.trimEnd().lastOrNull() in setOf('.', '。', '!', '！', '?', '？', '…', '\n')
+        if (prev != null && (prev.type == "thinking" || prev.type == "text") && prev.type == m.type && !isNewTurnText) {
+            items[items.lastIndex] = prev.copy(content = prev.content + m.content)
+        } else {
+            items.add(CoalescedTaskItem(m.seq, m.type, m.tool, m.content, m.summary, m.target, m.command))
+        }
+        if (m.type == "text" && curMs != null) {
+            lastTextAtMs = curMs
+        } else if (m.type != "text") {
+            lastTextAtMs = null
+        }
+    }
+    val lastTextIdx = items.indexOfLast { it.type == "text" && it.content.isNotBlank() }
+    if (lastTextIdx <= 0) return emptyList()
+    val hasAnyToolBeforeFinal = items.subList(0, lastTextIdx)
+        .any { it.type == "tool_use" || it.type == "tool_result" }
+    if (!hasAnyToolBeforeFinal) return emptyList()
+    return items.subList(0, lastTextIdx)
+        .filter { it.type == "text" && it.content.isNotBlank() }
+        .map { it.content.trim() }
+        .filter { it.isNotEmpty() }
+}
+
 private fun extractThinkingNodesFromCoalesced(
     items: List<CoalescedTaskItem>,
     lastNonTextIdx: Int,

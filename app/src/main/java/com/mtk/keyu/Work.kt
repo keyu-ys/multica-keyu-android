@@ -1608,27 +1608,84 @@ object WorkCache {
     private val timelines = java.util.concurrent.ConcurrentHashMap<String, List<TimelineEntry>>()
     private val lastSyncedMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val recentlyReadAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private data class FinishedTaskMeta(
+        val taskId: String,
+        val nodes: List<ThinkingNode>,
+        val preToolNarrations: List<String>?,
+        val elapsedMs: Long?,
+    )
     private val commentThinking = java.util.concurrent.ConcurrentHashMap<String, Pair<List<ThinkingNode>, Long?>>()
-    private val finishedTaskCache = java.util.concurrent.ConcurrentHashMap<String, Triple<String, List<ThinkingNode>, Long?>>()
+    private val commentPreTool = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
+    private val taskToCommentId = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val finishedTaskCache = java.util.concurrent.ConcurrentHashMap<String, FinishedTaskMeta>()
+    val commentPreToolVersion = mutableIntStateOf(0)
     private val prefetchMutex = kotlinx.coroutines.sync.Mutex()
 
-    /** 记录某智能体在当前任务上刚刚完成的思考节点，待对应评论落入时间线后自动挂载可折叠思考过程。 */
-    fun saveFinishedTaskThinking(issueId: String, agentId: String, taskId: String, nodes: List<ThinkingNode>, elapsedMs: Long?) {
-        if (issueId.isEmpty() || nodes.isEmpty()) return
-        finishedTaskCache["$issueId|$agentId"] = Triple(taskId, nodes, elapsedMs)
-        if (taskId.isNotEmpty()) LocalStore.saveThinking(taskId, nodes)
+    /** 记录某智能体在当前任务上刚刚完成的思考节点与前置旁白，待对应评论落入时间线后自动挂载与精准剥离。 */
+    fun saveFinishedTaskThinking(
+        issueId: String,
+        agentId: String,
+        taskId: String,
+        nodes: List<ThinkingNode>,
+        elapsedMs: Long?,
+        preToolNarrations: List<String>? = null,
+    ) {
+        if (issueId.isEmpty() || (nodes.isEmpty() && preToolNarrations == null)) return
+        val key = "$issueId|$agentId"
+        val prev = finishedTaskCache[key]
+        val mergedNodes = if (nodes.isNotEmpty()) nodes else prev?.nodes.orEmpty()
+        val mergedNarrs = preToolNarrations ?: prev?.preToolNarrations
+        val mergedElapsed = elapsedMs ?: prev?.elapsedMs
+        finishedTaskCache[key] = FinishedTaskMeta(taskId, mergedNodes, mergedNarrs, mergedElapsed)
+        if (taskId.isNotEmpty()) {
+            if (mergedNodes.isNotEmpty()) LocalStore.saveThinking(taskId, mergedNodes)
+            if (mergedNarrs != null) LocalStore.savePreToolNarrations(taskId, mergedNarrs)
+            // 若新评论已先落地并绑定了该 taskId，异步尾段补拉完成后立即回填
+            val boundCommentId = taskToCommentId[taskId]
+            if (!boundCommentId.isNullOrEmpty()) {
+                var changed = false
+                if (mergedNodes.isNotEmpty() && !commentThinking.containsKey(boundCommentId)) {
+                    commentThinking[boundCommentId] = mergedNodes to mergedElapsed
+                    changed = true
+                }
+                if (mergedNarrs != null) {
+                    commentPreTool[boundCommentId] = mergedNarrs
+                    LocalStore.savePreToolNarrations("cmt_$boundCommentId", mergedNarrs)
+                    changed = true
+                }
+                if (changed) AppState.onMain { commentPreToolVersion.intValue++ }
+            }
+        }
     }
 
-    /** 尝试将刚结束任务的思考过程绑定到对应智能体最新产出的评论上。 */
+    /** 尝试将刚结束任务的思考过程与前置旁白绑定到对应智能体最新产出的评论上。 */
     fun bindFinishedThinkingToComment(issueId: String, comment: TimelineEntry) {
         if (comment.kind != "comment" || comment.actorType != "agent") return
-        if (commentThinking.containsKey(comment.id)) return
         val key = "$issueId|${comment.actorId}"
         val hit = finishedTaskCache.remove(key) ?: finishedTaskCache.remove("$issueId|") ?: return
-        commentThinking[comment.id] = hit.second to hit.third
+        if (hit.taskId.isNotEmpty()) {
+            taskToCommentId[hit.taskId] = comment.id
+        }
+        var changed = false
+        if (hit.nodes.isNotEmpty() && !commentThinking.containsKey(comment.id)) {
+            commentThinking[comment.id] = hit.nodes to hit.elapsedMs
+            changed = true
+        }
+        if (hit.preToolNarrations != null) {
+            commentPreTool[comment.id] = hit.preToolNarrations
+            LocalStore.savePreToolNarrations("cmt_${comment.id}", hit.preToolNarrations)
+            changed = true
+        }
+        if (changed) AppState.onMain { commentPreToolVersion.intValue++ }
     }
 
     fun getCommentThinking(commentId: String): Pair<List<ThinkingNode>, Long?>? = commentThinking[commentId]
+
+    fun getCommentPreToolNarrations(commentId: String): List<String>? {
+        if (commentId.isEmpty()) return null
+        commentPreTool[commentId]?.let { return it }
+        return LocalStore.loadPreToolNarrations("cmt_$commentId")?.also { commentPreTool[commentId] = it }
+    }
 
     fun setActiveTasks(issueId: String, tasks: List<PendingTask>) {
         if (issueId.isEmpty()) return
@@ -2010,7 +2067,10 @@ object WorkCache {
         latestCommentPreview.clear()
         previewVersion.intValue++
         commentThinking.clear()
+        commentPreTool.clear()
+        taskToCommentId.clear()
         finishedTaskCache.clear()
+        AppState.onMain { commentPreToolVersion.intValue++ }
     }
 }
 
@@ -2253,7 +2313,11 @@ internal fun InboxCard(
     val liveComment = remember(g.rootIssueId, previewVer) {
         if (g.rootIssueId.isNotEmpty()) WorkCache.latestCommentPreview[g.rootIssueId]?.second else null
     }
-    val preview = Notify.cleanSummary(i.body, false, 0).takeIf { i.body.isNotBlank() }
+    val preview = Notify.cleanSummary(
+        if (i.actorType == "agent") cleanAssistantReplyText(i.body) else i.body,
+        false,
+        0
+    ).takeIf { i.body.isNotBlank() }
     val useFreshComment = liveComment != null &&
         (i.type == "workspace_active" || liveComment.createdAt > i.createdAt || (preview == null && i.body.isBlank()))
     val effectiveActorType = if (useFreshComment) liveComment!!.actorType else i.actorType
@@ -2469,7 +2533,10 @@ internal fun InboxCard(
                             i.title
                         } else preview
                         val freshPreviewText = if (useFreshComment) {
-                            Notify.cleanSummary(liveComment!!.content, false, 0)
+                            val freshSrc = if (liveComment!!.actorType == "agent") {
+                                cleanAssistantReplyText(liveComment.content, WorkCache.getCommentPreToolNarrations(liveComment.id))
+                            } else liveComment.content
+                            Notify.cleanSummary(freshSrc, false, 0)
                                 .ifEmpty { if (liveComment.atts.isNotEmpty()) "[图片/文件]" else "" }
                         } else null
                         val summaryLine = when {
@@ -3016,6 +3083,37 @@ fun IssueScreen(
         }
     }
 
+    val fetchingFinishedTaskIds = remember(issueId) { java.util.Collections.synchronizedSet(HashSet<String>()) }
+    fun captureFinishedTask(prev: PendingTask, msgsForPrev: List<TaskMsg>) {
+        val elapsed = parseEpochMs(prev.createdAt)?.let { (System.currentTimeMillis() - it).coerceAtLeast(0L) }
+        val nodes = extractThinkingNodes(msgsForPrev)
+        if (nodes.isNotEmpty()) {
+            WorkCache.saveFinishedTaskThinking(issueId, prev.chatSessionId, prev.taskId, nodes, elapsed)
+        }
+        // 结单时始终补拉一次尾段 taskMessages，确保后台唤醒后的全部前置旁白完整入账
+        if (prev.taskId.isNotEmpty() && fetchingFinishedTaskIds.add(prev.taskId)) {
+            scope.launch {
+                try {
+                    val since = msgsForPrev.lastOrNull()?.seq ?: 0
+                    val tail = io { api.taskMessages(prev.taskId, since) }.getOrNull().orEmpty()
+                    val complete = (msgsForPrev + tail).associateBy { it.seq }.values.sortedBy { it.seq }
+                    if (complete.isNotEmpty()) {
+                        WorkCache.saveFinishedTaskThinking(
+                            issueId = issueId,
+                            agentId = prev.chatSessionId,
+                            taskId = prev.taskId,
+                            nodes = extractThinkingNodes(complete),
+                            elapsedMs = elapsed,
+                            preToolNarrations = extractPreToolNarrations(complete),
+                        )
+                    }
+                } finally {
+                    fetchingFinishedTaskIds.remove(prev.taskId)
+                }
+            }
+        }
+    }
+
     // 主同步循环：并行拉取任务信息、时间线与运行态，WS 信号只排队唤醒、绝不取消在途请求
     LaunchedEffect(issueId, AppState.resumeTick.intValue) {
         var round = 0
@@ -3061,16 +3159,11 @@ fun IssueScreen(
                 }
                 val tail = tl.lastOrNull()?.id.orEmpty()
                 val curAtBottom = isAtBottom
-                // 记录刚结束任务的思考节点，待新评论落地立即挂载可折叠思考过程
+                // 记录刚结束任务的思考节点与前置旁白，待新评论落地立即挂载与精准剥离
                 val nextIds = nextActs.map { it.taskId }.toSet()
                 for (prev in activeTasks) {
                     if (prev.taskId !in nextIds) {
-                        val msgsForPrev = liveMsgsByTask[prev.taskId].orEmpty()
-                        val nodes = extractThinkingNodes(msgsForPrev)
-                        val elapsed = parseEpochMs(prev.createdAt)?.let { (System.currentTimeMillis() - it).coerceAtLeast(0L) }
-                        if (nodes.isNotEmpty()) {
-                            WorkCache.saveFinishedTaskThinking(issueId, prev.chatSessionId, prev.taskId, nodes, elapsed)
-                        }
+                        captureFinishedTask(prev, liveMsgsByTask[prev.taskId].orEmpty())
                     }
                 }
                 var newAgentCommentArrived = false
@@ -3128,7 +3221,13 @@ fun IssueScreen(
                                     issueTitle = issTitle,
                                     senderName = actorName,
                                     avatarUrl = actorAv,
-                                    originalDigest = Notify.cleanSummary(lastEntry.content, false, 0),
+                                    originalDigest = Notify.cleanSummary(
+                                        if (lastEntry.actorType == "agent") {
+                                            cleanAssistantReplyText(lastEntry.content, WorkCache.getCommentPreToolNarrations(lastEntry.id))
+                                        } else lastEntry.content,
+                                        false,
+                                        0
+                                    ),
                                 )
                             )
                         }
@@ -3194,12 +3293,7 @@ fun IssueScreen(
             for (prev in prevActs) {
                 if (prev.taskId !in nextIds) {
                     anyFinished = true
-                    val msgsForPrev = liveMsgsByTask[prev.taskId].orEmpty()
-                    val nodes = extractThinkingNodes(msgsForPrev)
-                    val elapsed = parseEpochMs(prev.createdAt)?.let { (System.currentTimeMillis() - it).coerceAtLeast(0L) }
-                    if (nodes.isNotEmpty()) {
-                        WorkCache.saveFinishedTaskThinking(issueId, prev.chatSessionId, prev.taskId, nodes, elapsed)
-                    }
+                    captureFinishedTask(prev, liveMsgsByTask[prev.taskId].orEmpty())
                 }
             }
             if (nextIds != prevActs.map { it.taskId }.toSet()) {
@@ -4666,7 +4760,10 @@ fun IssueScreen(
                     onFocusAndShowKeyboard = { focusAndShowKeyboard() },
                     visualTransformation = workMentionVisual,
                     quoteLabel = replyTo?.let { r ->
-                        "回复 ${WorkText.actorName(r.actorType, r.actorId, r.actorName)}：${Notify.cleanSummary(r.content, false, 0)}"
+                        val rSrc = if (r.actorType == "agent") {
+                            cleanAssistantReplyText(r.content, WorkCache.getCommentPreToolNarrations(r.id))
+                        } else r.content
+                        "回复 ${WorkText.actorName(r.actorType, r.actorId, r.actorName)}：${Notify.cleanSummary(rSrc, false, 0)}"
                     },
                     onClearQuote = { replyTo = null },
                     images = images,
@@ -5097,7 +5194,12 @@ fun IssueScreen(
                 liveComment.actorType == "member" && liveComment.actorId.isNotEmpty() -> true
                 else -> false
             }
-            val cleanText = liveComment.content.replace(Regex("!(?:file)?\\[[^\\]]*]\\(/api/attachments/[^)]*\\)"), "").trim()
+            val rawForAction = if (liveComment.actorType == "agent") {
+                cleanAssistantReplyText(liveComment.content, WorkCache.getCommentPreToolNarrations(liveComment.id))
+            } else {
+                liveComment.content
+            }
+            val cleanText = rawForAction.replace(Regex("!(?:file)?\\[[^\\]]*]\\(/api/attachments/[^)]*\\)"), "").trim()
             CommentActionSheet(
                 activeEmojis = myActive,
                 hasText = cleanText.isNotEmpty(),
@@ -5951,6 +6053,13 @@ private fun CommentItem(
     val name = WorkText.actorName(e.actorType, e.actorId, e.actorName)
     val avatarUrl = WorkText.actorAvatar(e.actorType, e.actorId, e.actorAvatar)
     val isAgent = e.actorType == "agent"
+    val preToolVer = WorkCache.commentPreToolVersion.intValue
+    val agentPreTool = remember(e.id, preToolVer, isAgent) {
+        if (isAgent) WorkCache.getCommentPreToolNarrations(e.id) else null
+    }
+    val agentDisplayContent = remember(e.id, e.content, isAgent, agentPreTool) {
+        if (isAgent && e.content.isNotBlank()) cleanAssistantReplyText(e.content, agentPreTool) else e.content.trim()
+    }
     val text = e.content.replace(Regex("!(?:file)?\\[[^\\]]*]\\(/api/attachments/[^)]*\\)"), "").trim()
     val triggerLongPress: () -> Unit = {
         if (!sendingHint) {
@@ -5960,15 +6069,19 @@ private fun CommentItem(
     }
     val quote: @Composable () -> Unit = {
         if (parent != null) {
+            val parentSrc = if (parent.actorType == "agent") {
+                cleanAssistantReplyText(parent.content, WorkCache.getCommentPreToolNarrations(parent.id))
+            } else parent.content
             Text(
-                "↪ 回复 ${WorkText.actorName(parent.actorType, parent.actorId, parent.actorName)}：${Notify.cleanSummary(parent.content, false, 0)}",
+                "↪ 回复 ${WorkText.actorName(parent.actorType, parent.actorId, parent.actorName)}：${Notify.cleanSummary(parentSrc, false, 0)}",
                 fontSize = 12.sp, color = Brand.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(bottom = 4.dp)
             )
         }
     }
-    val referenced = remember(e.id, e.content) {
-        Regex("/api/attachments/([0-9a-fA-F-]{36})/").findAll(e.content).map { it.groupValues[1] }.toSet()
+    val refSource = if (isAgent) agentDisplayContent else e.content
+    val referenced = remember(e.id, refSource) {
+        Regex("/api/attachments/([0-9a-fA-F-]{36})/").findAll(refSource).map { it.groupValues[1] }.toSet()
     }
     val rest = e.atts.filterNot { it.id in referenced }
     val restMedia: @Composable () -> Unit = {
@@ -6106,21 +6219,24 @@ private fun CommentItem(
                     SettledThinkingSummary(nodes = thinkingSummary.first, elapsedMs = thinkingSummary.second)
                 }
                 quote()
-                val digest = remember(e.id, e.content, smartDigest) {
-                    if (smartDigest && e.content.isNotBlank()) buildReplyDigest(e.content) else null
+                val digest = remember(e.id, agentDisplayContent, smartDigest) {
+                    if (smartDigest && agentDisplayContent.isNotBlank()) {
+                        buildReplyDigest(agentDisplayContent, alreadyCleaned = true)
+                    } else null
                 }
-                if (e.content.isNotBlank() || e.atts.isEmpty()) {
+                if (agentDisplayContent.isNotBlank() || e.atts.isEmpty()) {
                     if (digest != null) {
                         ReplyDigestView(
                             digest = digest,
-                            raw = e.content.trim(),
+                            raw = agentDisplayContent,
                             api = api,
                             atts = e.atts,
-                            onFillInput = onFillDecision
+                            onFillInput = onFillDecision,
+                            stableKey = e.id,
                         )
                     } else {
                         val reveal = remember(e.id) { AppState.shouldReveal(e.id, e.createdAt) }
-                        Markdown(e.content.trim().ifEmpty { "（空）" }, api = api, atts = e.atts, reveal = reveal)
+                        Markdown(agentDisplayContent.ifEmpty { "（空）" }, api = api, atts = e.atts, reveal = reveal)
                     }
                 }
                 restMedia()
@@ -6372,7 +6488,10 @@ private fun InAppShareSheet(
     }
 
     val authorName = comment?.let { WorkText.actorName(it.actorType, it.actorId, it.actorName) }.orEmpty()
-    val rawCommentText = comment?.content.orEmpty()
+    val rawCommentSource = if (comment != null && comment.actorType == "agent") {
+        cleanAssistantReplyText(comment.content, WorkCache.getCommentPreToolNarrations(comment.id))
+    } else comment?.content.orEmpty()
+    val rawCommentText = rawCommentSource
         .replace(Regex("!(?:file)?\\[[^\\]]*]\\(/api/attachments/[^)]*\\)"), "")
         .trim()
     val previewSummary = remember(comment, issueTitle) {
@@ -6835,12 +6954,24 @@ fun ShareCollabSheet(
                             val body = buildString {
                                 append("由 **$myName** 从与 **$agentName** 的对话分享：\n\n")
                                 if (singleOnly && focusMsg != null) {
-                                    append(focusMsg.content.trim())
+                                    val cleanFocus = if (focusMsg.role != "user" && !focusMsg.failed) {
+                                        cleanAssistantReplyText(
+                                            focusMsg.content,
+                                            focusMsg.taskId?.let { AppState.preToolNarrations[it] ?: LocalStore.loadPreToolNarrations(it) }
+                                        )
+                                    } else focusMsg.content.trim()
+                                    append(cleanFocus)
                                 } else {
                                     allMsgs.takeLast(12).forEach { msg ->
                                         val speaker = if (msg.role == "user") myName else agentName
+                                        val cleanMsg = if (msg.role != "user" && !msg.failed) {
+                                            cleanAssistantReplyText(
+                                                msg.content,
+                                                msg.taskId?.let { AppState.preToolNarrations[it] ?: LocalStore.loadPreToolNarrations(it) }
+                                            )
+                                        } else msg.content.trim()
                                         append("### $speaker\n")
-                                        append(msg.content.trim().ifEmpty { "（附件消息）" })
+                                        append(cleanMsg.ifEmpty { "（附件消息）" })
                                         append("\n\n")
                                     }
                                 }

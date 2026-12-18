@@ -70,7 +70,8 @@ object LocalStore {
     // 出现时把最后一条回复从顶部撑高，列表随之抽动。按 taskId 落到本地，首帧即可画出。
     @Volatile private var appCtx: Context? = null
     private val thinkingMem = java.util.concurrent.ConcurrentHashMap<String, List<ThinkingNode>>()
-    private const val THINKING_KEEP = 80
+    private val preToolMem = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
+    private const val THINKING_KEEP = 160
 
     private fun thinkingPrefs() = appCtx?.getSharedPreferences("thinking_cache", Context.MODE_PRIVATE)
 
@@ -89,6 +90,36 @@ object LocalStore {
         return list
     }
 
+    /** 返回 null 表示本机尚未拉取过该任务的旁白记录；返回空列表表示已核实该任务无前置旁白。 */
+    fun loadPreToolNarrations(taskId: String): List<String>? {
+        if (taskId.isEmpty()) return null
+        preToolMem[taskId]?.let { return it }
+        val raw = thinkingPrefs()?.getString("p3_$taskId", null) ?: return null
+        val list = runCatching {
+            val arr = org.json.JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i -> arr.optString(i).takeIf { it.isNotBlank() } }
+        }.getOrNull() ?: return null
+        preToolMem[taskId] = list
+        return list
+    }
+
+    private fun trimThinkingPrefs(p: android.content.SharedPreferences, e: android.content.SharedPreferences.Editor, keepTaskId: String) {
+        val stamps = p.all.filterKeys { it.startsWith("ts_") }
+        if (stamps.size >= THINKING_KEEP) {
+            stamps.entries
+                .sortedBy { (it.value as? Long) ?: 0L }
+                .take(stamps.size - THINKING_KEEP + 1)
+                .forEach {
+                    val id = it.key.removePrefix("ts_")
+                    if (id != keepTaskId) {
+                        e.remove("ts_$id").remove("t_$id").remove("p_$id").remove("p2_$id").remove("p3_$id")
+                        thinkingMem.remove(id)
+                        preToolMem.remove(id)
+                    }
+                }
+        }
+    }
+
     fun saveThinking(taskId: String, nodes: List<ThinkingNode>) {
         if (taskId.isEmpty() || nodes.isEmpty()) return
         if (thinkingMem[taskId] == nodes) return
@@ -99,19 +130,24 @@ object LocalStore {
         val e = p.edit()
             .putString("t_$taskId", arr.toString())
             .putLong("ts_$taskId", System.currentTimeMillis())
-        val stamps = p.all.filterKeys { it.startsWith("ts_") }
-        if (stamps.size >= THINKING_KEEP) {
-            stamps.entries
-                .sortedBy { (it.value as? Long) ?: 0L }
-                .take(stamps.size - THINKING_KEEP + 1)
-                .forEach {
-                    val id = it.key.removePrefix("ts_")
-                    if (id != taskId) {
-                        e.remove("ts_$id").remove("t_$id")
-                        thinkingMem.remove(id)
-                    }
-                }
-        }
+        trimThinkingPrefs(p, e, taskId)
+        e.apply()
+    }
+
+    fun savePreToolNarrations(taskId: String, narrations: List<String>) {
+        if (taskId.isEmpty()) return
+        val cleaned = narrations.map { it.trim() }.filter { it.isNotEmpty() }
+        if (preToolMem[taskId] == cleaned) return
+        preToolMem[taskId] = cleaned
+        val p = thinkingPrefs() ?: return
+        val arr = org.json.JSONArray()
+        cleaned.forEach { arr.put(it) }
+        val e = p.edit()
+            .putString("p3_$taskId", arr.toString())
+            .remove("p_$taskId")
+            .remove("p2_$taskId")
+            .putLong("ts_$taskId", System.currentTimeMillis())
+        trimThinkingPrefs(p, e, taskId)
         e.apply()
     }
 
@@ -639,6 +675,8 @@ object LocalStore {
     /** 清理不按工作区隔离的共享本地缓存（媒体/附件磁盘、思考过程、分享卡片、工作内存与 Markdown 缓存）。 */
     fun clearSharedEphemeralCaches(ctx: Context) {
         thinkingMem.clear()
+        preToolMem.clear()
+        clearReplyDigestCache()
         runCatching { ctx.applicationContext.getSharedPreferences("share_cache", Context.MODE_PRIVATE).edit().clear().commit() }
         runCatching { ctx.applicationContext.getSharedPreferences("thinking_cache", Context.MODE_PRIVATE).edit().clear().commit() }
         WorkCache.clear()

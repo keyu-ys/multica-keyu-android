@@ -170,13 +170,15 @@ internal fun extractSpatialPreview(messages: List<Msg>): SpatialCardPreview {
 
     var snippet = ""
     if (lastAi != null) {
-        val digest = runCatching { buildReplyDigest(lastAi.content) }.getOrNull()
+        val narrs = lastAi.taskId?.let { AppState.preToolNarrations[it] ?: LocalStore.loadPreToolNarrations(it) }
+        val cleanAiContent = if (!lastAi.failed) cleanAssistantReplyText(lastAi.content, narrs) else lastAi.content
+        val digest = runCatching { buildReplyDigest(cleanAiContent, alreadyCleaned = true) }.getOrNull()
         if (digest != null) {
             snippet = feedBlocksToText(digest.leadInlineBlocks, 110)
                 .ifEmpty { feedBlocksToText(digest.previewBlocks, 110) }
         }
         if (snippet.isEmpty()) {
-            snippet = cleanFeedText(lastAi.content, 110)
+            snippet = cleanFeedText(cleanAiContent, 110)
         }
     }
 
