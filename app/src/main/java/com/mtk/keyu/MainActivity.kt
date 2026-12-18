@@ -309,14 +309,14 @@ class MainActivity : ComponentActivity() {
         val bgDurationMs = if (pausedAt > 0L) System.currentTimeMillis() - pausedAt else 0L
         val fromBackground = bgDurationMs > 1_500L
         if (fromBackground) {
-            // 仅长时间退后台才清空连接池重握手；短切回（如点通知秒回）直接复用热连接池
-            if (bgDurationMs > 25_000L) {
+            // 退后台超过 5 秒即清连接池并重连实时通道，避免后台被系统/NAT 冻结的僵尸连接卡死前台同步或导致 WS 假在线
+            if (bgDurationMs > 5_000L) {
                 Api.resetConnections()
             }
             AppState.resumeTick.intValue++
         }
         if (Api(prefs).loggedIn && !AccessRevocationManager.isCurrentWorkspaceBlocked(prefs)) {
-            RealtimeClient.start(prefs, force = !RealtimeClient.connected.value || bgDurationMs > 25_000L)
+            RealtimeClient.start(prefs, force = !RealtimeClient.connected.value || bgDurationMs > 5_000L)
             val wantNotif = NotifPrefs.isNotifDesired(prefs) || AppState.bubbleRunning.value || prefs.getBoolean("bubble", false)
             val permOk = Build.VERSION.SDK_INT < 33 ||
                 checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED
@@ -1385,11 +1385,34 @@ fun ChatHome(
         }
     }
 
-    // 当前会话消息（并发首屏、拆解阻塞、不因 WS/resume 取消正在飞的首屏请求）
+    // 判断 pendingTask 是否已被最新消息列表中的助手回复实质完结（除精准匹配 taskId 外，兼容未回填 task_id 的已落地回复）
+    fun isPendingAlreadyPersisted(p: PendingTask?, list: List<Msg>): Boolean {
+        if (p == null) return false
+        if (list.any { it.role == "assistant" && !it.isWakeupRow && it.taskId == p.taskId }) return true
+        if (p.queuedTasks.isNotEmpty()) return false
+        val lastReal = list.lastOrNull { !it.isWakeupRow } ?: return false
+        if (lastReal.role != "assistant" || !lastReal.taskId.isNullOrEmpty()) return false
+        val pMs = parseIsoMs(p.createdAt)
+        val mMs = parseIsoMs(lastReal.createdAt)
+        return pMs > 0L && mMs >= pMs + 500L
+    }
+
+    // 当前会话消息（并发首屏、拆解阻塞、不因 WS/resume 取消正常首屏请求，但切回时自动打断超 4s 的僵尸请求）
     val chatSyncWake = remember { Channel<Unit>(Channel.CONFLATED) }
     val loadingThinkingIds = remember { java.util.Collections.synchronizedSet(HashSet<String>()) }
+    var chatSyncInFlightAtMs by remember { mutableLongStateOf(0L) }
     LaunchedEffect(wsChatTick) { if (wsChatTick > 0) chatSyncWake.trySend(Unit) }
-    LaunchedEffect(resumeTick) { if (resumeTick > 0) chatSyncWake.trySend(Unit) }
+    LaunchedEffect(resumeTick) {
+        if (resumeTick > 0) {
+            val startedAt = chatSyncInFlightAtMs
+            if (startedAt > 0L && SystemClock.uptimeMillis() - startedAt > 4_000L) {
+                Api.resetConnections()
+                reloadTrigger++
+            } else {
+                chatSyncWake.trySend(Unit)
+            }
+        }
+    }
 
     LaunchedEffect(sessionId, reloadTrigger) {
         // 仅「打开/切换会话、手动重载」算首次加载并强制贴底；实时事件（wsChatTick）只唤醒当前循环，
@@ -1397,10 +1420,12 @@ fun ChatHome(
         val loadKey = "$sessionId#$reloadTrigger"
         var firstLoad = loadKey != chatLoadedKey
         var lastVisibleTailId = msgs.lastOrNull()?.id.orEmpty()
+        try {
         while (sessionId.isNotEmpty()) {
             chatSyncWake.tryReceive()
             val activeSid = sessionId
             val fetchStartMs = SystemClock.uptimeMillis()
+            chatSyncInFlightAtMs = fetchStartMs
             val msgDeferred = async(Dispatchers.IO) { runCatching { api.messagesPage(activeSid, limit = 35) } }
             val pendingDeferred = async(Dispatchers.IO) { runCatching { api.pendingTask(activeSid) } }
             val pageRes = msgDeferred.await()
@@ -1424,7 +1449,8 @@ fun ChatHome(
                 val prevLiveCount = liveTaskMsgs.size
                 val prevQueuedIds = pendingTask?.queuedTasks?.mapNotNull { it.messageId.takeIf { id -> id.isNotEmpty() } }?.toSet().orEmpty()
 
-                val fastPending = if (pendingDeferred.isCompleted || AppState.runningTasks.containsKey(activeSid)) {
+                // 绝不在新消息上屏前阻塞等待 pendingDeferred，仅当它已返回时顺手取用
+                val fastPending = if (pendingDeferred.isCompleted) {
                     pendingDeferred.await().getOrNull()
                 } else {
                     null
@@ -1459,7 +1485,7 @@ fun ChatHome(
                 loadingSession = false
 
                 if (fastPending != null) {
-                    val persistedPending = merged.any { it.role == "assistant" && it.taskId == fastPending.taskId }
+                    val persistedPending = isPendingAlreadyPersisted(fastPending, merged)
                     val activeFast = if (persistedPending) null else fastPending
                     pendingTask = activeFast
                     pendingTaskId = activeFast?.taskId
@@ -1484,8 +1510,8 @@ fun ChatHome(
                     }
                 }
 
-                // 幕布撤掉后再收尾运行态、思考过程与已读回执，完全不阻塞开屏
-                val p = fastPending ?: pendingDeferred.await().getOrNull()
+                // 幕布撤掉后再收尾运行态、思考过程与已读回执，加限时兜底绝不卡死同步循环
+                val p = fastPending ?: withTimeoutOrNull(14_000L) { pendingDeferred.await().getOrNull() }
                 if (activeSid != sessionId) break
                 val nextQueuedIds = p?.queuedTasks?.mapNotNull { it.messageId.takeIf { id -> id.isNotEmpty() } }?.toSet().orEmpty()
                 val nextVisible = if (nextQueuedIds.isEmpty()) merged else merged.filterNot { it.id in nextQueuedIds }
@@ -1493,7 +1519,7 @@ fun ChatHome(
                 val newVisibleArrived = nextTailId.isNotEmpty() && nextTailId != lastVisibleTailId
                 val promotedFromQueue = prevQueuedIds.any { it !in nextQueuedIds }
 
-                val persistedPending = p != null && merged.any { it.role == "assistant" && it.taskId == p.taskId }
+                val persistedPending = isPendingAlreadyPersisted(p, merged)
                 val activePending = if (persistedPending) null else p
                 pendingTask = activePending
                 pendingTaskId = activePending?.taskId
@@ -1507,7 +1533,9 @@ fun ChatHome(
                         liveTaskMsgs = emptyList()
                     }
                     val sinceSeq = liveTaskMsgs.lastOrNull()?.seq ?: 0
-                    val delta = io { api.taskMessages(activePending.taskId, sinceSeq) }.getOrNull().orEmpty()
+                    val delta = withTimeoutOrNull(12_000L) {
+                        io { api.taskMessages(activePending.taskId, sinceSeq) }.getOrNull()
+                    }.orEmpty()
                     if (delta.isNotEmpty() && activeSid == sessionId) {
                         val mergedLive = (liveTaskMsgs + delta)
                             .associateBy { it.seq }
@@ -1605,6 +1633,7 @@ fun ChatHome(
                 chatLoadedKey = loadKey
                 status = ""
             }
+            chatSyncInFlightAtMs = 0L
             val nextDelay = when {
                 waiting -> 1400L
                 RealtimeClient.connected.value -> 25_000L
@@ -1627,6 +1656,9 @@ fun ChatHome(
                 pauseJob.cancel()
                 wakeJob.cancel()
             }
+        }
+        } finally {
+            chatSyncInFlightAtMs = 0L
         }
     }
 
@@ -2601,10 +2633,14 @@ fun ChatHome(
                                             liveTaskMsgs = emptyList()
                                             liveTaskId = ""
                                             io { api.messages(sessionId) to api.pendingTask(sessionId) }.onSuccess { (m, p) ->
-                                                msgs = m
-                                                pendingTask = p
-                                                pendingTaskId = p?.taskId
-                                                AppState.setSessionTask(sessionId, p?.taskId)
+                                                val mergedM = mergeChatMessages(msgs, m)
+                                                msgs = mergedM
+                                                val activeP = if (isPendingAlreadyPersisted(p, mergedM)) null else p
+                                                pendingTask = activeP
+                                                pendingTaskId = activeP?.taskId
+                                                AppState.setSessionTask(sessionId, activeP?.taskId)
+                                                waiting = activeP != null
+                                                chatSyncWake.trySend(Unit)
                                             }
                                         }
                                         .onFailure { e -> status = e.message ?: "引导失败" }
@@ -2622,10 +2658,14 @@ fun ChatHome(
                                     io { api.removeQueuedTask(sessionId, qTaskId) }
                                         .onSuccess {
                                             io { api.messages(sessionId) to api.pendingTask(sessionId) }.onSuccess { (m, p) ->
-                                                msgs = m
-                                                pendingTask = p
-                                                pendingTaskId = p?.taskId
-                                                AppState.setSessionTask(sessionId, p?.taskId)
+                                                val mergedM = mergeChatMessages(msgs, m)
+                                                msgs = mergedM
+                                                val activeP = if (isPendingAlreadyPersisted(p, mergedM)) null else p
+                                                pendingTask = activeP
+                                                pendingTaskId = activeP?.taskId
+                                                AppState.setSessionTask(sessionId, activeP?.taskId)
+                                                waiting = activeP != null
+                                                chatSyncWake.trySend(Unit)
                                             }
                                         }
                                         .onFailure { e -> status = e.message ?: "移除失败" }
@@ -3030,11 +3070,20 @@ fun ChatHome(
                                             if (sessionId != sid) return@onSuccess
                                             pendingLocalMsg = null
                                             pendingLocalQueued = null
-                                            msgs = m
-                                            pendingTask = p
-                                            pendingTaskId = p?.taskId
-                                            AppState.setSessionTask(sid, p?.taskId)
+                                            val mergedM = mergeChatMessages(msgs, m)
+                                            msgs = mergedM
+                                            val sessUpd = sessions.firstOrNull { it.id == sid }?.updatedAt.orEmpty()
+                                            AppState.putHotMessages(scopeKey, sid, mergedM, sessUpd)
+                                            launch(Dispatchers.IO) { LocalStore.upsertChatMessages(scopeKey, sid, m) }
+                                            val activeP = if (isPendingAlreadyPersisted(p, mergedM)) null else p
+                                            pendingTask = activeP
+                                            pendingTaskId = activeP?.taskId
+                                            AppState.setSessionTask(sid, activeP?.taskId)
+                                            val inGrace = (System.currentTimeMillis() - lastLocalSendAtMs) < 6_000L
+                                            waiting = activeP != null || (inGrace && mergedM.lastOrNull()?.role == "user" && !stopping)
                                         }
+                                        // 立即唤醒主同步循环，切入 1.4s 快轮询，绝不困在发消息前的 25s 空闲休眠里
+                                        chatSyncWake.trySend(Unit)
                                         launch { runCatching { delay(45); scrollToBottom(animate = true) } }
                                     }
                                 }.onFailure { e ->

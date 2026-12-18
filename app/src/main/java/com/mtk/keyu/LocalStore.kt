@@ -668,6 +668,8 @@ object LocalStore {
         }
         draftMem.clear()
         clearSharedEphemeralCaches(ctx)
+        AppState.clearEphemeralCaches()
+        Api.resetConnections()
     }
 
     fun totalCacheBytes(ctx: Context): Long {

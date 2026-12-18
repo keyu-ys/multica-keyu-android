@@ -213,6 +213,13 @@ class Api(private val prefs: SharedPreferences) {
             .writeTimeout(45, TimeUnit.SECONDS)
             .build()
 
+        /** 共享连接池的短超时客户端：供消息/运行态高频同步接口使用，避免踩中僵尸连接卡死 45 秒。 */
+        private val sharedFastHttp: OkHttpClient = sharedHttp.newBuilder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .build()
+
         private val wsVerifyLock = Any()
         @Volatile private var lastWsVerifiedOkKey: String = ""
         @Volatile private var lastWsVerifiedOkAtMs: Long = 0L
@@ -224,20 +231,33 @@ class Api(private val prefs: SharedPreferences) {
     }
 
     internal val http = sharedHttp
+    private val fastHttp = sharedFastHttp
     private val json = "application/json".toMediaType()
     val server get() = prefs.getString("server", BuildConfig.DEFAULT_SERVER)!!.trim().trimEnd('/')
     val slug get() = prefs.getString("slug", BuildConfig.DEFAULT_SLUG)!!.trim()
     val token get() = prefs.getString("token", "")!!
     val loggedIn get() = token.isNotEmpty()
 
-    fun call(path: String, method: String = "GET", body: JSONObject? = null, auth: Boolean = true): String {
+    fun call(path: String, method: String = "GET", body: JSONObject? = null, auth: Boolean = true): String =
+        callWithClient(http, path, method, body, auth)
+
+    private fun callFast(path: String, method: String = "GET", body: JSONObject? = null, auth: Boolean = true): String =
+        callWithClient(fastHttp, path, method, body, auth)
+
+    private fun callWithClient(
+        client: OkHttpClient,
+        path: String,
+        method: String = "GET",
+        body: JSONObject? = null,
+        auth: Boolean = true
+    ): String {
         val b = Request.Builder().url(server + path)
         if (auth) b.header("Authorization", "Bearer $token").header("X-Workspace-Slug", slug)
         when {
             body != null -> b.method(method, body.toString().toRequestBody(json))
             method != "GET" -> b.method(method, "{}".toRequestBody(json))
         }
-        return exec(b.build())
+        return exec(b.build(), client)
     }
 
     private fun parseErrorBody(text: String): Pair<String, String> {
@@ -263,7 +283,7 @@ class Api(private val prefs: SharedPreferences) {
         }
     }
 
-    private fun exec(req: Request): String = http.newCall(req).execute().use { r ->
+    private fun exec(req: Request, client: OkHttpClient = http): String = client.newCall(req).execute().use { r ->
         val text = r.body?.string().orEmpty()
         val hasAuth = req.header("Authorization") != null
         if (hasAuth) {
@@ -850,7 +870,7 @@ class Api(private val prefs: SharedPreferences) {
     }
 
     fun sessions(): List<Session> {
-        val raw = call("/api/chat/sessions?status=active")
+        val raw = callFast("/api/chat/sessions?status=active")
         val arr = if (raw.trimStart().startsWith("[")) JSONArray(raw) else JSONObject(raw).optJSONArray("sessions") ?: JSONArray()
         return (0 until arr.length()).mapNotNull { idx ->
             val it = arr.optJSONObject(idx) ?: return@mapNotNull null
@@ -930,7 +950,7 @@ class Api(private val prefs: SharedPreferences) {
                 append("&before_id=").append(java.net.URLEncoder.encode(beforeId, "UTF-8"))
             }
         }
-        val raw = call("/api/chat/sessions/$sessionId/messages/page$q")
+        val raw = callFast("/api/chat/sessions/$sessionId/messages/page$q")
         val obj = JSONObject(raw)
         val arr = obj.optJSONArray("messages") ?: JSONArray()
         val list = (0 until arr.length()).map { arr.getJSONObject(it) }.map { m ->
@@ -1191,28 +1211,37 @@ class Api(private val prefs: SharedPreferences) {
         }
     }
 
+    private fun isActiveTaskStatus(status: String): Boolean {
+        val s = status.trim().lowercase()
+        if (s.isEmpty()) return true
+        return s in setOf("running", "dispatched", "queued", "waiting_local_directory", "pending", "enqueued", "starting")
+    }
+
     /** 批量拉取工作区内所有正在运行/排队的聊天任务，驱动侧边栏与悬浮面板的「正在输入…」状态。 */
     fun pendingTasks(): List<PendingTask> = runCatching {
-        val raw = call("/api/chat/pending-tasks")
+        val raw = callFast("/api/chat/pending-tasks")
         val arr = JSONObject(raw).optJSONArray("tasks") ?: JSONArray()
         (0 until arr.length()).map { arr.getJSONObject(it) }.mapNotNull { o ->
             val tid = o.optString("task_id")
             val sid = o.optString("chat_session_id")
-            if (tid.isEmpty() || sid.isEmpty()) null else PendingTask(tid, o.optString("status"), sid)
+            val st = o.optString("status")
+            if (tid.isEmpty() || sid.isEmpty() || !isActiveTaskStatus(st)) null else PendingTask(tid, st, sid)
         }.also { AppState.updateRunningTasks(it) }
     }.getOrDefault(emptyList())
 
     /** 拉取单个会话当前正在运行/排队的任务（含 queued_tasks 排队队列、created_at，供思考进度与排队栏使用）。 */
     fun pendingTask(sessionId: String): PendingTask? = runCatching {
-        val o = JSONObject(call("/api/chat/sessions/$sessionId/pending-task"))
+        val o = JSONObject(callFast("/api/chat/sessions/$sessionId/pending-task"))
         val tid = o.optString("task_id").ifEmpty { o.optJSONObject("task")?.optString("id").orEmpty() }
-        if (tid.isEmpty()) null else {
+        val st = o.optString("status").ifEmpty { o.optJSONObject("task")?.optString("status").orEmpty() }
+        if (tid.isEmpty() || !isActiveTaskStatus(st)) null else {
             val qArr = o.optJSONArray("queued_tasks") ?: JSONArray()
             val queued = (0 until qArr.length()).map { qArr.getJSONObject(it) }.mapNotNull { q ->
                 val qid = q.str("task_id").ifEmpty { q.str("id") }
-                if (qid.isEmpty()) null else QueuedTask(
+                val qst = q.str("status")
+                if (qid.isEmpty() || !isActiveTaskStatus(qst)) null else QueuedTask(
                     taskId = qid,
-                    status = q.str("status"),
+                    status = qst,
                     content = q.str("content").ifEmpty { q.str("message") },
                     messageId = q.str("message_id"),
                     createdAt = q.str("created_at"),
@@ -1224,7 +1253,7 @@ class Api(private val prefs: SharedPreferences) {
             }
             PendingTask(
                 taskId = tid,
-                status = o.optString("status").ifEmpty { o.optJSONObject("task")?.optString("status").orEmpty() },
+                status = st,
                 chatSessionId = sessionId,
                 createdAt = o.optString("created_at").ifEmpty { o.optJSONObject("task")?.optString("created_at").orEmpty() },
                 waitReason = o.optString("wait_reason"),
@@ -1237,7 +1266,7 @@ class Api(private val prefs: SharedPreferences) {
     /** 增量拉取任务思考与执行过程事件（提取真实思考内容与精炼目标摘要，不留底层大块日志）。 */
     fun taskMessages(taskId: String, sinceSeq: Int = 0): List<TaskMsg> {
         val q = if (sinceSeq > 0) "?since=$sinceSeq" else ""
-        val raw = call("/api/tasks/$taskId/messages$q")
+        val raw = callFast("/api/tasks/$taskId/messages$q")
         val arr = if (raw.trimStart().startsWith("[")) JSONArray(raw) else JSONObject(raw).optJSONArray("messages") ?: JSONArray()
         return (0 until arr.length()).map { arr.getJSONObject(it) }.map { m ->
             val inp = m.optJSONObject("input")
@@ -1384,7 +1413,7 @@ class Api(private val prefs: SharedPreferences) {
     private fun JSONObject.str(k: String): String = if (isNull(k)) "" else optString(k)
 
     fun inbox(): List<InboxItem> {
-        val raw = call("/api/inbox")
+        val raw = callFast("/api/inbox")
         val arr = if (raw.trimStart().startsWith("[")) JSONArray(raw) else JSONObject(raw).optJSONArray("items") ?: JSONArray()
         return (0 until arr.length()).mapNotNull { idx ->
             val o = arr.optJSONObject(idx) ?: return@mapNotNull null
@@ -1696,7 +1725,7 @@ class Api(private val prefs: SharedPreferences) {
     }
 
     fun timeline(issueId: String): List<TimelineEntry> {
-        val raw = call("/api/issues/$issueId/timeline")
+        val raw = callFast("/api/issues/$issueId/timeline")
         val trimmed = raw.trimStart()
         val arr: JSONArray
         var truncated = false
@@ -1762,9 +1791,9 @@ class Api(private val prefs: SharedPreferences) {
         call("/api/issues/$issueId/reactions", "DELETE", JSONObject().put("emoji", emoji))
     }
 
-    /** 当前任务上所有正在跑/排队的智能体任务（按 running > dispatched > queued > waiting_local_directory 排序，支持多智能体并行）。 */
-    fun activeIssueTasks(issueId: String): List<PendingTask> = runCatching {
-        val raw = call("/api/issues/$issueId/active-task").trim()
+    /** 严格拉取任务运行态（网络异常时抛错而非静默吞成空列表，便于调用方区分瞬断与真实结束）。 */
+    fun activeIssueTasksStrict(issueId: String): List<PendingTask> {
+        val raw = callFast("/api/issues/$issueId/active-task").trim()
         val list = mutableListOf<JSONObject>()
         if (raw.startsWith("[")) {
             val arr = JSONArray(raw)
@@ -1780,7 +1809,7 @@ class Api(private val prefs: SharedPreferences) {
             }
         }
         val rank = mapOf("running" to 0, "dispatched" to 1, "queued" to 2, "waiting_local_directory" to 3)
-        list.mapNotNull {
+        return list.mapNotNull {
             val st = it.optString("status")
             val r = rank[st] ?: return@mapNotNull null
             val tid = it.optString("id").ifEmpty { it.optString("task_id") }
@@ -1794,7 +1823,11 @@ class Api(private val prefs: SharedPreferences) {
         }.sortedBy { it.first }
             .map { it.second }
             .distinctBy { it.taskId }
-    }.getOrDefault(emptyList())
+    }
+
+    /** 当前任务上所有正在跑/排队的智能体任务（按 running > dispatched > queued > waiting_local_directory 排序，支持多智能体并行）。 */
+    fun activeIssueTasks(issueId: String): List<PendingTask> =
+        runCatching { activeIssueTasksStrict(issueId) }.getOrDefault(emptyList())
 
     /** 当前任务上优先级最高的运行中/排队智能体任务。 */
     fun activeIssueTask(issueId: String): PendingTask? = activeIssueTasks(issueId).firstOrNull()

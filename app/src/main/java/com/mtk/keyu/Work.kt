@@ -3073,10 +3073,12 @@ fun IssueScreen(
                         }
                     }
                 }
+                var newAgentCommentArrived = false
                 if (tl != entries) {
                     val prevIds = entries.map { it.id }.toSet()
-                    tl.filter { it.id !in prevIds && it.kind == "comment" && it.actorType == "agent" }
-                        .forEach { WorkCache.bindFinishedThinkingToComment(issueId, it) }
+                    val newAgentComments = tl.filter { it.id !in prevIds && it.kind == "comment" && it.actorType == "agent" }
+                    newAgentCommentArrived = newAgentComments.isNotEmpty()
+                    newAgentComments.forEach { WorkCache.bindFinishedThinkingToComment(issueId, it) }
                     entries = tl
                     WorkCache.setTimeline(scopeKey, issueId, tl)
                     WorkCache.recordTimelinePreview(issueId, tl)
@@ -3093,7 +3095,16 @@ fun IssueScreen(
                 }
                 activeTasks = nextActs
                 WorkCache.setActiveTasks(issueId, nextActs)
-                if (nextActs.isNotEmpty()) expectActiveUntilMs = 0L
+                if (nextActs.isNotEmpty()) {
+                    expectActiveUntilMs = 0L
+                    if (newAgentCommentArrived) {
+                        // 新评论已落地但运行态接口可能慢半拍才清理：1.2s 后补查一次运行态及时收口转圈
+                        launch {
+                            delay(1_200L)
+                            activeTrigger.tryEmit(Unit)
+                        }
+                    }
+                }
                 if (tail != lastTail) {
                     val unreadIds = WorkCache.items.filter { !it.read && it.issueId == issueId }.map { it.id }
                     WorkCache.markReadLocally(scopeKey, issueId, WorkCache.items.filter { it.issueId == issueId }.map { it.id })
@@ -3157,6 +3168,7 @@ fun IssueScreen(
 
     // 独立运行态快查循环：发送评论或收到 task:* 事件后秒级探明运行态（支持多智能体并行），不被大 timeline 拖慢
     LaunchedEffect(issueId, AppState.resumeTick.intValue) {
+        var activeFailStreak = 0
         while (true) {
             val now = System.currentTimeMillis()
             val delayMs = when {
@@ -3168,7 +3180,15 @@ fun IssueScreen(
             val wokeBySignal = awaitSignalOrForegroundPause(activeTrigger, delayMs)
             if (wokeBySignal) delay(120L)
             val prevActs = activeTasks
-            val nextActs = io { api.activeIssueTasks(issueId) }.getOrDefault(prevActs)
+            val res = io { api.activeIssueTasksStrict(issueId) }
+            val nextActs = if (res.isSuccess) {
+                activeFailStreak = 0
+                res.getOrThrow()
+            } else {
+                activeFailStreak++
+                // 单次瞬断保留 prevActs 防闪跳；连续 2 次探活失败则不再无限保留旧缓存假转圈
+                if (activeFailStreak >= 2) emptyList() else prevActs
+            }
             val nextIds = nextActs.map { it.taskId }.toSet()
             var anyFinished = false
             for (prev in prevActs) {

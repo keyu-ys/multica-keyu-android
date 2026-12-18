@@ -135,6 +135,20 @@ object AppState {
         return prefetchedSessionAt["$scopeKey|$sessionId"] == updatedAt
     }
 
+    /** 清理易过期进程级缓存（手动清理本地缓存时联动调用，不清除登录态与成员/智能体档案）。 */
+    fun clearEphemeralCaches() {
+        synchronized(hotMsgLock) { hotMsgCache.clear() }
+        prefetchedSessionAt.clear()
+        synchronized(sessionsLock) { recentlyReadSessionAt.clear() }
+        onMain {
+            runningTasks.clear()
+            thinkingNodes.clear()
+            workingStatus.value = null
+            unreadCount.intValue = countUnreadSessions(sessions)
+            notifyBubble()
+        }
+    }
+
     /** 正在运行/排队中的聊天会话映射：chatSessionId -> taskId。 */
     val runningTasks = mutableStateMapOf<String, String>()
 
