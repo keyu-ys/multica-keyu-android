@@ -686,6 +686,7 @@ fun ChatHome(
     var pendingTask by remember { mutableStateOf<PendingTask?>(null) }
     var liveTaskMsgs by remember { mutableStateOf(listOf<TaskMsg>()) }
     var liveTaskId by remember { mutableStateOf("") }
+    var lastLiveEventLocalMs by remember { mutableLongStateOf(0L) }
     var waiting by remember { mutableStateOf(false) }
     var showAgentSheet by remember { mutableStateOf(false) }
     var settingsAgentId by remember { mutableStateOf<String?>(null) }
@@ -1532,7 +1533,9 @@ fun ChatHome(
                     if (activePending.taskId != liveTaskId) {
                         liveTaskId = activePending.taskId
                         liveTaskMsgs = emptyList()
+                        lastLiveEventLocalMs = 0L
                     }
+                    val prevLiveSize = liveTaskMsgs.size
                     val sinceSeq = liveTaskMsgs.lastOrNull()?.seq ?: 0
                     val delta = withTimeoutOrNull(12_000L) {
                         io { api.taskMessages(activePending.taskId, sinceSeq) }.getOrNull()
@@ -1542,6 +1545,15 @@ fun ChatHome(
                             .associateBy { it.seq }
                             .values
                             .sortedBy { it.seq }
+                        if (mergedLive.size > prevLiveSize) {
+                            val nowLocal = System.currentTimeMillis()
+                            lastLiveEventLocalMs = if (prevLiveSize == 0) {
+                                val srvMs = mergedLive.asReversed().firstNotNullOfOrNull { parseEpochMs(it.createdAt) }
+                                if (srvMs != null && srvMs in (nowLocal - 10 * 60_000L)..nowLocal) srvMs else nowLocal
+                            } else {
+                                nowLocal
+                            }
+                        }
                         liveTaskMsgs = mergedLive
                         val extracted = extractThinkingNodes(mergedLive)
                         if (extracted.isNotEmpty()) {
@@ -1555,6 +1567,7 @@ fun ChatHome(
                         AppState.thinkingNodes[doneId]?.let { n -> launch(Dispatchers.IO) { LocalStore.saveThinking(doneId, n) } }
                         liveTaskId = ""
                         liveTaskMsgs = emptyList()
+                        lastLiveEventLocalMs = 0L
                         // 结单时始终补拉一次尾段 taskMessages（防止后台命令唤醒后的最后一段旁白未落入运行中快照）
                         if (loadingThinkingIds.add(doneId)) {
                             launch {
@@ -2449,8 +2462,12 @@ fun ChatHome(
                         }
                         if (waiting) {
                             item(key = "thinking") {
-                                val digest = remember(pendingTask, liveTaskMsgs) {
-                                    extractThinkingDigest(pendingTask, liveTaskMsgs)
+                                val digest = remember(pendingTask, liveTaskMsgs, lastLiveEventLocalMs, liveTaskId) {
+                                    extractThinkingDigest(
+                                        pending = pendingTask,
+                                        rawMessages = liveTaskMsgs,
+                                        lastEventLocalMs = lastLiveEventLocalMs.takeIf { it > 0L && pendingTask?.taskId == liveTaskId }
+                                    )
                                 }
                                 LiveThinkingBlock(
                                     pendingTask = pendingTask,

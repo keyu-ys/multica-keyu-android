@@ -78,7 +78,7 @@ object LocalStore {
     fun loadThinking(taskId: String): List<ThinkingNode>? {
         if (taskId.isEmpty()) return null
         thinkingMem[taskId]?.let { return it }
-        val raw = thinkingPrefs()?.getString("t_$taskId", null) ?: return null
+        val raw = thinkingPrefs()?.getString("t2_$taskId", null) ?: return null
         val list = runCatching {
             val arr = org.json.JSONArray(raw)
             (0 until arr.length()).map { i ->
@@ -112,7 +112,7 @@ object LocalStore {
                 .forEach {
                     val id = it.key.removePrefix("ts_")
                     if (id != keepTaskId) {
-                        e.remove("ts_$id").remove("t_$id").remove("p_$id").remove("p2_$id").remove("p3_$id")
+                        e.remove("ts_$id").remove("t_$id").remove("t2_$id").remove("p_$id").remove("p2_$id").remove("p3_$id")
                         thinkingMem.remove(id)
                         preToolMem.remove(id)
                     }
@@ -128,7 +128,8 @@ object LocalStore {
         val arr = org.json.JSONArray()
         nodes.forEach { arr.put(org.json.JSONObject().put("t", it.title).put("d", it.detail).put("k", it.isThinking)) }
         val e = p.edit()
-            .putString("t_$taskId", arr.toString())
+            .putString("t2_$taskId", arr.toString())
+            .remove("t_$taskId")
             .putLong("ts_$taskId", System.currentTimeMillis())
         trimThinkingPrefs(p, e, taskId)
         e.apply()

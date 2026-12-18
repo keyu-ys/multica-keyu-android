@@ -2725,6 +2725,7 @@ fun IssueScreen(
     }
     val active = activeTasks.firstOrNull()
     var liveMsgsByTask by remember(issueId) { mutableStateOf<Map<String, List<TaskMsg>>>(emptyMap()) }
+    var liveLastEventMsByTask by remember(issueId) { mutableStateOf<Map<String, Long>>(emptyMap()) }
     var loading by remember(issueId) { mutableStateOf(entries.isEmpty()) }
     var error by remember(issueId) { mutableStateOf("") }
     var showDrawer by remember(issueId) { mutableStateOf(false) }
@@ -3185,6 +3186,7 @@ fun IssueScreen(
                 }
                 if (nextIds != activeTasks.map { it.taskId }.toSet()) {
                     liveMsgsByTask = liveMsgsByTask.filterKeys { it in nextIds }
+                    liveLastEventMsByTask = liveLastEventMsByTask.filterKeys { it in nextIds }
                 }
                 activeTasks = nextActs
                 WorkCache.setActiveTasks(issueId, nextActs)
@@ -3329,19 +3331,34 @@ fun IssueScreen(
                 }.awaitAll()
             }
             val nextMap = liveMsgsByTask.toMutableMap()
+            val nextEventMs = liveLastEventMsByTask.toMutableMap()
             var changed = false
+            var eventMsChanged = false
+            val nowLocal = System.currentTimeMillis()
             for ((task, delta) in updates) {
+                val existingList = nextMap[task.taskId].orEmpty()
                 val merged = if (delta.isNotEmpty()) {
-                    changed = true
-                    ((nextMap[task.taskId].orEmpty()) + delta).associateBy { it.seq }.values.sortedBy { it.seq }
+                    ((existingList) + delta).associateBy { it.seq }.values.sortedBy { it.seq }
                 } else {
-                    nextMap[task.taskId].orEmpty()
+                    existingList
                 }
-                if (delta.isNotEmpty()) nextMap[task.taskId] = merged
-                val digest = extractThinkingDigest(task, merged)
+                if (merged.size > existingList.size) {
+                    changed = true
+                    nextMap[task.taskId] = merged
+                    val ts = if (existingList.isEmpty()) {
+                        val srvMs = merged.asReversed().firstNotNullOfOrNull { parseEpochMs(it.createdAt) }
+                        if (srvMs != null && srvMs in (nowLocal - 10 * 60_000L)..nowLocal) srvMs else nowLocal
+                    } else {
+                        nowLocal
+                    }
+                    nextEventMs[task.taskId] = ts
+                    eventMsChanged = true
+                }
+                val digest = extractThinkingDigest(task, merged, lastEventLocalMs = nextEventMs[task.taskId])
                 WorkCache.setLiveStep(task.taskId, liveStepHeadline(digest))
             }
             if (changed) liveMsgsByTask = nextMap
+            if (eventMsChanged) liveLastEventMsByTask = nextEventMs
             val delayMs = if (RealtimeClient.connected.value) 3_200L else 2_000L
             if (awaitSignalOrForegroundPause(liveMsgTrigger, delayMs)) {
                 delay(380L)
@@ -3817,7 +3834,10 @@ fun IssueScreen(
                             if (activeTasks.isNotEmpty()) {
                                 items(activeTasks.asReversed(), key = { "live_task_${it.taskId}" }) { t ->
                                     val taskMsgs = liveMsgsByTask[t.taskId].orEmpty()
-                                    val digest = remember(t, taskMsgs) { extractThinkingDigest(t, taskMsgs) }
+                                    val taskLastMs = liveLastEventMsByTask[t.taskId]
+                                    val digest = remember(t, taskMsgs, taskLastMs) {
+                                        extractThinkingDigest(t, taskMsgs, lastEventLocalMs = taskLastMs)
+                                    }
                                     val taskAgentId = t.chatSessionId.ifEmpty { assigneeAgent?.id ?: assigneeSquad?.leaderId.orEmpty() }
                                     val taskAgent = remember(taskAgentId, agentsVer) {
                                         taskAgentId.takeIf { it.isNotEmpty() }?.let { AppState.agent(it) } ?: assigneeAgent

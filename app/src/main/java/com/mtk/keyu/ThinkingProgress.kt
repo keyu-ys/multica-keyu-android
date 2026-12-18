@@ -1,20 +1,50 @@
 package com.mtk.keyu
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
@@ -24,6 +54,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -33,10 +64,11 @@ import kotlinx.coroutines.delay
 import java.time.Instant
 
 /**
- * 面向用户的精炼思考/过程节点（Codex 风格）：
- * - 有真实 thinking 流时：直接展示模型思考小标题/关键推演结论（点按可展开完整思考段）；
- * - 无 thinking 流时：只提炼有信息量的具体动作（如实际查看/修改了哪些文件、具体执行意图、阶段说明），
- *   拒绝笼统重复的套话标签，也拒绝倾倒底层命令参数/JSON/日志。
+ * 面向用户的精炼思考与过程节点：
+ * - 不报底层文件名、命令参数、JSON 或日志；
+ * - 优先使用模型在工具间吐出的中文阶段旁白与语义化关键转折；
+ * - 连续查读/检索/修改按阶段归并升级（如「查阅了 5 处逻辑」「修改了 2 处代码」）；
+ * - 明确区分「自己在推进」「等待外部返回」「长时间静默等待」与「正在整理回复」。
  */
 data class ThinkingNode(
     val title: String,
@@ -44,11 +76,23 @@ data class ThinkingNode(
     val isThinking: Boolean = true,
 )
 
+enum class ThinkingPhaseKind {
+    STARTING,
+    ACTIVE,
+    WAITING_EXT,
+    SILENT_WAIT,
+    WRAPPING_UP,
+}
+
 data class LiveThinkingDigest(
     val stageLabel: String,
     val isStatic: Boolean,
     val nodes: List<ThinkingNode>,
     val streamingAnswer: String,
+    val phaseKind: ThinkingPhaseKind = ThinkingPhaseKind.ACTIVE,
+    val lastEventAtMs: Long? = null,
+    val waitingHintLabel: String? = null,
+    val hasEvents: Boolean = false,
 )
 
 private data class CoalescedTaskItem(
@@ -59,28 +103,61 @@ private data class CoalescedTaskItem(
     val summary: String,
     val target: String,
     val command: String,
+    val createdAtMs: Long? = null,
 )
 
-private enum class ToolKind { READ, SEARCH, EDIT, WRITE, COMMAND, COLLAB, OTHER }
+private enum class ToolKind { READ, SEARCH, WEB_SEARCH, EDIT, WRITE, COMMAND, COLLAB, OTHER }
 
 private fun classifyTool(tool: String): ToolKind {
     val k = tool.trim().lowercase()
     return when {
         k == "write" || k == "write_file" || k == "write_to_file" -> ToolKind.WRITE
         k.contains("edit") || k.contains("patch") || k.contains("replace") -> ToolKind.EDIT
-        k.contains("grep") || k.contains("search") || k.contains("web") || k.contains("url") -> ToolKind.SEARCH
+        k.contains("web") || k.contains("url") || k.contains("fetch") || k.contains("browser") -> ToolKind.WEB_SEARCH
+        k.contains("grep") || k.contains("search") -> ToolKind.SEARCH
         k.contains("read") || k.contains("view") || k.contains("glob") || k.contains("list") || k.contains("find") -> ToolKind.READ
         k.contains("cmd") || k.contains("command") || k.contains("bash") || k.contains("exec") || k.contains("shell") || k.contains("terminal") -> ToolKind.COMMAND
-        k.contains("subagent") || k.contains("workflow") || k == "task" || k == "agent" -> ToolKind.COLLAB
+        k.contains("subagent") || k.contains("workflow") || k == "task" || k == "agent" || k == "send_message" || k == "manage_subagents" -> ToolKind.COLLAB
         else -> ToolKind.OTHER
     }
 }
 
+private val CJK_RE = Regex("[\\u4e00-\\u9fff]")
 private val BOLD_HEADING_LINE_RE = Regex("^\\s*(?:[-*•]\\s*)?\\*\\*([^*\\n]{2,72})\\*\\*(?:\\s*[:：]\\s*(.*))?$")
 private val MD_HEADING_RE = Regex("^\\s*#{1,4}\\s+(.{2,72})$")
 private val INLINE_BOLD_START_RE = Regex("^\\s*\\*\\*([^*\\n]{3,60})\\*\\*(?:\\s*[:：]?\\s*(.*))?", RegexOption.DOT_MATCHES_ALL)
+private val FILE_PATH_TOKEN_RE = Regex(
+    """(?:(?:[A-Za-z0-9_.\-]+/)+[A-Za-z0-9_.\-]+|[A-Za-z0-9_.\-]+)\.(?:kt|kts|java|ts|tsx|js|jsx|mjs|cjs|py|go|rs|swift|dart|md|xml|json|yml|yaml|toml|sh|html|css|scss|sql|gradle|apk|ipa|hap|png|jpg|jpeg|webp|svg|log|txt)\b""",
+    RegexOption.IGNORE_CASE
+)
+private val LINE_REF_RE = Regex("""(?:第\s*\d+(?:\s*[-–~]\s*\d+)?\s*行|\bL\d+(?:-L?\d+)?\b|:\d+(?::\d+)?\b)""")
+private val FILLER_LINE_RE = Regex(
+    """^(?:嗯|好|好的|行|收到|明白|ok|okay|hmm|alright|sure|got it|let me see|let's see|let me check|one moment)[,.，。!！?？…\s]*$""",
+    RegexOption.IGNORE_CASE
+)
+private val PIVOT_ZH_RE = Regex(
+    """(定位|发现|原因|根因|原来|问题在于|关键在于|决定|改为|开始修改|修改完成|改完|已修改|已修复|编译通过|构建通过|打包|装机|安装完成|验证通过|已验证|核验|等子任务|等待.*返回|等待.*完成|收尾|整理结论|汇总)"""
+)
+private val PIVOT_EN_RE = Regex(
+    """\b(root cause|found the|turns out|the issue is|actually,|now i'll|next i'll|fixed|ready to|build succeeded|tests pass|waiting for|delegat)\b""",
+    RegexOption.IGNORE_CASE
+)
+private val LIVE_NARRATION_CUE_RE = Regex(
+    """^(?:我先|先|接下来|现在|目前|正在|马上|稍等|等待|等|开始|已定位|已发现|已找到|已修改|已修复|已核验|已验证|刚|让我|再|继续|补充|确认|核对|排查|检查|梳理|编译|打包|构建|安装|测试|let me|i'll|i will|now i|checking|looking|inspecting|reading|searching|updating|editing|fixing|building|compiling|installing|running|testing|verifying|waiting for|found |located )""",
+    RegexOption.IGNORE_CASE
+)
+private val WAITING_EXT_TEXT_RE = Regex(
+    """(等待.{0,12}(?:完成|返回|结果|结束|构建|编译|测试|安装|子任务|唤醒|重试|空闲)|等(?:构建|编译|打包|测试|验证|子任务|后台|命令)|waiting for\b.{0,32}(?:finish|complete|return|build|test|subagent|task|command|background|result))""",
+    RegexOption.IGNORE_CASE
+)
+private val STRUCTURED_ANSWER_RE = Regex("""(^|\n)\s*(?:#{1,4}\s+|[-*•]\s+|\d+[.)、]\s+|```|\|.+\|)""")
 
-private fun cleanText(raw: String, maxChars: Int = 64): String {
+private val CODE_EXTS = setOf("kt", "kts", "java", "ts", "tsx", "js", "jsx", "mjs", "py", "go", "rs", "swift", "dart", "xml", "json", "yml", "yaml", "toml", "sh", "sql", "gradle", "c", "cpp", "h")
+private val DOC_EXTS = setOf("md", "txt", "html", "css", "scss", "svg")
+
+private fun hasCjk(s: String): Boolean = CJK_RE.containsMatchIn(s)
+
+private fun cleanText(raw: String, maxChars: Int = 54): String {
     val s = raw
         .replace(Regex("`([^`]*)`"), "$1")
         .replace(Regex("\\*\\*([^*]+)\\*\\*"), "$1")
@@ -88,32 +165,171 @@ private fun cleanText(raw: String, maxChars: Int = 64): String {
         .replace(Regex("^\\s*(?:#{1,6}\\s+|[-*•>]+\\s+|\\d+[.)、]\\s+)"), "")
         .replace(Regex("\\s+"), " ")
         .trim()
-        .trimEnd(':', '：', ';', '；', ',')
+        .trimEnd(':', '：', ';', '；', ',', '，', '。', '.')
     if (s.length <= maxChars) return s
-    val cutCandidates = listOf("。", "！", "？", ". ", "! ", "? ")
+    val cutCandidates = listOf("。", "！", "？", "；", ". ", "! ", "? ")
     for (sep in cutCandidates) {
         val idx = s.indexOf(sep)
-        if (idx in 10..maxChars) {
-            return s.substring(0, idx + if (sep.length == 1) 1 else 0).trim()
+        if (idx in 8..maxChars) {
+            return s.substring(0, idx).trim()
         }
     }
-    return s.take(maxChars - 1).trimEnd() + "…"
+    var cut = (maxChars - 1).coerceAtLeast(1)
+    // 避免把英文单词/文件名/分支名截成半截（如 index.l…）
+    fun isAsciiWordChar(c: Char): Boolean =
+        (c in 'a'..'z') || (c in 'A'..'Z') || (c in '0'..'9') || c == '.' || c == '_' || c == '-'
+    if (cut < s.length && isAsciiWordChar(s[cut]) && isAsciiWordChar(s[cut - 1])) {
+        var back = cut
+        while (back > 0 && isAsciiWordChar(s[back - 1])) back--
+        if (back >= 12) cut = back
+    }
+    return s.take(cut).trimEnd('、', '，', ',', ' ', '·', '。', '.', '-', '_') + "…"
 }
 
-private fun cleanDetail(raw: String, maxChars: Int = 360): String {
+/** 抹除底层文件路径、文件名与行号引用，避免界面出现 `MainActivity.kt:42` 之类噪音。 */
+private fun stripFileTokens(raw: String): String {
+    return raw
+        .replace(FILE_PATH_TOKEN_RE, "")
+        .replace(LINE_REF_RE, "")
+        .replace(Regex("「\\s*」|《\\s*》|“\\s*”|\"\\s*\"|'\\s*'"), "")
+        .replace(Regex("\\(\\s*[,，、/·\\s]*\\)|（\\s*[,，、/·\\s]*）"), "")
+        .replace(Regex("(?:\\s*[、,，/]+\\s*){2,}"), "、")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+        .trim('、', ',', '，', '/', '·', ':', '：')
+}
+
+private fun cleanDetail(raw: String, maxChars: Int = 280): String {
     val s = raw
         .replace(Regex("```[\\s\\S]*?```"), "")
         .replace(Regex("\\*\\*([^*]+)\\*\\*"), "$1")
         .replace(Regex("`([^`]*)`"), "$1")
         .lines()
-        .map { it.trim() }
-        .filter { it.isNotEmpty() }
+        .map { stripFileTokens(it.trim()) }
+        .filter { it.length >= 2 }
         .joinToString("\n")
         .trim()
     return if (s.length <= maxChars) s else s.take(maxChars - 1).trimEnd() + "…"
 }
 
-/** 从一段真实 thinking 文本里提炼出带可选详情的思考节点（Codex 风格：小标题为主，正文可点开看）。 */
+private fun targetCategory(target: String): String {
+    val ext = target.substringAfterLast('.', "").lowercase()
+    return when {
+        ext in CODE_EXTS -> "代码"
+        ext in DOC_EXTS -> "文档"
+        else -> "内容"
+    }
+}
+
+private fun formatEditBatchLabel(verb: String, targets: Collection<String>): String {
+    val distinct = targets.filter { it.isNotBlank() }.distinct()
+    val count = distinct.size
+    if (count == 0) return if (verb == "新建") "新建了相关内容" else "调整了相关逻辑"
+    val cats = distinct.map { targetCategory(it) }.distinct()
+    val noun = when {
+        cats.size == 1 && cats[0] == "代码" -> "代码"
+        cats.size == 1 && cats[0] == "文档" -> "文档"
+        else -> "内容"
+    }
+    return "$verb $count 处$noun"
+}
+
+private fun formatExploreBatchLabel(reads: Int, searches: Int, webSearches: Int): String {
+    return when {
+        webSearches > 0 && reads == 0 && searches == 0 ->
+            if (webSearches > 1) "检索了 $webSearches 条外部资料" else "检索外部资料"
+        reads + searches <= 1 ->
+            if (searches > 0) "排查相关线索" else "查阅相关逻辑"
+        searches > 0 && reads > 0 ->
+            "梳理了 ${reads + searches} 处线索与逻辑"
+        searches > 1 ->
+            "排查了 $searches 处线索"
+        else ->
+            "梳理了 $reads 处相关逻辑"
+    }
+}
+
+private fun mapWaitingTextToChinese(raw: String): String? {
+    val low = raw.lowercase()
+    return when {
+        low.contains("子任务") || low.contains("subagent") || low.contains("agent") -> "等子任务返回"
+        low.contains("编译") || low.contains("构建") || low.contains("打包") || low.contains("build") || low.contains("compil") || low.contains("gradle") -> "等编译打包结果"
+        low.contains("测试") || low.contains("验证") || low.contains("test") || low.contains("preflight") -> "等验证测试结果"
+        low.contains("安装") || low.contains("装机") || low.contains("install") -> "正在安装到真机"
+        low.contains("重试") || low.contains("retry") -> "遇到波动，等待重试"
+        low.contains("目录") || low.contains("directory") -> "等待工作目录空闲"
+        else -> "等后台结果返回"
+    }
+}
+
+/**
+ * 将纯英文或混杂文件名的工具摘要/思考句翻译归并成简短自然的人话中文；
+ * 无清晰语义的零碎探测句返回 null，直接忽略不刷屏。
+ */
+private fun humanizePhrase(raw: String, allowZhPassThrough: Boolean = true): String? {
+    val cleanedRaw = cleanText(raw, 88)
+    if (cleanedRaw.length < 2 || FILLER_LINE_RE.matches(cleanedRaw)) return null
+
+    if (hasCjk(cleanedRaw)) {
+        if (!allowZhPassThrough) return null
+        val noFiles = cleanText(stripFileTokens(cleanedRaw), 54)
+        // 避免剥掉文件名后只剩残缺谓语（如「查看」「修改」）
+        if (noFiles.length < 3 || noFiles in setOf("查看", "检查", "读取", "修改", "写入", "编辑", "核对", "打开")) {
+            return when {
+                cleanedRaw.contains("修改") || cleanedRaw.contains("编辑") || cleanedRaw.contains("修复") || cleanedRaw.contains("更新") -> "调整相关逻辑"
+                cleanedRaw.contains("查看") || cleanedRaw.contains("读取") || cleanedRaw.contains("检查") || cleanedRaw.contains("核对") -> "查阅相关逻辑"
+                cleanedRaw.contains("写入") || cleanedRaw.contains("新建") || cleanedRaw.contains("创建") -> "编写新内容"
+                else -> null
+            }
+        }
+        return noFiles
+    }
+
+    val low = cleanedRaw.lowercase()
+    val isTrivialNoise = low.startsWith("check modification") ||
+        low.startsWith("check file timestamp") ||
+        low.startsWith("check kotlin file timestamp") ||
+        low.startsWith("clean up temp") ||
+        low.startsWith("cleanup temp") ||
+        low.startsWith("remove temp") ||
+        low.startsWith("check for any running") ||
+        low.startsWith("list ") ||
+        low.startsWith("find ") ||
+        low.startsWith("sleep ") ||
+        (low.startsWith("wait ") && !WAITING_EXT_TEXT_RE.containsMatchIn(cleanedRaw)) ||
+        low == "continue" || low == "done"
+    if (isTrivialNoise) return null
+
+    return when {
+        WAITING_EXT_TEXT_RE.containsMatchIn(cleanedRaw) -> mapWaitingTextToChinese(cleanedRaw)
+        low.contains("root cause") || (low.contains("found") && (low.contains("bug") || low.contains("issue") || low.contains("cause") || low.contains("problem") || low.contains("error"))) -> "定位到关键原因"
+        low.contains("compile") || low.contains("assemble") || low.contains("gradle") || low.contains("flutter build") || low.contains("xcodebuild") || (low.contains("build") && !low.contains("rebuild plan")) ->
+            if (low.contains("install") || low.contains("deploy")) "编译打包并装机"
+            else if (low.contains("pass") || low.contains("succeed") || low.contains("done") || low.contains("complete")) "编译打包完成"
+            else "编译打包"
+        low.contains("install") && (low.contains("apk") || low.contains("device") || low.contains("app")) -> "安装到真机"
+        low.contains("screenshot") || low.contains("screencap") || low.contains("ui ") || low.contains("visual") || low.contains("device check") || low.contains("verify on device") -> "真机核验界面"
+        low.contains("preflight") || low.contains("lint") || low.contains("static check") || low.contains("typecheck") -> "执行检查门禁"
+        low.contains("test") || low.contains("verify") || low.contains("check effect") || low.contains("retest") || low.contains("regression") ->
+            if (low.contains("pass") || low.contains("succeed")) "验证通过" else "运行验证检查"
+        low.contains("logcat") || (low.contains("log") && (low.contains("check") || low.contains("read") || low.contains("inspect") || low.contains("analy"))) -> "查看运行日志"
+        low.contains("git diff") || low.contains("git status") || low.contains("git log") || low.contains("history") || low.contains("recent commit") || low.contains("changelog") || (low.contains("commit") && (low.contains("check") || low.contains("read") || low.contains("inspect") || low.contains("look"))) -> "核对变更记录"
+        low.contains("commit") || low.contains("git push") || low.contains("release") -> "整理提交变更"
+        low.contains("subagent") || low.contains("delegate") || low.contains("spawn") || low.contains("dispatch") -> "派发子任务分析"
+        low.contains("web") || low.contains("search online") || low.contains("documentation") || low.contains("doc ") -> "检索外部资料"
+        low.contains("summary") || low.contains("summarize") || low.contains("final") || low.contains("report") || low.contains("respond") || low.contains("reply") || low.contains("wrap up") -> "整理最终结论"
+        low.startsWith("let me ") || low.startsWith("first ") || low.startsWith("checking ") || low.startsWith("inspecting ") || low.startsWith("investigating ") || low.startsWith("reading ") ->
+            if (low.contains("edit") || low.contains("patch") || low.contains("apply") || low.contains("update") || low.contains("modify")) "调整相关逻辑"
+            else "排查相关链路"
+        low.contains("audit") || low.contains("investigat") || low.contains("inspect") || low.contains("trace") || low.contains("debug") || low.contains("diagnos") -> "排查相关链路"
+        low.contains("fix") || low.contains("implement") || low.contains("refactor") || low.contains("edit") || low.contains("patch") || low.contains("update") || low.contains("rewrite") || low.contains("add ") || low.contains("apply") -> "调整相关逻辑"
+        low.contains("plan") || low.contains("design") || low.contains("architect") || low.contains("compare") || low.contains("trade-off") || low.contains("analyz") -> "梳理方案与思路"
+        low.contains("read") || low.contains("check") || low.contains("review") || low.contains("look at") || low.contains("understand") || low.contains("explore") -> "查阅相关逻辑"
+        else -> null
+    }
+}
+
+/** 从一段真实 thinking 文本里提炼出简洁的中文关键转折（避免无小标题时永远死守第一句）。 */
 private fun extractThinkingBlocks(thinkingText: String): List<ThinkingNode> {
     val trimmed = thinkingText.trim()
     if (trimmed.isEmpty()) return emptyList()
@@ -124,10 +340,11 @@ private fun extractThinkingBlocks(thinkingText: String): List<ThinkingNode> {
     val curBody = StringBuilder()
 
     fun flushCurrent() {
-        val t = curTitle?.trim().orEmpty()
-        if (t.length >= 2) {
-            val detail = cleanDetail(curBody.toString())
-            nodes.add(ThinkingNode(title = t, detail = if (detail != t) detail else "", isThinking = true))
+        val rawTitle = curTitle?.trim().orEmpty()
+        val humanTitle = humanizePhrase(rawTitle)
+        if (humanTitle != null) {
+            val detail = if (hasCjk(rawTitle)) cleanDetail(curBody.toString()) else ""
+            nodes.add(ThinkingNode(title = humanTitle, detail = if (detail != humanTitle) detail else "", isThinking = true))
         }
         curTitle = null
         curBody.clear()
@@ -141,7 +358,7 @@ private fun extractThinkingBlocks(thinkingText: String): List<ThinkingNode> {
         if (mBold != null) {
             foundStructuredHeading = true
             flushCurrent()
-            curTitle = cleanText(mBold.groupValues[1], 60)
+            curTitle = mBold.groupValues[1]
             val rest = mBold.groupValues.getOrNull(2)?.trim().orEmpty()
             if (rest.isNotEmpty()) curBody.append(rest).append('\n')
             continue
@@ -150,7 +367,7 @@ private fun extractThinkingBlocks(thinkingText: String): List<ThinkingNode> {
         if (mHash != null) {
             foundStructuredHeading = true
             flushCurrent()
-            curTitle = cleanText(mHash.groupValues[1], 60)
+            curTitle = mHash.groupValues[1]
             continue
         }
         if (foundStructuredHeading) {
@@ -159,97 +376,153 @@ private fun extractThinkingBlocks(thinkingText: String): List<ThinkingNode> {
     }
     if (foundStructuredHeading) {
         flushCurrent()
-        if (nodes.isNotEmpty()) return nodes
+        if (nodes.isNotEmpty()) return nodes.takeLast(3)
     }
 
-    // 检查段落开头的 **小标题**
+    // 段落开头的 **小标题**
     val paragraphs = trimmed.split(Regex("\\n\\s*\\n")).map { it.trim() }.filter { it.isNotEmpty() }
     val paraNodes = mutableListOf<ThinkingNode>()
     for (p in paragraphs) {
         val m = INLINE_BOLD_START_RE.find(p)
         if (m != null) {
-            val t = cleanText(m.groupValues[1], 60)
-            val rest = cleanDetail(m.groupValues.getOrNull(2).orEmpty())
-            if (t.length >= 2) paraNodes.add(ThinkingNode(t, rest, isThinking = true))
+            val rawT = m.groupValues[1]
+            val t = humanizePhrase(rawT)
+            if (t != null) {
+                val rest = if (hasCjk(rawT)) cleanDetail(m.groupValues.getOrNull(2).orEmpty()) else ""
+                paraNodes.add(ThinkingNode(t, rest, isThinking = true))
+            }
         }
     }
-    if (paraNodes.isNotEmpty()) return paraNodes
+    if (paraNodes.isNotEmpty()) return paraNodes.takeLast(3)
 
-    // 兜底：无显式标题时，取第一句有实质内容的思考作标题，剩余正文收纳进可点开详情
-    val firstLine = lines
+    // 无小标题长思考：不再永远死守第一句，而是提取有转折意义的关键句（最多保留首尾各 1 个转折）
+    val candidateLines = lines
         .map { it.trim() }
-        .firstOrNull { line ->
+        .filter { line ->
             line.length >= 4 &&
                 !line.startsWith("```") &&
                 !line.startsWith("{") &&
                 !line.startsWith("[") &&
-                !line.matches(Regex("^(嗯|好|好的|ok|okay|hmm|let me see|alright)[,.，。!！?？]*$", RegexOption.IGNORE_CASE))
+                !FILLER_LINE_RE.matches(line)
         }
-        ?: lines.firstOrNull { it.isNotBlank() }
-        ?: return emptyList()
+    if (candidateLines.isEmpty()) return emptyList()
 
-    val title = cleanText(firstLine, 62)
-    if (title.length < 2) return emptyList()
-    val fullDetail = cleanDetail(trimmed)
-    val detail = if (fullDetail.length > title.length + 12) fullDetail else ""
-    return listOf(ThinkingNode(title = title, detail = detail, isThinking = true))
+    val pivotLines = candidateLines.filter { PIVOT_ZH_RE.containsMatchIn(it) || PIVOT_EN_RE.containsMatchIn(it) }
+    val picked = when {
+        pivotLines.size >= 2 -> listOf(pivotLines.first(), pivotLines.last())
+        pivotLines.size == 1 -> listOf(pivotLines.first())
+        candidateLines.size >= 3 -> listOf(candidateLines.first(), candidateLines.last())
+        else -> listOf(candidateLines.first())
+    }
+    val out = mutableListOf<ThinkingNode>()
+    for (rawLine in picked) {
+        val human = humanizePhrase(rawLine) ?: continue
+        if (out.lastOrNull()?.title != human) {
+            val detail = if (hasCjk(trimmed) && out.isEmpty()) cleanDetail(trimmed) else ""
+            out.add(ThinkingNode(human, if (detail.length > human.length + 14) detail else "", isThinking = true))
+        }
+    }
+    return out
 }
 
-/** 根据命令内容推断有信息量的高层意图；琐碎探测命令（ls/find/ps/rm 等）返回 null 不刷屏。 */
-private fun inferCommandIntent(summary: String, command: String): String? {
+/** 提取阶段性中文旁白或映射后的英文旁白作为主干重点节点。 */
+private fun extractNarrationNode(raw: String): ThinkingNode? {
+    val trimmed = raw.trim()
+    if (trimmed.length < 4) return null
+    val firstLine = trimmed.lines()
+        .map { it.trim() }
+        .firstOrNull { it.length >= 4 && !FILLER_LINE_RE.matches(it) }
+        ?: return null
+    val title = humanizePhrase(firstLine) ?: return null
+    val detail = if (hasCjk(trimmed)) {
+        val cleaned = cleanDetail(trimmed)
+        if (cleaned.length > title.length + 14) cleaned else ""
+    } else ""
+    return ThinkingNode(title = title, detail = detail, isThinking = true)
+}
+
+/**
+ * 区分末尾正在吐出的 `text` 是「阶段性旁白」还是「正式答复正文」：
+ * 只有真正在组织正式答复时才切到「正在整理回复」，避免工具前一句旁白把状态误切走。
+ */
+private fun isLiveProgressNarration(raw: String): Boolean {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty() || trimmed.length > 180) return false
+    if (STRUCTURED_ANSWER_RE.containsMatchIn(trimmed)) return false
+    if (trimmed.lines().count { it.isNotBlank() } > 2) return false
+    return looksLikeLeadingProgress(trimmed) ||
+        WAITING_EXT_TEXT_RE.containsMatchIn(trimmed) ||
+        LIVE_NARRATION_CUE_RE.containsMatchIn(trimmed)
+}
+
+/** 根据命令内容推断简洁人话意图；返回 (标题, 是否在等外部结果)。 */
+private fun inferCommandIntent(summary: String, command: String): Pair<String, Boolean>? {
     val cmd = command.lowercase()
-    // 琐碎清理/探测命令，在没有明确高价值 summary 时直接跳过
-    val isTrivialHousekeeping = cmd.startsWith("rm ") || cmd.startsWith("ls ") || cmd.startsWith("ps ") ||
-        (cmd.contains("ls -l") && !cmd.contains("gradlew") && !cmd.contains("adb install"))
+    val isTrivialHousekeeping = (cmd.startsWith("rm ") || cmd.startsWith("ls ") || cmd.startsWith("ps ") ||
+        cmd.startsWith("echo ") || cmd.startsWith("cat ") || cmd.startsWith("head ") || cmd.startsWith("tail ") ||
+        cmd.startsWith("mkdir ") || cmd.startsWith("wc ") || cmd.startsWith("pwd") || cmd.startsWith("sleep ")) &&
+        !cmd.contains("gradlew") && !cmd.contains("adb install")
+
+    if (!isTrivialHousekeeping) {
+        when {
+            cmd.contains("gradlew") && (cmd.contains("assemblerelease") || cmd.contains("assembledebug") || cmd.contains("build")) ->
+                return (if (cmd.contains("adb install")) "等编译打包并装机" else "等编译打包结果") to true
+            cmd.contains("flutter build") || cmd.contains("go build") || cmd.contains("npm run build") || cmd.contains("pnpm build") || cmd.contains("xcodebuild") || cmd.contains("hvigor") ->
+                return "等编译打包结果" to true
+            cmd.contains("adb install") ->
+                return "正在安装到真机" to true
+            cmd.contains("screencap") || cmd.contains("uiautomator") || cmd.contains("dumpsys") || (cmd.contains("adb ") && cmd.contains("input ")) ->
+                return "真机核验界面" to false
+            cmd.contains("logcat") ->
+                return "查看真机日志" to false
+            cmd.contains("adb devices") ->
+                return "核对连接设备" to false
+            cmd.contains("preflight") || cmd.contains("tsc ") || cmd.contains("eslint") || cmd.contains("lint") ->
+                return "执行检查门禁" to true
+            cmd.contains("flutter test") || cmd.contains("go test") || cmd.contains("pytest") || cmd.contains("npm test") || cmd.contains("pnpm test") || (cmd.contains("gradlew") && cmd.contains("test")) ->
+                return "等验证测试结果" to true
+            cmd.contains("attachment download") ->
+                return "下载消息附件" to true
+            cmd.contains("attachment upload") ->
+                return "上传交付附件" to true
+            cmd.contains("git commit") || cmd.contains("git push") || cmd.contains("git tag") ->
+                return "提交代码变更" to false
+            cmd.contains("git diff") || cmd.contains("git status") || cmd.contains("git log") || cmd.contains("git show") ->
+                return "核对变更记录" to false
+            cmd.contains("multica ") ->
+                return "同步协作状态" to false
+            cmd.contains("grep ") || cmd.contains("rg ") ->
+                return null // 零散 grep 归入探索计数
+        }
+    }
 
     if (summary.isNotBlank()) {
-        val clean = cleanText(summary, 52)
-        val low = clean.lowercase()
-        val isGenericProbe = low.startsWith("check modification") ||
-            low.startsWith("check kotlin file timestamps") ||
-            low.startsWith("clean up temporary") ||
-            low.startsWith("check for any running") ||
-            low.startsWith("list ")
-        if (!isGenericProbe && clean.length >= 3) return clean
+        val mapped = humanizePhrase(summary)
+        if (mapped != null) {
+            val isWait = mapped.startsWith("等") || mapped.contains("编译") || mapped.contains("安装到真机") || mapped.contains("测试")
+            return mapped to isWait
+        }
     }
 
-    if (isTrivialHousekeeping) return null
-
-    return when {
-        cmd.contains("gradlew") && (cmd.contains("assemblerelease") || cmd.contains("assembledebug") || cmd.contains("build")) ->
-            if (cmd.contains("adb install")) "编译打包并安装到真机" else "编译 Android 安装包"
-        cmd.contains("adb install") -> "安装 APK 到真机"
-        cmd.contains("screencap") -> "真机截屏核验界面"
-        cmd.contains("flutter build") -> "编译 Flutter 安装包"
-        cmd.contains("flutter test") || cmd.contains("go test") || cmd.contains("pytest") || cmd.contains("npm test") || cmd.contains("pnpm test") -> "运行测试验证"
-        cmd.contains("attachment download") -> "下载消息附件"
-        cmd.contains("attachment upload") -> "上传交付附件"
-        cmd.contains("git diff") || cmd.contains("git status") || cmd.contains("git log") -> "核对代码变更"
-        cmd.contains("grep ") || cmd.contains("rg ") -> null // 零散 grep 归为静默探测，不刷节点
-        else -> null
-    }
+    return null
 }
 
-private fun formatFileList(verb: String, files: Collection<String>): String {
-    val list = files.filter { it.isNotBlank() }.distinct()
-    return when {
-        list.isEmpty() -> ""
-        list.size == 1 -> "$verb ${list[0]}"
-        list.size == 2 -> "$verb ${list[0]}、${list[1]}"
-        else -> "$verb ${list[0]}、${list[1]} 等 ${list.size} 个文件"
-    }
+private fun isExploreCommand(command: String): Boolean {
+    val cmd = command.trim().lowercase()
+    return cmd.startsWith("grep ") || cmd.startsWith("rg ") || cmd.startsWith("find ") ||
+        cmd.startsWith("ls ") || cmd.startsWith("cat ") || cmd.startsWith("head ") || cmd.startsWith("tail ")
 }
 
-private fun liveStageLabelForTool(item: CoalescedTaskItem): String {
-    val kind = classifyTool(item.tool)
-    return when (kind) {
-        ToolKind.READ -> if (item.target.isNotEmpty()) "查看 ${item.target}" else "查看文件"
-        ToolKind.SEARCH -> if (item.target.isNotEmpty()) "搜索 ${item.target.take(18)}" else "搜索信息"
-        ToolKind.EDIT -> if (item.target.isNotEmpty()) "修改 ${item.target}" else "修改代码"
-        ToolKind.WRITE -> if (item.target.isNotEmpty()) "写入 ${item.target}" else "写入文件"
-        ToolKind.COLLAB -> if (item.summary.isNotEmpty()) item.summary.take(24) else "协作分析"
-        ToolKind.COMMAND -> inferCommandIntent(item.summary, item.command)?.take(24) ?: "执行命令"
-        ToolKind.OTHER -> if (item.summary.isNotEmpty()) item.summary.take(24) else "处理中"
+private fun liveCommandStatusLabel(item: CoalescedTaskItem): Pair<String, ThinkingPhaseKind> {
+    val intent = inferCommandIntent(item.summary, item.command)
+    if (intent != null) {
+        val (title, isWait) = intent
+        return title to (if (isWait) ThinkingPhaseKind.WAITING_EXT else ThinkingPhaseKind.ACTIVE)
+    }
+    return if (isExploreCommand(item.command)) {
+        "排查相关线索" to ThinkingPhaseKind.ACTIVE
+    } else {
+        "执行排查与核验" to ThinkingPhaseKind.ACTIVE
     }
 }
 
@@ -257,21 +530,45 @@ private fun coalesceTaskMessages(messages: List<TaskMsg>): List<CoalescedTaskIte
     if (messages.isEmpty()) return emptyList()
     val sorted = messages.sortedBy { it.seq }
     val out = mutableListOf<CoalescedTaskItem>()
+    var lastSameTypeAtMs: Long? = null
     for (m in sorted) {
+        val curMs = parseEpochMs(m.createdAt)
         val prev = out.lastOrNull()
-        if (prev != null && (prev.type == "thinking" || prev.type == "text") && prev.type == m.type) {
-            out[out.lastIndex] = prev.copy(content = prev.content + m.content)
+        val gapMs = if (lastSameTypeAtMs != null && curMs != null) curMs - lastSameTypeAtMs else 0L
+        val isCrossTurnText = prev != null && prev.type == "text" && m.type == "text" &&
+            prev.content.isNotBlank() && m.content.isNotBlank() && gapMs >= 1_500L &&
+            prev.content.trimEnd().lastOrNull() in setOf('.', '。', '!', '！', '?', '？', '…', '\n')
+        val isNewThoughtSegment = prev != null && prev.type == "thinking" && m.type == "thinking" &&
+            prev.content.isNotBlank() && m.content.isNotBlank() &&
+            (gapMs >= 2_000L || BOLD_HEADING_LINE_RE.matches(m.content.trim().lineSequence().firstOrNull().orEmpty()))
+        if (prev != null && (prev.type == "thinking" || prev.type == "text") && prev.type == m.type && !isCrossTurnText && !isNewThoughtSegment) {
+            out[out.lastIndex] = prev.copy(
+                content = prev.content + m.content,
+                createdAtMs = curMs ?: prev.createdAtMs
+            )
         } else {
-            out.add(CoalescedTaskItem(m.seq, m.type, m.tool, m.content, m.summary, m.target, m.command))
+            out.add(CoalescedTaskItem(m.seq, m.type, m.tool, m.content, m.summary, m.target, m.command, curMs))
+        }
+        if ((m.type == "text" || m.type == "thinking") && curMs != null) {
+            lastSameTypeAtMs = curMs
+        } else if (m.type != "text" && m.type != "thinking") {
+            lastSameTypeAtMs = null
         }
     }
     return out
 }
 
-/** 从原始任务事件流中提炼 Codex 风格的真实思考与关键过程节点。 */
+/**
+ * 从原始任务事件流中提炼面向用户的实时阶段摘要：
+ * - 不报文件名，聚焦重点变化与阶段切换；
+ * - 区分「自己推进」「等外部返回」「长静默等待」「正在整理回复」；
+ * - [lastEventLocalMs] 优先使用客户端实测收到新事件的本机时间戳，避免服务端时钟偏差导致静默误判。
+ */
 fun extractThinkingDigest(
     pending: PendingTask?,
     rawMessages: List<TaskMsg>,
+    nowMs: Long = System.currentTimeMillis(),
+    lastEventLocalMs: Long? = null,
 ): LiveThinkingDigest {
     val items = coalesceTaskMessages(rawMessages)
     val effectiveStatus = when {
@@ -280,40 +577,103 @@ fun extractThinkingDigest(
         else -> pending?.status.orEmpty()
     }
 
-    val latestMeaningful = items.lastOrNull { it.type != "error" && it.type != "tool_result" }
-    val (stageLabel, isStatic) = when (effectiveStatus) {
-        "deferred" -> "等待重试" to false
-        "waiting_local_directory" -> "等待目录空闲" to true
-        "queued" -> "排队中" to false
-        "dispatched" -> "正在启动" to false
-        else -> when (latestMeaningful?.type) {
-            "text" -> "正在回复" to false
-            "tool_use" -> liveStageLabelForTool(latestMeaningful) to false
-            else -> "思考中" to false
-        }
-    }
-
     val lastNonTextIdx = items.indexOfLast { it.type != "text" }
-    val streamingAnswer = if (items.isNotEmpty() && lastNonTextIdx < items.lastIndex) {
+    val trailingText = if (items.isNotEmpty() && lastNonTextIdx < items.lastIndex) {
         items.subList(lastNonTextIdx + 1, items.size)
             .filter { it.type == "text" }
             .joinToString("") { it.content }
             .trim()
     } else ""
 
-    val nodes = extractThinkingNodesFromCoalesced(items, lastNonTextIdx)
+    val trailingIsNarration = trailingText.isNotEmpty() && isLiveProgressNarration(trailingText)
+    val streamingAnswer = if (trailingText.isNotEmpty() && !trailingIsNarration) trailingText else ""
+
+    val nodes = extractThinkingNodesFromCoalesced(
+        items = items,
+        lastNonTextIdx = lastNonTextIdx,
+        includeTrailingNarration = trailingIsNarration,
+    )
+
+    val serverLastEventMs = rawMessages.asReversed().firstNotNullOfOrNull { parseEpochMs(it.createdAt) }
+    val anchorMs = parseEpochMs(pending?.createdAt)
+    val effectiveLastEventMs = lastEventLocalMs ?: serverLastEventMs ?: anchorMs
+    val lastNarrationWaitLabel = items.lastOrNull { it.type == "text" && it.content.isNotBlank() }
+        ?.content
+        ?.takeIf { WAITING_EXT_TEXT_RE.containsMatchIn(it) }
+        ?.let { mapWaitingTextToChinese(it) }
+
+    val latestRaw = items.lastOrNull()
+    val latestMeaningful = items.lastOrNull { it.type != "error" && it.type != "tool_result" }
+    val silenceSec = if (effectiveLastEventMs != null) ((nowMs - effectiveLastEventMs) / 1000L).coerceAtLeast(0L) else 0L
+
+    val (stageLabel, phaseKind, isStatic) = when {
+        effectiveStatus == "deferred" -> Triple("遇到波动，等待重试", ThinkingPhaseKind.WAITING_EXT, false)
+        effectiveStatus == "waiting_local_directory" -> Triple("等待工作目录空闲", ThinkingPhaseKind.WAITING_EXT, true)
+        effectiveStatus == "queued" -> Triple("排队中，等待开始", ThinkingPhaseKind.WAITING_EXT, false)
+        effectiveStatus == "dispatched" && items.isEmpty() -> Triple("正在启动", ThinkingPhaseKind.STARTING, false)
+        streamingAnswer.isNotEmpty() -> Triple("正在整理回复", ThinkingPhaseKind.WRAPPING_UP, false)
+        items.isEmpty() -> when {
+            silenceSec >= 22L -> Triple("等模型返回下一步", ThinkingPhaseKind.SILENT_WAIT, false)
+            silenceSec >= 7L -> Triple("正在思考", ThinkingPhaseKind.ACTIVE, false)
+            else -> Triple("正在看你的问题", ThinkingPhaseKind.STARTING, false)
+        }
+        trailingIsNarration -> {
+            val nar = extractNarrationNode(trailingText)?.title
+            val waitingLabel = if (WAITING_EXT_TEXT_RE.containsMatchIn(trailingText)) mapWaitingTextToChinese(trailingText) else null
+            when {
+                waitingLabel != null -> Triple(waitingLabel, ThinkingPhaseKind.WAITING_EXT, false)
+                silenceSec >= 24L -> Triple("等模型返回下一步", ThinkingPhaseKind.SILENT_WAIT, false)
+                nar != null -> Triple(nar, ThinkingPhaseKind.ACTIVE, false)
+                else -> Triple("正在推进", ThinkingPhaseKind.ACTIVE, false)
+            }
+        }
+        latestRaw?.type == "error" -> Triple("遇到波动，正在调整", ThinkingPhaseKind.ACTIVE, false)
+        // 最新事件仍是未返回的 tool_use：明确表达「正在执行 / 正在等外部结果」
+        latestRaw?.type == "tool_use" -> {
+            when (classifyTool(latestRaw.tool)) {
+                ToolKind.COLLAB -> Triple("等子任务返回", ThinkingPhaseKind.WAITING_EXT, false)
+                ToolKind.COMMAND -> {
+                    val (lbl, kind) = liveCommandStatusLabel(latestRaw)
+                    Triple(lbl, kind, false)
+                }
+                ToolKind.WEB_SEARCH -> Triple("检索外部资料", ThinkingPhaseKind.ACTIVE, false)
+                ToolKind.EDIT, ToolKind.WRITE -> Triple(nodes.lastOrNull()?.title ?: "正在调整相关逻辑", ThinkingPhaseKind.ACTIVE, false)
+                ToolKind.READ, ToolKind.SEARCH -> Triple(nodes.lastOrNull()?.title ?: "查阅相关逻辑", ThinkingPhaseKind.ACTIVE, false)
+                ToolKind.OTHER -> Triple(
+                    humanizePhrase(latestRaw.summary) ?: (nodes.lastOrNull()?.title ?: "正在处理"),
+                    ThinkingPhaseKind.ACTIVE,
+                    false
+                )
+            }
+        }
+        // 已拿到 tool_result 或刚结束一段 thinking，但长时间无新动作
+        silenceSec >= 22L -> {
+            if (lastNarrationWaitLabel != null) {
+                Triple(lastNarrationWaitLabel, ThinkingPhaseKind.WAITING_EXT, false)
+            } else {
+                Triple("等模型返回下一步", ThinkingPhaseKind.SILENT_WAIT, false)
+            }
+        }
+        latestMeaningful?.type == "thinking" -> Triple(nodes.lastOrNull()?.title ?: "正在分析", ThinkingPhaseKind.ACTIVE, false)
+        else -> Triple(nodes.lastOrNull()?.title ?: "正在思考", ThinkingPhaseKind.ACTIVE, false)
+    }
+
     return LiveThinkingDigest(
         stageLabel = stageLabel,
         isStatic = isStatic,
         nodes = nodes,
         streamingAnswer = streamingAnswer,
+        phaseKind = phaseKind,
+        lastEventAtMs = effectiveLastEventMs,
+        waitingHintLabel = lastNarrationWaitLabel,
+        hasEvents = items.isNotEmpty(),
     )
 }
 
 fun extractThinkingNodes(rawMessages: List<TaskMsg>): List<ThinkingNode> {
     val items = coalesceTaskMessages(rawMessages)
     val lastNonTextIdx = items.indexOfLast { it.type != "text" }
-    return extractThinkingNodesFromCoalesced(items, lastNonTextIdx)
+    return extractThinkingNodesFromCoalesced(items, lastNonTextIdx, includeTrailingNarration = false)
 }
 
 /**
@@ -328,7 +688,6 @@ fun extractThinkingNodes(rawMessages: List<TaskMsg>): List<ThinkingNode> {
 fun extractPreToolNarrations(rawMessages: List<TaskMsg>): List<String> {
     if (rawMessages.isEmpty()) return emptyList()
     val sorted = rawMessages.sortedBy { it.seq }
-    // 合并同轮流式碎片，但在后台唤醒造成的跨轮停顿（>= 1500ms 且前段已成句）处保留分段边界
     val items = mutableListOf<CoalescedTaskItem>()
     var lastTextAtMs: Long? = null
     for (m in sorted) {
@@ -363,140 +722,151 @@ fun extractPreToolNarrations(rawMessages: List<TaskMsg>): List<String> {
 private fun extractThinkingNodesFromCoalesced(
     items: List<CoalescedTaskItem>,
     lastNonTextIdx: Int,
+    includeTrailingNarration: Boolean,
 ): List<ThinkingNode> {
     if (items.isEmpty()) return emptyList()
 
-    val hasAnyThinking = items.any { it.type == "thinking" && it.content.isNotBlank() }
     val result = mutableListOf<ThinkingNode>()
-    val seenReadFiles = linkedSetOf<String>()
-    val seenCommandLabels = mutableSetOf<String>()
+    var exploreReads = 0
+    var exploreSearches = 0
+    var exploreWeb = 0
+    var lastExploreNodeIdx = -1
 
-    fun pushNode(node: ThinkingNode) {
+    val editedTargets = linkedSetOf<String>()
+    val createdTargets = linkedSetOf<String>()
+    var lastEditNodeIdx = -1
+
+    fun pushNode(node: ThinkingNode, replaceIdx: Int = -1): Int {
         val t = node.title.trim()
-        if (t.length < 2) return
-        if (result.lastOrNull()?.title == t) return
-        // 非思考类节点若在最近 4 条内已经出现过完全相同的标题，直接跳过，避免重复表达
-        if (!node.isThinking && result.takeLast(4).any { it.title == t }) return
+        if (t.length < 2) return -1
+        if (replaceIdx in result.indices) {
+            result[replaceIdx] = node.copy(title = t)
+            return replaceIdx
+        }
+        if (result.lastOrNull()?.title == t) return result.lastIndex
+        // 避免同类非旁白短词在近 3 步内来回乒乓
+        if (!node.isThinking && result.takeLast(3).any { it.title == t }) return -1
         result.add(node.copy(title = t))
+        return result.lastIndex
     }
 
-    var i = 0
-    while (i < items.size) {
+    fun resetExploreGroup() {
+        exploreReads = 0
+        exploreSearches = 0
+        exploreWeb = 0
+        lastExploreNodeIdx = -1
+    }
+
+    fun resetEditGroup() {
+        editedTargets.clear()
+        createdTargets.clear()
+        lastEditNodeIdx = -1
+    }
+
+    fun recordExplore(kind: ToolKind) {
+        when (kind) {
+            ToolKind.WEB_SEARCH -> exploreWeb++
+            ToolKind.SEARCH -> exploreSearches++
+            else -> exploreReads++
+        }
+        val label = formatExploreBatchLabel(exploreReads, exploreSearches, exploreWeb)
+        val prevIsFreshExplore = lastExploreNodeIdx == result.lastIndex && lastExploreNodeIdx >= 0
+        lastExploreNodeIdx = if (prevIsFreshExplore) {
+            pushNode(ThinkingNode(label, isThinking = false), replaceIdx = lastExploreNodeIdx)
+        } else {
+            // 若紧挨着刚说过一条高质量旁白且只做了 1 次零散读，不急着盖掉旁白
+            if (result.lastOrNull()?.isThinking == true && (exploreReads + exploreSearches + exploreWeb) == 1 && kind != ToolKind.WEB_SEARCH) {
+                -1
+            } else {
+                pushNode(ThinkingNode(label, isThinking = false))
+            }
+        }
+    }
+
+    fun recordEdit(kind: ToolKind, target: String) {
+        val key = target.ifBlank { "__item_${editedTargets.size + createdTargets.size}" }
+        if (kind == ToolKind.WRITE) createdTargets.add(key) else editedTargets.add(key)
+        val all = (createdTargets + editedTargets).distinct()
+        val verb = if (createdTargets.isNotEmpty() && editedTargets.isEmpty()) "新建" else "修改"
+        val label = formatEditBatchLabel(verb, all)
+        val prevIsFreshEdit = lastEditNodeIdx == result.lastIndex && lastEditNodeIdx >= 0
+        lastEditNodeIdx = if (prevIsFreshEdit) {
+            pushNode(ThinkingNode(label, isThinking = false), replaceIdx = lastEditNodeIdx)
+        } else {
+            pushNode(ThinkingNode(label, isThinking = false))
+        }
+    }
+
+    val seenCommandLabels = mutableSetOf<String>()
+
+    for (i in items.indices) {
         val item = items[i]
         when (item.type) {
             "thinking" -> {
+                resetExploreGroup()
+                resetEditGroup()
                 for (n in extractThinkingBlocks(item.content)) {
                     pushNode(n)
                 }
             }
             "text" -> {
-                // 仅收录最终回复之前的阶段性真实说明，忽略末尾正文
-                if (i < lastNonTextIdx && item.content.isNotBlank()) {
-                    val firstLine = item.content.lines().firstOrNull { it.trim().length >= 4 }
-                    if (firstLine != null) {
-                        val title = cleanText(firstLine, 60)
-                        val detail = cleanDetail(item.content)
-                        pushNode(ThinkingNode(title, if (detail.length > title.length + 12) detail else "", isThinking = true))
+                val isBeforeEnd = i < lastNonTextIdx
+                val isLiveTail = includeTrailingNarration && i > lastNonTextIdx
+                if ((isBeforeEnd || isLiveTail) && item.content.isNotBlank()) {
+                    extractNarrationNode(item.content)?.let { nar ->
+                        resetExploreGroup()
+                        resetEditGroup()
+                        pushNode(nar)
                     }
                 }
             }
             "tool_use" -> {
                 val kind = classifyTool(item.tool)
                 when (kind) {
-                    ToolKind.READ -> {
-                        val batch = linkedSetOf<String>()
-                        if (item.target.isNotEmpty()) batch.add(item.target)
-                        while (i + 1 < items.size) {
-                            val next = items[i + 1]
-                            if (next.type == "tool_result") { i++; continue }
-                            if (next.type == "tool_use" && classifyTool(next.tool) == ToolKind.READ) {
-                                if (next.target.isNotEmpty()) batch.add(next.target)
-                                i++
-                                continue
-                            }
-                            break
-                        }
-                        if (!hasAnyThinking) {
-                            val fresh = batch.filter { it !in seenReadFiles }
-                            if (fresh.isNotEmpty()) {
-                                seenReadFiles.addAll(fresh)
-                                val label = formatFileList("查看", fresh)
-                                if (label.isNotEmpty()) pushNode(ThinkingNode(label, isThinking = false))
-                            }
-                        }
+                    ToolKind.READ, ToolKind.SEARCH, ToolKind.WEB_SEARCH -> {
+                        resetEditGroup()
+                        recordExplore(kind)
                     }
                     ToolKind.EDIT, ToolKind.WRITE -> {
-                        val edited = linkedSetOf<String>()
-                        val created = linkedSetOf<String>()
-                        if (item.target.isNotEmpty()) {
-                            if (kind == ToolKind.WRITE) created.add(item.target) else edited.add(item.target)
-                        }
-                        while (i + 1 < items.size) {
-                            val next = items[i + 1]
-                            if (next.type == "tool_result") { i++; continue }
-                            val nk = if (next.type == "tool_use") classifyTool(next.tool) else null
-                            if (nk == ToolKind.EDIT || nk == ToolKind.WRITE) {
-                                if (next.target.isNotEmpty()) {
-                                    if (nk == ToolKind.WRITE) created.add(next.target) else edited.add(next.target)
-                                }
-                                i++
-                                continue
-                            }
-                            break
-                        }
-                        val allTouched = (created + edited).distinct()
-                        val verb = if (created.isNotEmpty() && edited.isEmpty()) "写入" else "修改"
-                        val label = formatFileList(verb, allTouched)
-                        if (label.isNotEmpty()) pushNode(ThinkingNode(label, isThinking = false))
-                    }
-                    ToolKind.SEARCH -> {
-                        val queries = linkedSetOf<String>()
-                        if (item.target.isNotEmpty()) queries.add(item.target)
-                        while (i + 1 < items.size) {
-                            val next = items[i + 1]
-                            if (next.type == "tool_result") { i++; continue }
-                            if (next.type == "tool_use" && classifyTool(next.tool) == ToolKind.SEARCH) {
-                                if (next.target.isNotEmpty()) queries.add(next.target)
-                                i++
-                                continue
-                            }
-                            break
-                        }
-                        if (!hasAnyThinking && queries.isNotEmpty()) {
-                            val q = queries.first().take(28)
-                            val label = if (queries.size > 1) "检索「$q」等 ${queries.size} 项" else "检索「$q」"
-                            pushNode(ThinkingNode(label, isThinking = false))
-                        }
+                        resetExploreGroup()
+                        recordEdit(kind, item.target)
                     }
                     ToolKind.COMMAND -> {
+                        resetExploreGroup()
                         val intent = inferCommandIntent(item.summary, item.command)
                         if (intent != null) {
-                            val isMajor = intent.contains("编译") || intent.contains("安装") || intent.contains("测试") ||
-                                intent.contains("build", ignoreCase = true) || intent.contains("install", ignoreCase = true)
-                            if (!hasAnyThinking || isMajor) {
-                                // 避免同义命令在整个任务里被机械重复多次
-                                if (intent !in seenCommandLabels || isMajor) {
-                                    seenCommandLabels.add(intent)
-                                    pushNode(ThinkingNode(intent, isThinking = false))
-                                }
+                            resetEditGroup()
+                            val (label, isWait) = intent
+                            val isMajor = isWait || label.contains("核验") || label.contains("提交")
+                            if (label !in seenCommandLabels || isMajor) {
+                                seenCommandLabels.add(label)
+                                pushNode(ThinkingNode(label, isThinking = false))
                             }
+                        } else if (isExploreCommand(item.command)) {
+                            resetEditGroup()
+                            recordExplore(ToolKind.SEARCH)
                         }
                     }
                     ToolKind.COLLAB -> {
-                        val label = if (item.summary.isNotEmpty()) "协作：${cleanText(item.summary, 42)}" else "委派子任务分析"
+                        resetExploreGroup()
+                        resetEditGroup()
+                        val custom = humanizePhrase(item.summary)
+                        val label = if (custom != null && !custom.startsWith("派发")) "协作：$custom" else "派发子任务分析"
                         pushNode(ThinkingNode(label, isThinking = false))
                     }
                     ToolKind.OTHER -> {
-                        if (!hasAnyThinking && item.summary.isNotEmpty()) {
-                            pushNode(ThinkingNode(cleanText(item.summary, 48), isThinking = false))
+                        val custom = humanizePhrase(item.summary)
+                        if (custom != null) {
+                            resetExploreGroup()
+                            resetEditGroup()
+                            pushNode(ThinkingNode(custom, isThinking = false))
                         }
                     }
                 }
             }
         }
-        i++
     }
-    return result
+    return result.takeLast(24)
 }
 
 internal fun parseEpochMs(iso: String?): Long? = runCatching {
@@ -508,18 +878,19 @@ internal fun formatDurationSec(secs: Long): String {
     return if (s < 60) "${s}s" else "${s / 60}m ${s % 60}s"
 }
 
-/** 提取实时执行步骤单行文案（优先展示最新具体工具/思考节点，供工作列表与活跃工作快切复用）。 */
+/** 提取实时执行步骤单行文案（供子任务条、全局脉络等紧凑区域复用）。 */
 internal fun liveStepHeadline(digest: LiveThinkingDigest): String {
     val lastNode = digest.nodes.lastOrNull()?.title?.trim().orEmpty()
     return when {
-        digest.streamingAnswer.isNotBlank() -> "正在整理回复…"
-        digest.stageLabel in setOf("排队中", "正在启动", "等待重试", "等待目录空闲") -> digest.stageLabel
+        digest.phaseKind == ThinkingPhaseKind.WRAPPING_UP -> "正在整理回复"
+        digest.phaseKind == ThinkingPhaseKind.WAITING_EXT || digest.phaseKind == ThinkingPhaseKind.SILENT_WAIT -> digest.stageLabel
+        digest.stageLabel in setOf("排队中，等待开始", "正在启动", "遇到波动，等待重试", "等待工作目录空闲") -> digest.stageLabel
         lastNode.isNotEmpty() -> lastNode
         else -> digest.stageLabel
     }
 }
 
-/** 对话区运行中视图（Codex 风格：简洁状态头 + 关键思考节点竖轴，不堆底层细节）。 */
+/** 对话区运行中视图：无框素纸轻轨（默认露出 1 行浅灰上一步 + 当前步，可点开看全部重点）。 */
 @Composable
 fun LiveThinkingBlock(
     pendingTask: PendingTask?,
@@ -530,7 +901,7 @@ fun LiveThinkingBlock(
     val anchorMs = remember(pendingTask?.taskId) {
         parseEpochMs(pendingTask?.createdAt) ?: System.currentTimeMillis()
     }
-    // 计时起点在本次等待期间只往前不往后：发送后任务 id 才分配下来时不重置计时，避免「· 4s」闪没
+    // 计时起点在本次等待期间只往前不往后：发送后任务 id 才分配下来时不重置计时
     var stableAnchor by remember { mutableLongStateOf(anchorMs) }
     LaunchedEffect(pendingTask?.createdAt) {
         val parsed = parseEpochMs(pendingTask?.createdAt)
@@ -545,163 +916,279 @@ fun LiveThinkingBlock(
         }
     }
     val elapsedSec = ((nowMs - stableAnchor) / 1000L).coerceAtLeast(0L)
+    val silenceRefMs = digest.lastEventAtMs ?: stableAnchor
+    val silenceSec = ((nowMs - silenceRefMs) / 1000L).coerceAtLeast(0L)
+    val effectiveStage = remember(digest, silenceSec, elapsedSec) {
+        when {
+            digest.isStatic ||
+                digest.phaseKind == ThinkingPhaseKind.WRAPPING_UP ||
+                digest.phaseKind == ThinkingPhaseKind.WAITING_EXT -> digest.stageLabel to digest.phaseKind
+            !digest.hasEvents -> when {
+                elapsedSec >= 22L -> "等模型返回下一步" to ThinkingPhaseKind.SILENT_WAIT
+                elapsedSec >= 7L && digest.phaseKind == ThinkingPhaseKind.STARTING -> "正在思考" to ThinkingPhaseKind.ACTIVE
+                else -> digest.stageLabel to digest.phaseKind
+            }
+            silenceSec >= 22L -> {
+                if (digest.waitingHintLabel != null) digest.waitingHintLabel to ThinkingPhaseKind.WAITING_EXT
+                else "等模型返回下一步" to ThinkingPhaseKind.SILENT_WAIT
+            }
+            else -> digest.stageLabel to digest.phaseKind
+        }
+    }
+    val liveStageLabel = effectiveStage.first
+    val livePhaseKind = effectiveStage.second
 
     val pulse = rememberInfiniteTransition(label = "thinkPulse")
     val dotAlpha by pulse.animateFloat(
         initialValue = 0.28f,
         targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(750, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        animationSpec = infiniteRepeatable(tween(800, easing = FastOutSlowInEasing), RepeatMode.Reverse),
         label = "dotAlpha"
     )
 
-    // 过程事件按批到达时排队播放：每个节点至少停留 450ms，状态行原地上滑替换，不往下堆
     val nodes = digest.nodes
-    // 打开会话时直接显示最新一步，不从第一步开始回放；积压超过 2 步时也直接跳到最新，
-    // 只有零星新步骤到达时才排队播放，避免状态行像在「回放」旧过程、落后于实际进度
+    // 打开或切回运行中会话时直接落定最新重点；只有零星 1~2 步新到时轻缓过渡，绝不滞后回放
     var shown by remember(pendingTask?.taskId) { mutableIntStateOf(nodes.size) }
     LaunchedEffect(pendingTask?.taskId, nodes.size) {
         if (shown > nodes.size) shown = nodes.size
-        if (nodes.size - shown > 2) shown = nodes.size - 1
+        if (nodes.size - shown > 2) shown = nodes.size
         while (shown < nodes.size) {
             shown++
-            delay(450)
+            delay(360)
         }
     }
-    // 节点还没播完时显示正在播的节点；播完后若已在写回复 / 排队等状态，显示该状态
+
+    val visibleNodes = nodes.take(shown.coerceAtMost(nodes.size))
     val catchingUp = shown in 1 until nodes.size
+    val isCalmWait = livePhaseKind == ThinkingPhaseKind.WAITING_EXT || livePhaseKind == ThinkingPhaseKind.SILENT_WAIT
     val label = when {
-        catchingUp -> nodes[shown - 1].title
-        digest.streamingAnswer.isNotEmpty() || digest.stageLabel in setOf("正在回复", "排队中", "正在启动", "等待重试", "等待目录空闲") -> digest.stageLabel
-        shown > 0 && shown <= nodes.size -> nodes[shown - 1].title
-        else -> digest.stageLabel
+        catchingUp -> visibleNodes.lastOrNull()?.title ?: liveStageLabel
+        livePhaseKind == ThinkingPhaseKind.WRAPPING_UP ||
+            livePhaseKind == ThinkingPhaseKind.WAITING_EXT ||
+            livePhaseKind == ThinkingPhaseKind.SILENT_WAIT ||
+            livePhaseKind == ThinkingPhaseKind.STARTING -> liveStageLabel
+        visibleNodes.isNotEmpty() -> visibleNodes.last().title
+        else -> liveStageLabel
     }
+
+    // 紧邻当前步之前的 1 条已完成重点：让用户一眼看出「刚刚做了什么 → 现在在做什么」
+    val prevStepTitle = remember(visibleNodes, label) {
+        val last = visibleNodes.lastOrNull()?.title
+        val candidate = if (visibleNodes.isNotEmpty() && last != label) {
+            last
+        } else if (visibleNodes.size >= 2) {
+            visibleNodes[visibleNodes.size - 2].title
+        } else null
+        candidate?.takeIf { it.isNotBlank() && it != label }
+    }
+
     var expanded by remember(pendingTask?.taskId) { mutableStateOf(false) }
+    val canExpand = visibleNodes.size >= 2 || (visibleNodes.size == 1 && visibleNodes[0].detail.isNotEmpty())
 
     val spinAngle by pulse.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(1150, easing = LinearEasing)),
+        animationSpec = infiniteRepeatable(tween(if (isCalmWait) 2400 else 1150, easing = LinearEasing)),
         label = "thinkSpin"
     )
-    val density = androidx.compose.ui.platform.LocalDensity.current.density
+    val density = LocalDensity.current.density
     val shimmerShift by pulse.animateFloat(
         initialValue = -70f * density,
         targetValue = 280f * density,
-        animationSpec = infiniteRepeatable(tween(1900, easing = LinearEasing)),
+        animationSpec = infiniteRepeatable(tween(1950, easing = LinearEasing)),
         label = "textShimmer"
     )
 
-    Column(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .pressOutset(6.dp, 3.dp, RoundedCornerShape(9.dp), enabled = nodes.isNotEmpty()) { expanded = !expanded }
-                .padding(vertical = 3.dp, horizontal = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            if (leadingAvatar != null) {
-                leadingAvatar()
-            }
-            // 14dp 极细冷靛微环（无阴影、无卡片，保持对话流纯白克制）
-            Canvas(Modifier.size(14.dp)) {
-                val sw = 1.5.dp.toPx()
-                val inset = sw / 2f
-                val arcSize = Size(size.width - sw, size.height - sw)
-                drawCircle(
-                    color = Color(0xFFE2E6F2),
-                    radius = (size.minDimension - sw) / 2f,
-                    style = Stroke(sw)
-                )
-                if (digest.isStatic) {
-                    drawArc(
-                        color = Brand.Lavender,
-                        startAngle = -90f,
-                        sweepAngle = 110f,
-                        useCenter = false,
-                        topLeft = Offset(inset, inset),
-                        size = arcSize,
-                        style = Stroke(sw, cap = StrokeCap.Round)
+    val avatarLead = if (leadingAvatar != null) 27.dp else 0.dp
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp)
+            .animateContentSize(animationSpec = tween(220, easing = FastOutSlowInEasing))
+    ) {
+        if (!expanded) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .pressOutset(6.dp, 3.dp, RoundedCornerShape(9.dp), enabled = canExpand) { expanded = true }
+                    .padding(horizontal = 2.dp, vertical = 2.dp)
+            ) {
+                // 轻轨上行：仅保留紧邻的 1 条浅灰已完成重点，配 1dp 竖发丝直连下方微环
+                if (prevStepTitle != null) {
+                    Row(
+                        Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        if (leadingAvatar != null) {
+                            Spacer(Modifier.width(avatarLead))
+                        }
+                        Column(
+                            Modifier.width(14.dp).fillMaxHeight(),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Spacer(Modifier.height(6.dp))
+                            Box(
+                                Modifier
+                                    .size(4.5.dp)
+                                    .background(Color(0xFFB4BAC9), CircleShape)
+                            )
+                            Box(
+                                Modifier
+                                    .padding(top = 3.dp, bottom = 1.dp)
+                                    .width(1.dp)
+                                    .weight(1f)
+                                    .heightIn(min = 10.dp)
+                                    .background(Color(0xFFE3E7F1))
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        AnimatedContent(
+                            targetState = prevStepTitle,
+                            transitionSpec = {
+                                (fadeIn(tween(240)) + slideInVertically(tween(240)) { it / 2 }) togetherWith
+                                    (fadeOut(tween(160)) + slideOutVertically(tween(160)) { -it / 2 })
+                            },
+                            modifier = Modifier.weight(1f).padding(bottom = 5.dp).clipToBounds(),
+                            label = "prevStep"
+                        ) { text ->
+                            Text(
+                                text = text,
+                                fontSize = 12.sp,
+                                lineHeight = 16.5.sp,
+                                color = Brand.Muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                // 轻轨下行：当前正在推进 / 等待外部的实时状态
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (leadingAvatar != null) {
+                        leadingAvatar()
+                    }
+                    LiveStatusRing(
+                        spinAngle = spinAngle,
+                        isStatic = digest.isStatic,
+                        isCalm = isCalmWait
                     )
-                } else {
-                    rotate(spinAngle) {
-                        drawArc(
-                            brush = Brush.sweepGradient(
-                                0.0f to Color.Transparent,
-                                0.15f to Color(0xFFA5B4E4),
-                                0.42f to Color(0xFF3B52A8),
-                                0.55f to Color.Transparent
-                            ),
-                            startAngle = 0f,
-                            sweepAngle = 175f,
-                            useCenter = false,
-                            topLeft = Offset(inset, inset),
-                            size = arcSize,
-                            style = Stroke(sw, cap = StrokeCap.Round)
+                    AnimatedContent(
+                        targetState = label,
+                        transitionSpec = {
+                            ((slideInVertically(tween(260)) { it } + fadeIn(tween(260))) togetherWith
+                                (slideOutVertically(tween(200)) { -it } + fadeOut(tween(150))))
+                                .using(SizeTransform(clip = true))
+                        },
+                        modifier = Modifier.weight(1f, fill = false).clipToBounds(),
+                        label = "liveStage"
+                    ) { text ->
+                        val textStyle = if (digest.isStatic || isCalmWait) {
+                            TextStyle(
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Brand.Muted
+                            )
+                        } else {
+                            TextStyle(
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                brush = Brush.linearGradient(
+                                    colors = listOf(
+                                        Color(0xFF727887),
+                                        Brand.Navy,
+                                        Color(0xFF7E94DC),
+                                        Color(0xFF727887)
+                                    ),
+                                    start = Offset(shimmerShift - 64f * density, 0f),
+                                    end = Offset(shimmerShift + 64f * density, 14f * density)
+                                )
+                            )
+                        }
+                        Text(
+                            text = text,
+                            style = textStyle,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
+                    }
+                    if (elapsedSec > 0) {
+                        Text(
+                            "· ${formatDurationSec(elapsedSec)}",
+                            style = TextStyle(fontSize = 12.sp, color = Brand.Subtle, fontFeatureSettings = "tnum")
+                        )
+                    }
+                    if (canExpand) {
+                        AppIcons.ChevronRight(Brand.Subtle, 13.dp)
                     }
                 }
             }
-
-            androidx.compose.animation.AnimatedContent(
-                targetState = label,
-                transitionSpec = {
-                    // 旧文字向上滑出时裁在本行之内，不会叠到上一行
-                    ((androidx.compose.animation.slideInVertically(tween(260)) { it } + androidx.compose.animation.fadeIn(tween(260))) togetherWith
-                        (androidx.compose.animation.slideOutVertically(tween(220)) { -it } + androidx.compose.animation.fadeOut(tween(160))))
-                        .using(androidx.compose.animation.SizeTransform(clip = true))
-                },
-                modifier = Modifier.weight(1f, fill = false).clipToBounds(),
-                label = "liveStage"
-            ) { text ->
-                val textStyle = if (digest.isStatic) {
-                    TextStyle(
-                        fontSize = 13.5.sp,
+        } else {
+            // 展开态：顶栏收起触发 + 完整无框重点时间轨
+            val headerSummary = when (livePhaseKind) {
+                ThinkingPhaseKind.WAITING_EXT -> liveStageLabel
+                ThinkingPhaseKind.SILENT_WAIT -> "等模型返回下一步"
+                ThinkingPhaseKind.WRAPPING_UP -> "正在整理回复"
+                else -> "推进中 · ${visibleNodes.size} 步"
+            }
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .pressOutset(6.dp, 3.dp, RoundedCornerShape(9.dp)) { expanded = false }
+                    .padding(vertical = 3.dp, horizontal = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (leadingAvatar != null) {
+                    leadingAvatar()
+                }
+                LiveStatusRing(
+                    spinAngle = spinAngle,
+                    isStatic = digest.isStatic,
+                    isCalm = isCalmWait
+                )
+                Text(
+                    text = headerSummary,
+                    style = TextStyle(
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
-                        color = Brand.Muted
-                    )
-                } else {
-                    TextStyle(
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        brush = Brush.linearGradient(
-                            colors = listOf(
-                                Color(0xFF7A808E),
-                                Color(0xFF1B2550),
-                                Color(0xFF7E94DC),
-                                Color(0xFF7A808E)
-                            ),
-                            start = Offset(shimmerShift - 64f * density, 0f),
-                            end = Offset(shimmerShift + 64f * density, 14f * density)
-                        )
+                        color = if (isCalmWait) Brand.Muted else Brand.InkSoft,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (elapsedSec > 0) {
+                    Text(
+                        "· ${formatDurationSec(elapsedSec)}",
+                        style = TextStyle(fontSize = 12.sp, color = Brand.Subtle, fontFeatureSettings = "tnum")
                     )
                 }
-                Text(
-                    text,
-                    style = textStyle,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            if (elapsedSec > 0) {
-                Text(
-                    "· ${formatDurationSec(elapsedSec)}",
-                    style = TextStyle(fontSize = 12.sp, color = Brand.Subtle, fontFeatureSettings = "tnum")
-                )
-            }
-            if (nodes.isNotEmpty()) {
-                Box(Modifier.rotate(if (expanded) 90f else 0f)) {
+                Box(Modifier.rotate(90f)) {
                     AppIcons.ChevronRight(Brand.Subtle, 13.dp)
                 }
             }
-        }
 
-        AnimatedVisibility(visible = expanded && nodes.isNotEmpty()) {
-            Box(Modifier.padding(top = 6.dp)) {
+            Box(Modifier.padding(start = avatarLead, top = 6.dp)) {
+                val railNodes = remember(visibleNodes, livePhaseKind, liveStageLabel) {
+                    val tailDistinct = liveStageLabel.isNotBlank() &&
+                        visibleNodes.lastOrNull()?.title != liveStageLabel &&
+                        (livePhaseKind == ThinkingPhaseKind.WAITING_EXT ||
+                            livePhaseKind == ThinkingPhaseKind.SILENT_WAIT ||
+                            livePhaseKind == ThinkingPhaseKind.WRAPPING_UP)
+                    if (tailDistinct) visibleNodes + ThinkingNode(liveStageLabel, isThinking = false)
+                    else visibleNodes
+                }
                 ThinkingMilestoneRail(
-                    nodes = nodes.take(shown.coerceAtLeast(1)),
+                    nodes = railNodes,
                     isLive = true,
-                    activeDotAlpha = dotAlpha,
+                    activeDotAlpha = if (isCalmWait) 0.55f + 0.35f * dotAlpha else dotAlpha,
                     maxVisibleLive = 6
                 )
             }
@@ -720,13 +1207,59 @@ fun LiveThinkingBlock(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = if (leadingAvatar != null) 26.dp else 22.dp, top = 6.dp, end = 4.dp)
+                    .padding(start = if (leadingAvatar != null) 27.dp else 22.dp, top = 6.dp, end = 4.dp)
             )
         }
     }
 }
 
-/** 已完成回复上方的极简可折叠思考节点条（默认收起，单行不占空间）。 */
+@Composable
+private fun LiveStatusRing(
+    spinAngle: Float,
+    isStatic: Boolean,
+    isCalm: Boolean,
+) {
+    Canvas(Modifier.size(14.dp)) {
+        val sw = 1.5.dp.toPx()
+        val inset = sw / 2f
+        val arcSize = Size(size.width - sw, size.height - sw)
+        drawCircle(
+            color = Color(0xFFE2E6F2),
+            radius = (size.minDimension - sw) / 2f,
+            style = Stroke(sw)
+        )
+        if (isStatic) {
+            drawArc(
+                color = Brand.Lavender,
+                startAngle = -90f,
+                sweepAngle = 110f,
+                useCenter = false,
+                topLeft = Offset(inset, inset),
+                size = arcSize,
+                style = Stroke(sw, cap = StrokeCap.Round)
+            )
+        } else {
+            rotate(spinAngle) {
+                drawArc(
+                    brush = Brush.sweepGradient(
+                        0.0f to Color.Transparent,
+                        0.15f to if (isCalm) Color(0xFFC2CBE6) else Color(0xFFA5B4E4),
+                        0.42f to if (isCalm) Brand.IndigoSoft else Color(0xFF3B52A8),
+                        0.55f to Color.Transparent
+                    ),
+                    startAngle = 0f,
+                    sweepAngle = if (isCalm) 135f else 175f,
+                    useCenter = false,
+                    topLeft = Offset(inset, inset),
+                    size = arcSize,
+                    style = Stroke(sw, cap = StrokeCap.Round)
+                )
+            }
+        }
+    }
+}
+
+/** 已完成回复上方的极简可折叠思考节点条（默认收起成一行）。 */
 @Composable
 fun SettledThinkingSummary(
     nodes: List<ThinkingNode>,
@@ -749,7 +1282,7 @@ fun SettledThinkingSummary(
                 } else {
                     append("思考过程 · ")
                 }
-                append("${nodes.size} 个节点")
+                append("${nodes.size} 步")
             }
             Text(
                 label,
@@ -785,15 +1318,15 @@ private fun ThinkingMilestoneRail(
     val hiddenCount = if (collapsible && !showAll) nodes.size - maxVisibleLive else 0
     val displayed = if (hiddenCount > 0) nodes.drop(hiddenCount) else nodes
 
-    Column(Modifier.fillMaxWidth().padding(start = 2.dp)) {
+    Column(Modifier.fillMaxWidth().padding(start = 1.dp)) {
         if (collapsible) {
             Text(
-                if (showAll) "收起更早 ${nodes.size - maxVisibleLive} 个步骤" else "展开更早 $hiddenCount 个步骤",
+                if (showAll) "收起更早 ${nodes.size - maxVisibleLive} 步" else "展开更早 $hiddenCount 步",
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.Medium,
                 color = Brand.Navy,
                 modifier = Modifier
-                    .padding(start = 15.dp, bottom = 6.dp)
+                    .padding(start = 20.dp, bottom = 6.dp)
                     .pressOutset(6.dp, 3.dp, RoundedCornerShape(7.dp)) { showAll = !showAll }
                     .padding(vertical = 1.dp, horizontal = 2.dp)
             )
@@ -816,8 +1349,8 @@ private fun ThinkingMilestoneRail(
                     Box(
                         Modifier
                             .size(if (isActive) 5.5.dp else 4.5.dp)
-                            .alpha(if (isActive) activeDotAlpha else 0.7f)
-                            .background(if (isActive) Brand.Navy else Brand.Subtle, CircleShape)
+                            .alpha(if (isActive) activeDotAlpha else 0.72f)
+                            .background(if (isActive) Brand.Navy else Color(0xFFA9B0BF), CircleShape)
                     )
                     if (!isLast) {
                         Box(
@@ -829,7 +1362,7 @@ private fun ThinkingMilestoneRail(
                         )
                     }
                 }
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(8.dp))
                 Column(
                     Modifier
                         .weight(1f)

@@ -1270,7 +1270,7 @@ class Api(private val prefs: SharedPreferences) {
         val arr = if (raw.trimStart().startsWith("[")) JSONArray(raw) else JSONObject(raw).optJSONArray("messages") ?: JSONArray()
         return (0 until arr.length()).map { arr.getJSONObject(it) }.map { m ->
             val inp = m.optJSONObject("input")
-            val summary = firstNonBlank(inp, "toolSummary", "description", "Role", "role", "subagent_type").take(64)
+            val summary = firstNonBlank(inp, "toolSummary", "description", "subject", "Role", "role", "subagent_type").take(64)
             val rawPath = firstNonBlank(inp, "file_path", "path", "Path", "TargetFile", "AbsolutePath", "DirectoryPath", "SearchPath")
             val patchText = firstNonBlank(inp, "patch", "input")
             val queryText = firstNonBlank(inp, "query", "Query", "pattern", "Pattern", "url", "Url")
