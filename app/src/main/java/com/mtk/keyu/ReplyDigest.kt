@@ -1317,7 +1317,7 @@ private fun buildXrayMeta(blocks: List<MdBlock>, chars: Int): String {
  * 将原始 Markdown 解析为精读视图：
  * 1. 优先识别工作区规范「开篇结论 + `---` 分隔线 + 详述」或「首节结论 + 详述」→ 顶部结论一字不切直出；
  * 2. 严格识别 ` ```decision ` 与 `##/### 待决策` 规范小节 → 原生待决策单选容器；
- * 3. 非规范长文（≥ 700 字）→ 原文自然渐隐预览 + 极简纸张折缝，绝不机械截断伪摘要。
+ * 3. 非规范长文（> 1000 字）→ 原文自然渐隐预览 + 极简纸张折缝，绝不机械截断伪摘要。
  */
 internal fun buildReplyDigest(raw: String, alreadyCleaned: Boolean = false): ReplyDigest? {
     val source = if (alreadyCleaned) raw.trim() else cleanAssistantReplyText(raw)
@@ -1424,10 +1424,8 @@ internal fun buildReplyDigest(raw: String, alreadyCleaned: Boolean = false): Rep
     val displayBlocks = contentBlocks
 
     val totalContentChars = contentBlocks.sumOf { blockTextLen(it) }
-    val contentHasHeavy = contentBlocks.any { it is MdBlock.Code || it is MdBlock.Table }
-    val contentHasSubstantialHeavy = contentBlocks.any { isSubstantialHeavyBlock(it) }
 
-    // 2. 路径 A：命中工作区「结论前置 + `---` 分隔线 + 详述」规范
+    // 2. 路径 A：命中工作区「结论前置 + `---` 分隔线 + 详述」规范（总字符数 > 1000 才触发折叠）
     val firstDivIdx = displayBlocks.indexOfFirst { it is MdBlock.Divider }
     if (firstDivIdx > 0 && firstDivIdx < displayBlocks.lastIndex) {
         val beforeDiv = displayBlocks.subList(0, firstDivIdx)
@@ -1438,7 +1436,7 @@ internal fun buildReplyDigest(raw: String, alreadyCleaned: Boolean = false): Rep
         val afterHasHeavy = afterDiv.any { it is MdBlock.Code || it is MdBlock.Table }
 
         if (beforeDiv.isNotEmpty() && !beforeHasHeavy && beforeChars in 20..620 &&
-            totalContentChars >= 580 &&
+            totalContentChars > 1000 &&
             (afterChars >= 420 || (afterHasHeavy && afterChars >= 280) || afterDiv.any { isSubstantialHeavyBlock(it) })
         ) {
             return@getOrPut ReplyDigest(
@@ -1456,7 +1454,7 @@ internal fun buildReplyDigest(raw: String, alreadyCleaned: Boolean = false): Rep
         }
     }
 
-    // 3. 路径 B：首节为「核心结论 / 总结 / TL;DR」+ 其余详述节（无 `---` 亦无损承接）
+    // 3. 路径 B：首节为「核心结论 / 总结 / TL;DR」+ 其余详述节（无 `---` 亦无损承接，总字符数 > 1000 才触发折叠）
     val topSections = extractSheetSections(displayBlocks)
     if (topSections.size >= 2) {
         val firstSec = topSections.first()
@@ -1469,7 +1467,7 @@ internal fun buildReplyDigest(raw: String, alreadyCleaned: Boolean = false): Rep
         val restHasHeavy = restSections.any { s -> s.blocks.any { it is MdBlock.Code || it is MdBlock.Table } }
 
         if (firstHeadIdx in 0..1 && CONCLUSION_HEADING_RE.matches(cleanHeadingKey(firstSec.title)) &&
-            firstChars in 20..520 && !firstHasHeavy && totalContentChars >= 620 &&
+            firstChars in 20..520 && !firstHasHeavy && totalContentChars > 1000 &&
             (restChars >= 450 || (restHasHeavy && restChars >= 300) || restSections.any { s -> s.blocks.any { isSubstantialHeavyBlock(it) } })
         ) {
             val leadBlocks = if (firstHeadIdx == 1) listOf(displayBlocks.first()) + firstSec.blocks else firstSec.blocks
@@ -1488,8 +1486,8 @@ internal fun buildReplyDigest(raw: String, alreadyCleaned: Boolean = false): Rep
         }
     }
 
-    // 4. 路径 C：非规范长文（≥ 700 字，或含重表/代码块）→ 原文 320dp 自然渐隐预览 + 折缝展开（跳过顶部工具过程播报）
-    if (totalContentChars >= 700 || (contentHasSubstantialHeavy && totalContentChars >= 520) || (contentHasHeavy && totalContentChars >= 600)) {
+    // 4. 路径 C：非规范长文（总字符数 > 1000）→ 原文 320dp 自然渐隐预览 + 折缝展开（跳过顶部工具过程播报）
+    if (totalContentChars > 1000) {
         return@getOrPut ReplyDigest(
             layout = DigestLayout.FREEFORM_FADE,
             leadInlineBlocks = emptyList(),
