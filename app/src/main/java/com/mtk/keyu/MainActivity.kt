@@ -1622,6 +1622,9 @@ fun ChatHome(
                                         val narrs = extractPreToolNarrations(complete)
                                         AppState.preToolNarrations[doneId] = narrs
                                         io { LocalStore.savePreToolNarrations(doneId, narrs) }
+                                        val spd = extractSettledTokPerSec(complete)
+                                        AppState.thinkingSpeeds[doneId] = spd ?: 0
+                                        io { LocalStore.saveThinkingSpeed(doneId, spd) }
                                     }
                                 } finally {
                                     loadingThinkingIds.remove(doneId)
@@ -1642,6 +1645,10 @@ fun ChatHome(
                     latestTid !in AppState.thinkingNodes &&
                     (latestAssistant.elapsedMs ?: 0L) >= 3000L &&
                     latestTid !in attemptedPreToolIds
+                val needLatestSpeed = latestTid != null &&
+                    latestTid !in AppState.thinkingSpeeds &&
+                    (latestAssistant.elapsedMs ?: 0L) >= 1500L &&
+                    latestTid !in attemptedPreToolIds
                 val backfillTargets = merged.asReversed()
                     .filter {
                         it.role == "assistant" && !it.failed &&
@@ -1654,7 +1661,7 @@ fun ChatHome(
                         val needPre = tid !in AppState.preToolNarrations &&
                             tid !in attemptedPreToolIds &&
                             ((msgItem.elapsedMs ?: 0L) >= 1500L || msgItem.elapsedMs == null || looksLikeLeadingProgress(msgItem.content))
-                        needPre || (tid == latestTid && needLatestThinking)
+                        needPre || (tid == latestTid && (needLatestThinking || needLatestSpeed))
                     }
                     .mapNotNull { msgItem ->
                         val tid = msgItem.taskId!!
@@ -1671,6 +1678,11 @@ fun ChatHome(
                                 if (diskNodes != null) {
                                     AppState.thinkingNodes[tid] = diskNodes
                                 }
+                                if (tid !in AppState.thinkingSpeeds) {
+                                    io { LocalStore.loadThinkingSpeed(tid) }.getOrNull()?.let {
+                                        AppState.thinkingSpeeds[tid] = it
+                                    }
+                                }
                                 val diskNarrs = io { LocalStore.loadPreToolNarrations(tid) }.getOrNull()
                                 if (diskNarrs != null) {
                                     AppState.preToolNarrations[tid] = diskNarrs
@@ -1678,8 +1690,11 @@ fun ChatHome(
                                 val stillNeedThinking = tid == latestTid &&
                                     tid !in AppState.thinkingNodes &&
                                     (msgItem.elapsedMs ?: 0L) >= 3000L
+                                val stillNeedSpeed = tid == latestTid &&
+                                    tid !in AppState.thinkingSpeeds &&
+                                    (msgItem.elapsedMs ?: 0L) >= 1500L
                                 val stillNeedPre = tid !in AppState.preToolNarrations
-                                if (stillNeedThinking || stillNeedPre) {
+                                if (stillNeedThinking || stillNeedPre || stillNeedSpeed) {
                                     val historyTaskMsgs = io { api.taskMessages(tid) }.getOrNull()
                                     if (historyTaskMsgs != null) {
                                         if (historyTaskMsgs.isNotEmpty()) {
@@ -1693,6 +1708,9 @@ fun ChatHome(
                                             val narrs = extractPreToolNarrations(historyTaskMsgs)
                                             AppState.preToolNarrations[tid] = narrs
                                             io { LocalStore.savePreToolNarrations(tid, narrs) }
+                                            val spd = extractSettledTokPerSec(historyTaskMsgs)
+                                            AppState.thinkingSpeeds[tid] = spd ?: 0
+                                            io { LocalStore.saveThinkingSpeed(tid, spd) }
                                         } else {
                                             attemptedPreToolIds.add(tid)
                                         }
@@ -4378,8 +4396,10 @@ fun MessageRow(
                     m.content.trim()
                 }
             }
-            if (nodes.isNotEmpty()) {
-                SettledThinkingSummary(nodes = nodes, elapsedMs = m.elapsedMs)
+            val cachedSpeed = remember(m.taskId) { m.taskId?.let { LocalStore.loadThinkingSpeed(it) } }
+            val settledTokPerSec = (m.taskId?.let { AppState.thinkingSpeeds[it] } ?: cachedSpeed)?.takeIf { it > 0 }
+            if (nodes.isNotEmpty() || settledTokPerSec != null) {
+                SettledThinkingSummary(nodes = nodes, elapsedMs = m.elapsedMs, tokPerSec = settledTokPerSec)
             }
             if (m.failed) {
                 Text("处理失败", color = Brand.Danger, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(bottom = 4.dp))

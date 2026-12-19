@@ -1608,13 +1608,19 @@ object WorkCache {
     private val timelines = java.util.concurrent.ConcurrentHashMap<String, List<TimelineEntry>>()
     private val lastSyncedMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val recentlyReadAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    data class CommentThinkingInfo(
+        val nodes: List<ThinkingNode>,
+        val elapsedMs: Long?,
+        val tokPerSec: Int? = null,
+    )
     private data class FinishedTaskMeta(
         val taskId: String,
         val nodes: List<ThinkingNode>,
         val preToolNarrations: List<String>?,
         val elapsedMs: Long?,
+        val tokPerSec: Int? = null,
     )
-    private val commentThinking = java.util.concurrent.ConcurrentHashMap<String, Pair<List<ThinkingNode>, Long?>>()
+    private val commentThinking = java.util.concurrent.ConcurrentHashMap<String, CommentThinkingInfo>()
     private val commentPreTool = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
     private val taskToCommentId = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val finishedTaskCache = java.util.concurrent.ConcurrentHashMap<String, FinishedTaskMeta>()
@@ -1629,24 +1635,35 @@ object WorkCache {
         nodes: List<ThinkingNode>,
         elapsedMs: Long?,
         preToolNarrations: List<String>? = null,
+        tokPerSec: Int? = null,
     ) {
-        if (issueId.isEmpty() || (nodes.isEmpty() && preToolNarrations == null)) return
+        if (issueId.isEmpty() || (nodes.isEmpty() && preToolNarrations == null && tokPerSec == null)) return
         val key = "$issueId|$agentId"
         val prev = finishedTaskCache[key]
         val mergedNodes = if (nodes.isNotEmpty()) nodes else prev?.nodes.orEmpty()
         val mergedNarrs = preToolNarrations ?: prev?.preToolNarrations
         val mergedElapsed = elapsedMs ?: prev?.elapsedMs
-        finishedTaskCache[key] = FinishedTaskMeta(taskId, mergedNodes, mergedNarrs, mergedElapsed)
+        val mergedSpeed = tokPerSec ?: prev?.tokPerSec
+        finishedTaskCache[key] = FinishedTaskMeta(taskId, mergedNodes, mergedNarrs, mergedElapsed, mergedSpeed)
         if (taskId.isNotEmpty()) {
             if (mergedNodes.isNotEmpty()) LocalStore.saveThinking(taskId, mergedNodes)
             if (mergedNarrs != null) LocalStore.savePreToolNarrations(taskId, mergedNarrs)
+            if (mergedSpeed != null) LocalStore.saveThinkingSpeed(taskId, mergedSpeed)
             // 若新评论已先落地并绑定了该 taskId，异步尾段补拉完成后立即回填
             val boundCommentId = taskToCommentId[taskId]
             if (!boundCommentId.isNullOrEmpty()) {
                 var changed = false
-                if (mergedNodes.isNotEmpty() && !commentThinking.containsKey(boundCommentId)) {
-                    commentThinking[boundCommentId] = mergedNodes to mergedElapsed
-                    changed = true
+                if (mergedNodes.isNotEmpty() || mergedSpeed != null) {
+                    val existing = commentThinking[boundCommentId]
+                    val nextInfo = CommentThinkingInfo(
+                        nodes = if (mergedNodes.isNotEmpty()) mergedNodes else existing?.nodes.orEmpty(),
+                        elapsedMs = existing?.elapsedMs ?: mergedElapsed,
+                        tokPerSec = mergedSpeed ?: existing?.tokPerSec,
+                    )
+                    if (nextInfo != existing) {
+                        commentThinking[boundCommentId] = nextInfo
+                        changed = true
+                    }
                 }
                 if (mergedNarrs != null) {
                     commentPreTool[boundCommentId] = mergedNarrs
@@ -1667,8 +1684,8 @@ object WorkCache {
             taskToCommentId[hit.taskId] = comment.id
         }
         var changed = false
-        if (hit.nodes.isNotEmpty() && !commentThinking.containsKey(comment.id)) {
-            commentThinking[comment.id] = hit.nodes to hit.elapsedMs
+        if ((hit.nodes.isNotEmpty() || hit.tokPerSec != null) && !commentThinking.containsKey(comment.id)) {
+            commentThinking[comment.id] = CommentThinkingInfo(hit.nodes, hit.elapsedMs, hit.tokPerSec)
             changed = true
         }
         if (hit.preToolNarrations != null) {
@@ -1679,7 +1696,7 @@ object WorkCache {
         if (changed) AppState.onMain { commentPreToolVersion.intValue++ }
     }
 
-    fun getCommentThinking(commentId: String): Pair<List<ThinkingNode>, Long?>? = commentThinking[commentId]
+    fun getCommentThinking(commentId: String): CommentThinkingInfo? = commentThinking[commentId]
 
     fun getCommentPreToolNarrations(commentId: String): List<String>? {
         if (commentId.isEmpty()) return null
@@ -3112,6 +3129,7 @@ fun IssueScreen(
                             nodes = extractThinkingNodes(complete),
                             elapsedMs = elapsed,
                             preToolNarrations = extractPreToolNarrations(complete),
+                            tokPerSec = extractSettledTokPerSec(complete),
                         )
                     }
                 } finally {
@@ -6067,7 +6085,7 @@ private fun CommentItem(
     parent: TimelineEntry?,
     sendingHint: Boolean = false,
     smartDigest: Boolean = true,
-    thinkingSummary: Pair<List<ThinkingNode>, Long?>? = null,
+    thinkingSummary: WorkCache.CommentThinkingInfo? = null,
     onFillDecision: ((String) -> Unit)? = null,
     onToggleReaction: (String) -> Unit = {},
     onOpenEmojiPicker: () -> Unit = {},
@@ -6241,8 +6259,12 @@ private fun CommentItem(
                     )
                 }
                 Spacer(Modifier.height(6.dp))
-                if (thinkingSummary != null && thinkingSummary.first.isNotEmpty()) {
-                    SettledThinkingSummary(nodes = thinkingSummary.first, elapsedMs = thinkingSummary.second)
+                if (thinkingSummary != null && (thinkingSummary.nodes.isNotEmpty() || thinkingSummary.tokPerSec != null)) {
+                    SettledThinkingSummary(
+                        nodes = thinkingSummary.nodes,
+                        elapsedMs = thinkingSummary.elapsedMs,
+                        tokPerSec = thinkingSummary.tokPerSec,
+                    )
                 }
                 quote()
                 val digest = remember(e.id, agentDisplayContent, smartDigest) {

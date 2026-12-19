@@ -93,6 +93,7 @@ data class LiveThinkingDigest(
     val lastEventAtMs: Long? = null,
     val waitingHintLabel: String? = null,
     val hasEvents: Boolean = false,
+    val liveTokPerSec: Int? = null,
 )
 
 private data class CoalescedTaskItem(
@@ -558,6 +559,108 @@ private fun coalesceTaskMessages(messages: List<TaskMsg>): List<CoalescedTaskIte
     return out
 }
 
+private data class StreamChunk(val tsMs: Long, val tokens: Double)
+
+private const val STREAM_GAP_MAX_MS = 1_200L
+private const val STREAM_MIN_SPAN_MS = 600L
+private const val STREAM_MIN_CHUNKS = 3
+private const val STREAM_MIN_DELTA_TOKENS = 12.0
+private const val LIVE_WINDOW_MS = 4_000L
+
+private fun estimateTokenCount(text: String): Double {
+    var sum = 0.0
+    for (c in text) {
+        sum += when {
+            c in '\u4e00'..'\u9fff' || c in '\u3000'..'\u303f' || c in '\uff00'..'\uffef' -> 0.65
+            c.isWhitespace() -> 0.15
+            else -> 0.28
+        }
+    }
+    return sum
+}
+
+private fun extractStreamingSegments(rawMessages: List<TaskMsg>): List<List<StreamChunk>> {
+    if (rawMessages.isEmpty()) return emptyList()
+    val sorted = rawMessages.sortedBy { it.seq }
+    val segments = mutableListOf<List<StreamChunk>>()
+    var cur = mutableListOf<StreamChunk>()
+    var curType = ""
+    var prevMs = -1L
+
+    fun flush() {
+        if (cur.isNotEmpty()) {
+            segments.add(cur)
+            cur = mutableListOf()
+        }
+        curType = ""
+        prevMs = -1L
+    }
+
+    for (m in sorted) {
+        val isStreamType = m.type == "text" || m.type == "thinking"
+        val curMs = if (isStreamType && m.content.isNotBlank()) parseEpochMs(m.createdAt) else null
+        if (!isStreamType || m.content.isBlank() || curMs == null) {
+            flush()
+            continue
+        }
+        if (cur.isNotEmpty() && (m.type != curType || curMs < prevMs || (curMs - prevMs) > STREAM_GAP_MAX_MS)) {
+            flush()
+        }
+        curType = m.type
+        prevMs = curMs
+        cur.add(StreamChunk(curMs, estimateTokenCount(m.content)))
+    }
+    flush()
+    return segments
+}
+
+/**
+ * 估算当前正在连续流式吐字的输出速率（约 XX tok/s）：
+ * - 仅在最新事件仍为 text/thinking、至少 3 段且持续 >=0.6s、增量 >=12 tok 时返回；
+ * - 剔除首段生成前耗时，仅用 [win.drop(1)] 计算，避免工具等待与短句瞬发失真。
+ */
+fun extractLiveTokPerSec(rawMessages: List<TaskMsg>): Int? {
+    if (rawMessages.isEmpty()) return null
+    val latest = rawMessages.maxByOrNull { it.seq } ?: return null
+    if (latest.type != "text" && latest.type != "thinking") return null
+    val seg = extractStreamingSegments(rawMessages).lastOrNull() ?: return null
+    val tailMs = seg.last().tsMs
+    var startIdx = seg.lastIndex
+    while (startIdx > 0 && (tailMs - seg[startIdx - 1].tsMs) <= LIVE_WINDOW_MS) {
+        startIdx--
+    }
+    val win = if (seg.size - startIdx >= STREAM_MIN_CHUNKS) seg.subList(startIdx, seg.size) else seg
+    if (win.size < STREAM_MIN_CHUNKS) return null
+    val spanMs = win.last().tsMs - win.first().tsMs
+    if (spanMs < STREAM_MIN_SPAN_MS) return null
+    val deltaTokens = win.drop(1).sumOf { it.tokens }
+    if (deltaTokens < STREAM_MIN_DELTA_TOKENS) return null
+    val tps = kotlin.math.round(deltaTokens / (spanMs / 1000.0)).toInt()
+    return tps.takeIf { it in 5..600 }
+}
+
+/**
+ * 计算整次任务中所有有效连续流式段的综合输出速率（约 XX tok/s）：
+ * - 严格剔除工具等待、思考静默与不足 0.6s 的瞬发短段；
+ * - 无达标流式段时返回 null。
+ */
+fun extractSettledTokPerSec(rawMessages: List<TaskMsg>): Int? {
+    var totalDeltaTokens = 0.0
+    var totalSpanMs = 0L
+    for (seg in extractStreamingSegments(rawMessages)) {
+        if (seg.size < STREAM_MIN_CHUNKS) continue
+        val spanMs = seg.last().tsMs - seg.first().tsMs
+        if (spanMs < STREAM_MIN_SPAN_MS) continue
+        val deltaTokens = seg.drop(1).sumOf { it.tokens }
+        if (deltaTokens < STREAM_MIN_DELTA_TOKENS) continue
+        totalDeltaTokens += deltaTokens
+        totalSpanMs += spanMs
+    }
+    if (totalSpanMs < STREAM_MIN_SPAN_MS || totalDeltaTokens < STREAM_MIN_DELTA_TOKENS) return null
+    val tps = kotlin.math.round(totalDeltaTokens / (totalSpanMs / 1000.0)).toInt()
+    return tps.takeIf { it in 5..600 }
+}
+
 /**
  * 从原始任务事件流中提炼面向用户的实时阶段摘要：
  * - 不报文件名，聚焦重点变化与阶段切换；
@@ -667,6 +770,7 @@ fun extractThinkingDigest(
         lastEventAtMs = effectiveLastEventMs,
         waitingHintLabel = lastNarrationWaitLabel,
         hasEvents = items.isNotEmpty(),
+        liveTokPerSec = extractLiveTokPerSec(rawMessages),
     )
 }
 
@@ -961,6 +1065,18 @@ fun LiveThinkingBlock(
     val visibleNodes = nodes.take(shown.coerceAtMost(nodes.size))
     val catchingUp = shown in 1 until nodes.size
     val isCalmWait = livePhaseKind == ThinkingPhaseKind.WAITING_EXT || livePhaseKind == ThinkingPhaseKind.SILENT_WAIT
+    val liveSpeedActive = digest.liveTokPerSec != null && !digest.isStatic && !isCalmWait && silenceSec <= 2L
+    var smoothedTps by remember(pendingTask?.taskId) { mutableIntStateOf(0) }
+    LaunchedEffect(digest.liveTokPerSec, liveSpeedActive) {
+        val raw = digest.liveTokPerSec
+        smoothedTps = if (!liveSpeedActive || raw == null) {
+            0
+        } else if (smoothedTps <= 0) {
+            raw
+        } else {
+            kotlin.math.round(smoothedTps * 0.6 + raw * 0.4).toInt()
+        }
+    }
     val label = when {
         catchingUp -> visibleNodes.lastOrNull()?.title ?: liveStageLabel
         livePhaseKind == ThinkingPhaseKind.WRAPPING_UP ||
@@ -1117,10 +1233,29 @@ fun LiveThinkingBlock(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                    AnimatedVisibility(
+                        visible = liveSpeedActive && smoothedTps > 0,
+                        enter = fadeIn(tween(180)),
+                        exit = fadeOut(tween(180))
+                    ) {
+                        Text(
+                            "· 约 $smoothedTps tok/s",
+                            style = TextStyle(
+                                fontSize = 12.sp,
+                                color = Brand.IndigoSoft,
+                                fontWeight = FontWeight.Medium,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                     if (elapsedSec > 0) {
                         Text(
                             "· ${formatDurationSec(elapsedSec)}",
-                            style = TextStyle(fontSize = 12.sp, color = Brand.Subtle, fontFeatureSettings = "tnum")
+                            style = TextStyle(fontSize = 12.sp, color = Brand.Subtle, fontFeatureSettings = "tnum"),
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                     if (canExpand) {
@@ -1164,10 +1299,29 @@ fun LiveThinkingBlock(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
                 )
+                AnimatedVisibility(
+                    visible = liveSpeedActive && smoothedTps > 0,
+                    enter = fadeIn(tween(180)),
+                    exit = fadeOut(tween(180))
+                ) {
+                    Text(
+                        "· 约 $smoothedTps tok/s",
+                        style = TextStyle(
+                            fontSize = 12.sp,
+                            color = Brand.IndigoSoft,
+                            fontWeight = FontWeight.Medium,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
                 if (elapsedSec > 0) {
                     Text(
                         "· ${formatDurationSec(elapsedSec)}",
-                        style = TextStyle(fontSize = 12.sp, color = Brand.Subtle, fontFeatureSettings = "tnum")
+                        style = TextStyle(fontSize = 12.sp, color = Brand.Subtle, fontFeatureSettings = "tnum"),
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
                 Box(Modifier.rotate(90f)) {
@@ -1264,43 +1418,56 @@ private fun LiveStatusRing(
 fun SettledThinkingSummary(
     nodes: List<ThinkingNode>,
     elapsedMs: Long?,
+    tokPerSec: Int? = null,
 ) {
-    if (nodes.isEmpty()) return
+    val validSpeed = tokPerSec?.takeIf { it > 0 }
+    if (nodes.isEmpty() && validSpeed == null) return
+    val expandable = nodes.isNotEmpty()
     var expanded by remember(nodes.size) { mutableStateOf(false) }
 
     Column(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
         Row(
             Modifier
-                .pressOutset(6.dp, 3.dp, RoundedCornerShape(9.dp)) { expanded = !expanded }
+                .pressOutset(6.dp, 3.dp, RoundedCornerShape(9.dp), enabled = expandable) { expanded = !expanded }
                 .padding(vertical = 3.dp, horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             val label = buildString {
                 if (elapsedMs != null && elapsedMs >= 1000L) {
-                    append("已思考 ${formatDurationSec(elapsedMs / 1000L)} · ")
-                } else {
-                    append("思考过程 · ")
+                    append("已思考 ${formatDurationSec(elapsedMs / 1000L)}")
+                } else if (nodes.isNotEmpty()) {
+                    append("思考过程")
                 }
-                append("${nodes.size} 步")
+                if (nodes.isNotEmpty()) {
+                    append(" · ${nodes.size} 步")
+                }
+                if (validSpeed != null) {
+                    if (isNotEmpty()) append(" · ")
+                    append("约 $validSpeed tok/s")
+                }
             }
             Text(
                 label,
                 style = TextStyle(fontSize = 12.sp, color = Brand.Muted, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum")
             )
-            Box(Modifier.rotate(if (expanded) 90f else 0f)) {
-                AppIcons.ChevronRight(Brand.Subtle, 13.dp)
+            if (expandable) {
+                Box(Modifier.rotate(if (expanded) 90f else 0f)) {
+                    AppIcons.ChevronRight(Brand.Subtle, 13.dp)
+                }
             }
         }
 
-        AnimatedVisibility(visible = expanded) {
-            Box(Modifier.padding(top = 6.dp, bottom = 2.dp)) {
-                ThinkingMilestoneRail(
-                    nodes = nodes,
-                    isLive = false,
-                    activeDotAlpha = 1f,
-                    maxVisibleLive = 6
-                )
+        if (expandable) {
+            AnimatedVisibility(visible = expanded) {
+                Box(Modifier.padding(top = 6.dp, bottom = 2.dp)) {
+                    ThinkingMilestoneRail(
+                        nodes = nodes,
+                        isLive = false,
+                        activeDotAlpha = 1f,
+                        maxVisibleLive = 6
+                    )
+                }
             }
         }
     }

@@ -71,6 +71,7 @@ object LocalStore {
     @Volatile private var appCtx: Context? = null
     private val thinkingMem = java.util.concurrent.ConcurrentHashMap<String, List<ThinkingNode>>()
     private val preToolMem = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
+    private val tokSpeedMem = java.util.concurrent.ConcurrentHashMap<String, Int>()
     private const val THINKING_KEEP = 160
 
     private fun thinkingPrefs() = appCtx?.getSharedPreferences("thinking_cache", Context.MODE_PRIVATE)
@@ -103,6 +104,31 @@ object LocalStore {
         return list
     }
 
+    /** 返回 null 表示本机尚未测定过该任务的流式速率；返回 0 表示已核实无达标流式段（如短句瞬发）。 */
+    fun loadThinkingSpeed(taskId: String): Int? {
+        if (taskId.isEmpty()) return null
+        tokSpeedMem[taskId]?.let { return it }
+        val p = thinkingPrefs() ?: return null
+        val key = "s1_$taskId"
+        if (!p.contains(key)) return null
+        val v = p.getInt(key, 0)
+        tokSpeedMem[taskId] = v
+        return v
+    }
+
+    fun saveThinkingSpeed(taskId: String, tokPerSec: Int?) {
+        if (taskId.isEmpty()) return
+        val v = (tokPerSec ?: 0).coerceAtLeast(0)
+        if (tokSpeedMem[taskId] == v) return
+        tokSpeedMem[taskId] = v
+        val p = thinkingPrefs() ?: return
+        val e = p.edit()
+            .putInt("s1_$taskId", v)
+            .putLong("ts_$taskId", System.currentTimeMillis())
+        trimThinkingPrefs(p, e, taskId)
+        e.apply()
+    }
+
     private fun trimThinkingPrefs(p: android.content.SharedPreferences, e: android.content.SharedPreferences.Editor, keepTaskId: String) {
         val stamps = p.all.filterKeys { it.startsWith("ts_") }
         if (stamps.size >= THINKING_KEEP) {
@@ -112,9 +138,10 @@ object LocalStore {
                 .forEach {
                     val id = it.key.removePrefix("ts_")
                     if (id != keepTaskId) {
-                        e.remove("ts_$id").remove("t_$id").remove("t2_$id").remove("p_$id").remove("p2_$id").remove("p3_$id")
+                        e.remove("ts_$id").remove("t_$id").remove("t2_$id").remove("p_$id").remove("p2_$id").remove("p3_$id").remove("s1_$id")
                         thinkingMem.remove(id)
                         preToolMem.remove(id)
+                        tokSpeedMem.remove(id)
                     }
                 }
         }
