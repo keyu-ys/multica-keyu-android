@@ -27,8 +27,8 @@ android {
         applicationId = "com.mtk.keyu"
         minSdk = 29
         targetSdk = 36
-        versionCode = 2026121901
-        versionName = "2026.12.19.1"
+        versionCode = 2026121902
+        versionName = "2026.12.19.2"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
