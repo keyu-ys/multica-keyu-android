@@ -53,6 +53,7 @@ object RealtimeClient {
     @Volatile private var backoffMs = 2_000L
     /** 每建一条连接或停止时自增；回调只认当前代，旧连接迟到的 onClosed/onFailure 不得改写新连接状态。 */
     @Volatile private var generation = 0
+    @Volatile private var everConnected = false
 
     /** @param force 从后台回来时强制重连，不信任后台期间可能已半死的连接。 */
     fun start(prefs: SharedPreferences, force: Boolean = false) {
@@ -113,6 +114,12 @@ object RealtimeClient {
                 webSocket.send(authFrame)
                 connected.value = true
                 backoffMs = 2_000L
+                if (everConnected) {
+                    // 断线重连成功后主动发出补拉信号，防止重连空窗期丢掉 chat:done / task:completed
+                    _events.tryEmit(RealtimeEvent("ws:reconnected"))
+                } else {
+                    everConnected = true
+                }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
@@ -174,6 +181,7 @@ object RealtimeClient {
                         .ifEmpty { p?.optString("session_id").orEmpty() }
                         .ifEmpty { p?.optJSONObject("session")?.optString("id").orEmpty() }
                         .ifEmpty { p?.optJSONObject("message")?.optString("chat_session_id").orEmpty() }
+                        .ifEmpty { p?.optJSONObject("task")?.optString("chat_session_id").orEmpty() }
                     val taskId = p?.optString("task_id").orEmpty()
                         .ifEmpty { p?.optJSONObject("task")?.optString("id").orEmpty() }
                     _events.tryEmit(RealtimeEvent(type, issueId, sessionId, taskId, userId, workspaceId))

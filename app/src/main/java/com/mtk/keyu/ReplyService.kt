@@ -177,12 +177,12 @@ class ReplyService : Service() {
             }
         }
 
-        // 实时通道收到聊天/任务/收件箱/评论事件时立刻唤醒，平时做低频兜底轮询
+        // 实时通道收到聊天/任务/收件箱/评论事件或断线重连时立刻唤醒，平时做低频兜底轮询
         launch {
             RealtimeClient.events.collect { ev ->
                 val t = ev.type
-                if (t.startsWith("inbox:") || t.startsWith("comment:")) inboxDirty = true
-                if (t.startsWith("chat:") || t.startsWith("task:") || t.startsWith("inbox:") || t.startsWith("comment:")) {
+                if (t == "ws:reconnected" || t.startsWith("inbox:") || t.startsWith("comment:")) inboxDirty = true
+                if (t == "ws:reconnected" || t.startsWith("chat:") || t.startsWith("task:") || t.startsWith("inbox:") || t.startsWith("comment:")) {
                     wake.trySend(Unit)
                 }
             }
@@ -193,6 +193,7 @@ class ReplyService : Service() {
         var lastAgentsMs = System.currentTimeMillis()
         var lastOtaMs = 0L
         var lastInboxMs = 0L
+        var deferredUnreadStreak = 0
         while (isActive) {
             if (api.loggedIn && !RealtimeClient.connected.value) RealtimeClient.start(prefs)
             val live = RealtimeClient.connected.value
@@ -200,8 +201,13 @@ class ReplyService : Service() {
                 AppState.workingStatus.value != null ||
                 AppState.runningTasks.isNotEmpty() ||
                 AppState.bubbleRunning.value
-            // 实时通道在线：30 秒兜底；不在线：沿用原来的 4 / 12 秒轮询
-            val wait = if (live) 30_000L else if (fast) 4_000L else 12_000L
+            // 新回复已到达但运行态接口慢半拍未清时，1.5s 快速补查（最多连查 6 次），绝不干睡 30s
+            val wait = when {
+                deferredUnreadStreak in 1..6 -> 1_500L
+                live -> 30_000L
+                fast -> 4_000L
+                else -> 12_000L
+            }
             val woke = withTimeoutOrNull(wait) { wake.receive() } != null
             if (woke) delay(300L) // 合并短时连发事件，同时保证秒级触达
             val gap = System.currentTimeMillis() - lastPollMs
@@ -250,10 +256,16 @@ class ReplyService : Service() {
 
                 val changed = mutableListOf<Session>()
                 var watermarkChanged = false
+                var sawDeferredUnread = false
                 val prevNewestSessionAt = newestSessionAt
                 for (s in sessions) {
-                    // 正在执行中的会话属于中间进度，不推进水位线也不推送，待真正结束且仍未读时再推一次
-                    if (s.id in runningIds) continue
+                    // 正在执行中的会话属于中间进度，不推进水位线也不推送；若已有新未读回复但运行态慢半拍，标记快速补查
+                    if (s.id in runningIds) {
+                        if (s.unread && s.lastRole == "assistant" && lastSeenSessionAt[s.id] != s.updatedAt) {
+                            sawDeferredUnread = true
+                        }
+                        continue
+                    }
                     val prevAt = lastSeenSessionAt[s.id]
                     if (prevAt == s.updatedAt) continue
                     lastSeenSessionAt[s.id] = s.updatedAt
@@ -408,6 +420,7 @@ class ReplyService : Service() {
                         )
                     }
                 }
+                if (sawDeferredUnread) deferredUnreadStreak++ else deferredUnreadStreak = 0
                 if (watermarkChanged) {
                     NotifWatermark.saveSessionWatermarks(
                         this@ReplyService,

@@ -223,9 +223,15 @@ class Api(private val prefs: SharedPreferences) {
         private val wsVerifyLock = Any()
         @Volatile private var lastWsVerifiedOkKey: String = ""
         @Volatile private var lastWsVerifiedOkAtMs: Long = 0L
+        private val inFlightFastCalls = java.util.concurrent.CopyOnWriteArraySet<okhttp3.Call>()
 
-        /** 丢弃所有空闲连接，下一次请求必定新建连接，避免复用死连接卡满读超时。 */
-        fun resetConnections() {
+        /** 丢弃所有空闲连接，并按需取消卡死在半路的短超时同步请求，避免回前台后继续卡死。 */
+        fun resetConnections(cancelInFlight: Boolean = false) {
+            if (cancelInFlight) {
+                for (c in inFlightFastCalls) {
+                    runCatching { c.cancel() }
+                }
+            }
             runCatching { sharedHttp.connectionPool.evictAll() }
         }
     }
@@ -283,30 +289,39 @@ class Api(private val prefs: SharedPreferences) {
         }
     }
 
-    private fun exec(req: Request, client: OkHttpClient = http): String = client.newCall(req).execute().use { r ->
-        val text = r.body?.string().orEmpty()
-        val hasAuth = req.header("Authorization") != null
-        if (hasAuth) {
-            buildAuthExpiredOrNull(r.code, text)?.let { ex ->
-                AccessRevocationManager.handleException(prefs, ex)
-                throw ex
-            }
-            if (r.code == 404) {
-                val reqSlug = req.header("X-Workspace-Slug").orEmpty().trim()
-                val (msg, _) = parseErrorBody(text)
-                if (reqSlug.isNotEmpty() &&
-                    req.url.encodedPath != "/api/workspaces" &&
-                    msg.equals("workspace not found", ignoreCase = true)
-                ) {
-                    verifyWorkspaceAccess(expectedSlug = reqSlug, force = false)
+    private fun exec(req: Request, client: OkHttpClient = http): String {
+        val call = client.newCall(req)
+        val trackedFast = client === fastHttp
+        if (trackedFast) inFlightFastCalls.add(call)
+        return try {
+            call.execute().use { r ->
+                val text = r.body?.string().orEmpty()
+                val hasAuth = req.header("Authorization") != null
+                if (hasAuth) {
+                    buildAuthExpiredOrNull(r.code, text)?.let { ex ->
+                        AccessRevocationManager.handleException(prefs, ex)
+                        throw ex
+                    }
+                    if (r.code == 404) {
+                        val reqSlug = req.header("X-Workspace-Slug").orEmpty().trim()
+                        val (msg, _) = parseErrorBody(text)
+                        if (reqSlug.isNotEmpty() &&
+                            req.url.encodedPath != "/api/workspaces" &&
+                            msg.equals("workspace not found", ignoreCase = true)
+                        ) {
+                            verifyWorkspaceAccess(expectedSlug = reqSlug, force = false)
+                        }
+                    }
                 }
+                if (!r.isSuccessful) {
+                    val (msg, _) = parseErrorBody(text)
+                    error("HTTP ${r.code} ${msg.ifEmpty { text.take(160) }}")
+                }
+                text
             }
+        } finally {
+            if (trackedFast) inFlightFastCalls.remove(call)
         }
-        if (!r.isSuccessful) {
-            val (msg, _) = parseErrorBody(text)
-            error("HTTP ${r.code} ${msg.ifEmpty { text.take(160) }}")
-        }
-        text
     }
 
     private fun parseWorkspaceSummaries(raw: String): List<WorkspaceSummary>? {
@@ -1213,12 +1228,13 @@ class Api(private val prefs: SharedPreferences) {
 
     private fun isActiveTaskStatus(status: String): Boolean {
         val s = status.trim().lowercase()
-        if (s.isEmpty()) return true
-        return s in setOf("running", "dispatched", "queued", "waiting_local_directory", "pending", "enqueued", "starting")
+        if (s.isEmpty()) return false
+        return s in setOf("running", "dispatched", "queued", "waiting_local_directory", "pending", "enqueued", "starting", "deferred")
     }
 
     /** 批量拉取工作区内所有正在运行/排队的聊天任务，驱动侧边栏与悬浮面板的「正在输入…」状态。 */
     fun pendingTasks(): List<PendingTask> = runCatching {
+        val startedAtMs = android.os.SystemClock.uptimeMillis()
         val raw = callFast("/api/chat/pending-tasks")
         val arr = JSONObject(raw).optJSONArray("tasks") ?: JSONArray()
         (0 until arr.length()).map { arr.getJSONObject(it) }.mapNotNull { o ->
@@ -1226,7 +1242,7 @@ class Api(private val prefs: SharedPreferences) {
             val sid = o.optString("chat_session_id")
             val st = o.optString("status")
             if (tid.isEmpty() || sid.isEmpty() || !isActiveTaskStatus(st)) null else PendingTask(tid, st, sid)
-        }.also { AppState.updateRunningTasks(it) }
+        }.also { AppState.updateRunningTasks(it, fetchStartedAtMs = startedAtMs) }
     }.getOrDefault(emptyList())
 
     /** 拉取单个会话当前正在运行/排队的任务（含 queued_tasks 排队队列、created_at，供思考进度与排队栏使用）。 */

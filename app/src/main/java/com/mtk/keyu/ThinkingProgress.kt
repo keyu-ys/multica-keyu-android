@@ -615,7 +615,7 @@ fun extractThinkingDigest(
         items.isEmpty() -> when {
             silenceSec >= 22L -> Triple("等模型返回下一步", ThinkingPhaseKind.SILENT_WAIT, false)
             silenceSec >= 7L -> Triple("正在思考", ThinkingPhaseKind.ACTIVE, false)
-            else -> Triple("正在看你的问题", ThinkingPhaseKind.STARTING, false)
+            else -> Triple("正在理解", ThinkingPhaseKind.STARTING, false)
         }
         trailingIsNarration -> {
             val nar = extractNarrationNode(trailingText)?.title

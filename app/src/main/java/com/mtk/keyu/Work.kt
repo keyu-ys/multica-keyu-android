@@ -2936,6 +2936,12 @@ fun IssueScreen(
             if (ev.issueId.isNotEmpty() && ev.issueId !in latestWatchedTreeIds) return@collect
             val isSelf = ev.issueId.isEmpty() || ev.issueId == issueId
             when {
+                ev.type == "ws:reconnected" -> {
+                    forceIssueRefresh.set(true)
+                    timelineTrigger.tryEmit(Unit)
+                    activeTrigger.tryEmit(Unit)
+                    childrenTrigger.tryEmit(Unit)
+                }
                 ev.type == "task:message" || ev.type == "task:progress" || ev.type == "task:usage" -> {
                     if (isSelf) liveMsgTrigger.tryEmit(Unit)
                 }

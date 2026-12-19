@@ -140,6 +140,8 @@ object AppState {
         synchronized(hotMsgLock) { hotMsgCache.clear() }
         prefetchedSessionAt.clear()
         synchronized(sessionsLock) { recentlyReadSessionAt.clear() }
+        runningTaskLocalStamp.clear()
+        lastAppliedPendingStartedAtMs = 0L
         onMain {
             runningTasks.clear()
             thinkingNodes.clear()
@@ -152,6 +154,9 @@ object AppState {
 
     /** 正在运行/排队中的聊天会话映射：chatSessionId -> taskId。 */
     val runningTasks = mutableStateMapOf<String, String>()
+    /** 记录局部会话运行态写入的本机单调时间戳（防止慢返回的批量快照覆写刚发出或刚结束的状态）。 */
+    private val runningTaskLocalStamp = java.util.concurrent.ConcurrentHashMap<String, Pair<String?, Long>>()
+    @Volatile private var lastAppliedPendingStartedAtMs = 0L
 
     @Volatile var foregroundSessionId: String? = null
     @Volatile var appInForeground: Boolean = false
@@ -616,8 +621,22 @@ object AppState {
             val safe = synchronized(sessionsLock) {
                 if (recentlyArchivedSessionAt.isEmpty()) filtered else filtered.filterNot { recentlyArchivedSessionAt.containsKey(it.id) }
             }
-            sessions.clear()
-            sessions.addAll(safe)
+            // 按差量同步而非全量 clear() + addAll()，消除抽屉/列表周期性刷新时的整屏闪烁
+            if (sessions.size != safe.size || sessions.indices.any { sessions[it] != safe[it] }) {
+                var i = 0
+                while (i < safe.size) {
+                    val item = safe[i]
+                    if (i >= sessions.size) {
+                        sessions.add(item)
+                    } else if (sessions[i] != item) {
+                        sessions[i] = item
+                    }
+                    i++
+                }
+                while (sessions.size > safe.size) {
+                    sessions.removeAt(sessions.lastIndex)
+                }
+            }
         }
         return filtered
     }
@@ -658,6 +677,7 @@ object AppState {
         onMain {
             sessions.removeAll { it.id == sessionId }
             runningTasks.remove(sessionId)
+            runningTaskLocalStamp[sessionId] = null to android.os.SystemClock.uptimeMillis()
             unreadCount.intValue = countUnreadSessions(sessions)
             notifyBubble()
         }
@@ -704,19 +724,50 @@ object AppState {
         }
     }
 
-    fun updateRunningTasks(list: List<PendingTask>) {
+    fun updateRunningTasks(list: List<PendingTask>, fetchStartedAtMs: Long = android.os.SystemClock.uptimeMillis()) {
         onMain {
-            runningTasks.clear()
-            list.forEach { runningTasks[it.chatSessionId] = it.taskId }
-            unreadCount.intValue = countUnreadSessions(sessions)
-            notifyBubble()
+            // 丢弃比上一轮更早发起的乱序批量快照
+            if (fetchStartedAtMs < lastAppliedPendingStartedAtMs) return@onMain
+            lastAppliedPendingStartedAtMs = fetchStartedAtMs
+            val incoming = HashMap<String, String>(list.size)
+            list.forEach { incoming[it.chatSessionId] = it.taskId }
+            val merged = HashMap<String, String>(incoming)
+            val nowUptime = android.os.SystemClock.uptimeMillis()
+            // 清理超过 30s 的旧局部时间戳；对发起本轮批量请求之后刚在本机更新过的会话保留最新本地结果
+            runningTaskLocalStamp.entries.removeIf { nowUptime - it.value.second > 30_000L }
+            for ((sid, pair) in runningTaskLocalStamp) {
+                val (localTid, stampMs) = pair
+                if (stampMs > fetchStartedAtMs) {
+                    if (localTid.isNullOrEmpty()) merged.remove(sid) else merged[sid] = localTid
+                }
+            }
+            var changed = false
+            val toRemove = runningTasks.keys.filter { it !in merged }
+            for (k in toRemove) {
+                runningTasks.remove(k)
+                changed = true
+            }
+            for ((k, v) in merged) {
+                if (runningTasks[k] != v) {
+                    runningTasks[k] = v
+                    changed = true
+                }
+            }
+            if (changed) {
+                unreadCount.intValue = countUnreadSessions(sessions)
+                notifyBubble()
+            }
         }
     }
 
     fun setSessionTask(sessionId: String, taskId: String?) {
         if (sessionId.isEmpty()) return
+        val normalized = taskId?.takeIf { it.isNotEmpty() }
+        runningTaskLocalStamp[sessionId] = normalized to android.os.SystemClock.uptimeMillis()
         onMain {
-            if (taskId.isNullOrEmpty()) runningTasks.remove(sessionId) else runningTasks[sessionId] = taskId
+            val prev = runningTasks[sessionId]
+            if (prev == normalized) return@onMain
+            if (normalized == null) runningTasks.remove(sessionId) else runningTasks[sessionId] = normalized
             unreadCount.intValue = countUnreadSessions(sessions)
             notifyBubble()
         }

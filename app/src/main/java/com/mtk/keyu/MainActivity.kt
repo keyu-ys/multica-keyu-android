@@ -307,16 +307,16 @@ class MainActivity : ComponentActivity() {
         AppState.bumpPackageChange()
         val pausedAt = AppState.lastPausedAtMs
         val bgDurationMs = if (pausedAt > 0L) System.currentTimeMillis() - pausedAt else 0L
-        val fromBackground = bgDurationMs > 1_500L
+        val fromBackground = bgDurationMs > 800L
         if (fromBackground) {
-            // 退后台超过 5 秒即清连接池并重连实时通道，避免后台被系统/NAT 冻结的僵尸连接卡死前台同步或导致 WS 假在线
-            if (bgDurationMs > 5_000L) {
+            // 退后台超过 2.5 秒即清连接池并重连实时通道；0.8s~2.5s 也发一次唤醒信号补拉，消除切换空窗
+            if (bgDurationMs > 2_500L) {
                 Api.resetConnections()
             }
             AppState.resumeTick.intValue++
         }
         if (Api(prefs).loggedIn && !AccessRevocationManager.isCurrentWorkspaceBlocked(prefs)) {
-            RealtimeClient.start(prefs, force = !RealtimeClient.connected.value || bgDurationMs > 5_000L)
+            RealtimeClient.start(prefs, force = !RealtimeClient.connected.value || bgDurationMs > 2_500L)
             val wantNotif = NotifPrefs.isNotifDesired(prefs) || AppState.bubbleRunning.value || prefs.getBoolean("bubble", false)
             val permOk = Build.VERSION.SDK_INT < 33 ||
                 checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED
@@ -665,7 +665,8 @@ fun ChatHome(
     // 已完成两帧测量并锁死最底端像素的会话 ID；切换会话瞬间先置空隐藏正文（0ms），彻底消灭首帧旧滚动位闪现与顶→底跳动
     var listSettledForSession by remember { mutableStateOf("") }
     var reloadTrigger by remember { mutableIntStateOf(0) }
-    var lastLocalSendAtMs by remember(sessionId) { mutableLongStateOf(0L) }
+    var lastLocalSendAtMs by remember { mutableLongStateOf(0L) }
+    var lastLocalSendSid by remember { mutableStateOf("") }
     var hasNewBelow by remember(sessionId) { mutableStateOf(false) }
     var input by remember {
         val initialSid = prefs.getString("current_session", "")!!
@@ -858,23 +859,29 @@ fun ChatHome(
         }
     }
 
-    LaunchedEffect(sessionId, tab, openIssue) {
-        AppState.foregroundSessionId = if (tab == "chat" && openIssue == null) sessionId.ifEmpty { null } else null
+    val appInFg = AppState.appInForegroundState.value
+    val chatActuallyVisible = appInFg && tab == "chat" && openIssue == null &&
+        !drawer.isOpen && drawer.targetValue != DrawerValue.Open && !spaceOpen
+    LaunchedEffect(sessionId, chatActuallyVisible) {
+        AppState.foregroundSessionId = if (chatActuallyVisible) sessionId.ifEmpty { null } else null
     }
     DisposableEffect(Unit) { onDispose { AppState.foregroundSessionId = null } }
 
-    // 回到前台查看当前聊天会话时，自动清除对应悬浮完成提醒、系统通知历史并标记已读
-    val appInFg = AppState.appInForegroundState.value
-    LaunchedEffect(appInFg, sessionId, tab, openIssue) {
-        if (appInFg && tab == "chat" && openIssue == null && sessionId.isNotEmpty()) {
+    // 回到前台且真正看到当前聊天会话时（未被侧栏/活跃浮层遮挡），自动清除提醒并标记已读
+    LaunchedEffect(chatActuallyVisible, sessionId) {
+        if (chatActuallyVisible && sessionId.isNotEmpty()) {
             val curNotice = AppState.completionNotice.value
             if (curNotice != null && curNotice.sessionId == sessionId) {
                 AppState.completionNotice.value = null
                 AppState.notifyBubble()
             }
             Notify.clearConversation(ctx, sessionId = sessionId)
+            val curMeta = sessions.firstOrNull { it.id == sessionId }
+            val wasUnread = curMeta?.unread == true
             AppState.markSessionReadLocally(sessionId)
-            io { api.markRead(sessionId) }
+            if (wasUnread || curMeta == null) {
+                io { api.markRead(sessionId) }
+            }
         }
     }
 
@@ -925,6 +932,8 @@ fun ChatHome(
         liveTaskMsgs = emptyList()
         liveTaskId = ""
         waiting = false
+        lastLocalSendAtMs = 0L
+        lastLocalSendSid = ""
         hasNewBelow = false
         status = ""
         prefs.edit().putString("current_session", "").apply()
@@ -944,22 +953,29 @@ fun ChatHome(
         }
     }
 
-    // 监听 WebSocket 实时事件：聊天消息/任务完成即时刷新，无需等轮询
+    // 监听 WebSocket 实时事件与断线重连：聊天消息/任务完成即时刷新会话列表与运行态，无需等轮询
     LaunchedEffect(sessionId) {
         RealtimeClient.events.collect { ev ->
-            // chat:session_read 只是已读回执（含本机自己 markRead 的回声），只更新角标，绝不触发重新拉取，
-            // 否则「拉取 → 标已读 → 收到已读回执 → 再拉取」会形成每 0.3 秒一次的死循环
-            val hitChat = (ev.type.startsWith("chat:") && ev.type != "chat:session_read") || ev.type.startsWith("task:")
+            // chat:session_read 只是已读回执（含本机自己 markRead 的回声），绝不触发重新拉取防死循环
+            val isReconnect = ev.type == "ws:reconnected"
+            val hitChat = isReconnect ||
+                (ev.type.startsWith("chat:") && ev.type != "chat:session_read") ||
+                ev.type.startsWith("task:")
             if (hitChat && (ev.sessionId.isEmpty() || ev.sessionId == sessionId)) {
                 wsChatTick++
             }
-            if (ev.type.startsWith("chat:session") || ev.type == "chat:done") {
+            if (isReconnect || ev.type.startsWith("chat:session") || ev.type == "chat:done" ||
+                ev.type == "task:completed" || ev.type == "task:failed" || ev.type == "task:cancelled"
+            ) {
                 launch {
-                    io { api.sessions() }.onSuccess { list ->
+                    val sRes = async(Dispatchers.IO) { runCatching { api.sessions() } }
+                    val pJob = launch(Dispatchers.IO) { api.pendingTasks() }
+                    sRes.await().onSuccess { list ->
                         LocalStore.saveSessions(scopeKey, list)
                         AppState.recomputeUnreadCount(list)
                         reconcileActiveSession(list)
                     }
+                    pJob.join()
                 }
             }
         }
@@ -1058,6 +1074,8 @@ fun ChatHome(
             liveTaskMsgs = emptyList()
             liveTaskId = ""
             waiting = pendingTaskId != null
+            lastLocalSendAtMs = 0L
+            lastLocalSendSid = ""
             hasNewBelow = false
         }
         status = ""
@@ -1101,6 +1119,8 @@ fun ChatHome(
         liveTaskMsgs = emptyList()
         liveTaskId = ""
         waiting = false
+        lastLocalSendAtMs = 0L
+        lastLocalSendSid = ""
         hasNewBelow = false
         status = ""
         prefs.edit().putString("current_session", "").apply()
@@ -1151,6 +1171,8 @@ fun ChatHome(
         liveTaskMsgs = emptyList()
         liveTaskId = ""
         waiting = false
+        lastLocalSendAtMs = 0L
+        lastLocalSendSid = ""
         hasNewBelow = false
         status = ""
         prefs.edit()
@@ -1182,6 +1204,7 @@ fun ChatHome(
                     liveTaskId = ""
                     waiting = false
                     lastLocalSendAtMs = 0L
+                    lastLocalSendSid = ""
                     AppState.setSessionTask(sid, null)
                     AppState.workingStatus.value = null
                     if (!res.restoredText.isNullOrBlank() && input.isBlank()) {
@@ -1329,6 +1352,7 @@ fun ChatHome(
         fun prefetchUnreadSessions(list: List<Session>) {
             val targets = list.filter { s ->
                 s.unread && s.id != sessionId && s.updatedAt.isNotEmpty() &&
+                    !AppState.runningTasks.containsKey(s.id) &&
                     !AppState.isSessionPrefetchedAt(scopeKey, s.id, s.updatedAt)
             }.take(4)
             targets.forEach { target ->
@@ -1349,16 +1373,20 @@ fun ChatHome(
             prefetchUnreadSessions(sessions)
         }
         while (sessionSwitcherOpen) {
-            io {
+            val res = io {
                 val s = api.sessions()
                 LocalStore.saveSessions(scopeKey, s)
                 api.pendingTasks()
                 s
-            }.onSuccess { list ->
+            }
+            res.onSuccess { list ->
                 AppState.recomputeUnreadCount(list)
                 reconcileActiveSession(list)
                 prefetchUnreadSessions(list)
-            }.onFailure(::fail)
+            }.onFailure { e ->
+                // 抽屉后台轮询不覆写聊天页顶部错误提示，仅透传鉴权/撤权异常
+                if (e is AuthExpired || e is WorkspaceAccessRevoked) fail(e)
+            }
             AppState.foregroundPause(3000)
         }
     }
@@ -1375,30 +1403,36 @@ fun ChatHome(
         }
     }
 
-    // 从后台回来：立即刷新会话列表与未读角标（后台期间实时通道已断，可能漏了事件）
+    // 从后台回来：同时刷新会话列表、运行态与未读角标（后台期间可能已结束任务或漏了事件）
     val resumeTick = AppState.resumeTick.intValue
     LaunchedEffect(resumeTick) {
         if (resumeTick == 0) return@LaunchedEffect
-        io { api.sessions() }.onSuccess { list ->
+        val sDef = async(Dispatchers.IO) { runCatching { api.sessions() } }
+        val pJob = launch(Dispatchers.IO) { api.pendingTasks() }
+        sDef.await().onSuccess { list ->
             LocalStore.saveSessions(scopeKey, list)
             AppState.recomputeUnreadCount(list)
             reconcileActiveSession(list)
         }
+        pJob.join()
     }
 
-    // 判断 pendingTask 是否已被最新消息列表中的助手回复实质完结（除精准匹配 taskId 外，兼容未回填 task_id 的已落地回复）
+    // 判断 pendingTask 是否已被最新消息列表中的助手回复实质完结（除精准匹配 taskId 外，兼容未回填 task_id 及残留已覆盖排队项）
     fun isPendingAlreadyPersisted(p: PendingTask?, list: List<Msg>): Boolean {
         if (p == null) return false
         if (list.any { it.role == "assistant" && !it.isWakeupRow && it.taskId == p.taskId }) return true
-        if (p.queuedTasks.isNotEmpty()) return false
         val lastReal = list.lastOrNull { !it.isWakeupRow } ?: return false
         if (lastReal.role != "assistant" || !lastReal.taskId.isNullOrEmpty()) return false
         val pMs = parseIsoMs(p.createdAt)
         val mMs = parseIsoMs(lastReal.createdAt)
-        return pMs > 0L && mMs >= pMs + 500L
+        if (pMs <= 0L || mMs < pMs + 500L) return false
+        return p.queuedTasks.all { q ->
+            val qMs = parseIsoMs(q.createdAt)
+            qMs in 1L..mMs
+        }
     }
 
-    // 当前会话消息（并发首屏、拆解阻塞、不因 WS/resume 取消正常首屏请求，但切回时自动打断超 4s 的僵尸请求）
+    // 当前会话消息（并发首屏、拆解阻塞、不因 WS/resume 取消正常首屏请求，但切回时自动打断超 4s 的僵尸在途请求）
     val chatSyncWake = remember { Channel<Unit>(Channel.CONFLATED) }
     val loadingThinkingIds = remember { java.util.Collections.synchronizedSet(HashSet<String>()) }
     val attemptedPreToolIds = remember { java.util.Collections.synchronizedSet(HashSet<String>()) }
@@ -1408,7 +1442,7 @@ fun ChatHome(
         if (resumeTick > 0) {
             val startedAt = chatSyncInFlightAtMs
             if (startedAt > 0L && SystemClock.uptimeMillis() - startedAt > 4_000L) {
-                Api.resetConnections()
+                Api.resetConnections(cancelInFlight = true)
                 reloadTrigger++
             } else {
                 chatSyncWake.trySend(Unit)
@@ -1422,6 +1456,7 @@ fun ChatHome(
         val loadKey = "$sessionId#$reloadTrigger"
         var firstLoad = loadKey != chatLoadedKey
         var lastVisibleTailId = msgs.lastOrNull()?.id.orEmpty()
+        var syncFailStreak = 0
         try {
         while (sessionId.isNotEmpty()) {
             chatSyncWake.tryReceive()
@@ -1433,6 +1468,7 @@ fun ChatHome(
             val pageRes = msgDeferred.await()
             if (pageRes.isFailure) {
                 pendingDeferred.cancel()
+                syncFailStreak++
                 val e = pageRes.exceptionOrNull() ?: IllegalStateException("加载失败")
                 loadingSession = false
                 if (activeSid == sessionId) {
@@ -1444,6 +1480,7 @@ fun ChatHome(
                 pendingDeferred.cancel()
                 break
             } else {
+                syncFailStreak = 0
                 val page = pageRes.getOrThrow()
                 val wasBottom = isAtBottom
                 val prevCount = msgs.size
@@ -1472,14 +1509,15 @@ fun ChatHome(
                     nextOlderId = page.nextId
                 }
 
+                val sessUpd = sessions.firstOrNull { it.id == activeSid }?.updatedAt.orEmpty()
+                val tailIso = merged.lastOrNull { !it.isWakeupRow }?.createdAt.orEmpty()
+                val hotStamp = if (tailIso > sessUpd) tailIso else sessUpd
                 if (merged != msgs) {
                     msgs = merged
-                    val sessUpd = sessions.firstOrNull { it.id == activeSid }?.updatedAt.orEmpty()
-                    AppState.putHotMessages(scopeKey, activeSid, merged, sessUpd)
+                    AppState.putHotMessages(scopeKey, activeSid, merged, hotStamp)
                     launch(Dispatchers.IO) { LocalStore.upsertChatMessages(scopeKey, activeSid, page.messages) }
                 } else if (page.messages.isNotEmpty()) {
-                    val sessUpd = sessions.firstOrNull { it.id == activeSid }?.updatedAt.orEmpty()
-                    AppState.putHotMessages(scopeKey, activeSid, merged, sessUpd)
+                    AppState.putHotMessages(scopeKey, activeSid, merged, hotStamp)
                 }
                 if (pendingLocalMsg != null && merged.any { it.role == "user" && it.content.trim() == pendingLocalMsg?.content?.trim() }) {
                     pendingLocalMsg = null
@@ -1492,7 +1530,7 @@ fun ChatHome(
                     pendingTask = activeFast
                     pendingTaskId = activeFast?.taskId
                     AppState.setSessionTask(activeSid, activeFast?.taskId)
-                    val inSendGrace = (System.currentTimeMillis() - lastLocalSendAtMs) < 6_000L
+                    val inSendGrace = lastLocalSendSid == activeSid && (System.currentTimeMillis() - lastLocalSendAtMs) < 6_000L
                     waiting = activeFast != null || (inSendGrace && merged.lastOrNull()?.role == "user" && !stopping)
                 }
 
@@ -1526,7 +1564,7 @@ fun ChatHome(
                 pendingTask = activePending
                 pendingTaskId = activePending?.taskId
                 AppState.setSessionTask(activeSid, activePending?.taskId)
-                val inSendGrace = (System.currentTimeMillis() - lastLocalSendAtMs) < 6_000L
+                val inSendGrace = lastLocalSendSid == activeSid && (System.currentTimeMillis() - lastLocalSendAtMs) < 6_000L
                 waiting = activePending != null || (inSendGrace && merged.lastOrNull()?.role == "user" && !stopping)
 
                 if (activePending != null) {
@@ -1668,7 +1706,8 @@ fun ChatHome(
                 }
 
                 val liveGrew = liveTaskMsgs.size > prevLiveCount
-                val viewingThisChat = AppState.appInForeground && tab == "chat" && openIssue == null
+                val viewingThisChat = AppState.appInForeground && tab == "chat" && openIssue == null &&
+                    !drawer.isOpen && drawer.targetValue != DrawerValue.Open && !spaceOpen
                 if (viewingThisChat && merged.isNotEmpty()) {
                     AppState.markSessionReadLocally(activeSid)
                     // 切入新会话时 L798 已发 markRead；仅在停留当前会话新消息到达或同会话重载增补时发，消除重复请求
@@ -1731,6 +1770,7 @@ fun ChatHome(
             }
             chatSyncInFlightAtMs = 0L
             val nextDelay = when {
+                syncFailStreak >= 2 -> (1400L * syncFailStreak).coerceAtMost(5_000L)
                 waiting -> 1400L
                 RealtimeClient.connected.value -> 25_000L
                 else -> 8000L
@@ -1782,7 +1822,7 @@ fun ChatHome(
     var bgInboxTick by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) {
         RealtimeClient.events.collect { ev ->
-            if ((ev.type.startsWith("inbox:") || ev.type.startsWith("reaction:") || ev.type.startsWith("issue_reaction:")) &&
+            if ((ev.type == "ws:reconnected" || ev.type.startsWith("inbox:") || ev.type.startsWith("reaction:") || ev.type.startsWith("issue_reaction:")) &&
                 tab != "work" && openIssue == null
             ) {
                 bgInboxTick++
@@ -1893,7 +1933,21 @@ fun ChatHome(
 
                     Spacer(Modifier.height(4.dp))
 
-                    LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 8.dp)) {
+                    val drawerListState = rememberLazyListState()
+                    val drawerTopSessionId = sessions.firstOrNull()?.id.orEmpty()
+                    LaunchedEffect(drawer.isOpen) {
+                        if (drawer.isOpen) drawerListState.scrollToItem(0)
+                    }
+                    // 抽屉打开期间若有新会话/新回复顶到首位且用户停留在顶部，自动跟顶防锚点拽偏藏住最新消息
+                    LaunchedEffect(drawer.isOpen, drawerTopSessionId) {
+                        if (drawer.isOpen && drawerTopSessionId.isNotEmpty() &&
+                            drawerListState.firstVisibleItemIndex <= 1 && !drawerListState.isScrollInProgress
+                        ) {
+                            drawerListState.scrollToItem(0)
+                        }
+                    }
+
+                    LazyColumn(state = drawerListState, modifier = Modifier.weight(1f), contentPadding = PaddingValues(bottom = 8.dp)) {
                         items(sessions, key = { it.id }) { s ->
                             val aObj = agents.firstOrNull { it.id == s.agentId }
                             val name = aObj?.name ?: ""
@@ -1957,15 +2011,7 @@ fun ChatHome(
                                         )
                                         if (isTyping) {
                                             Spacer(Modifier.width(8.dp))
-                                            MiniIndigoSpinner(11.dp)
-                                            Spacer(Modifier.width(5.dp))
-                                            Text(
-                                                "正在输入…",
-                                                fontSize = 12.sp,
-                                                color = Brand.Navy,
-                                                fontWeight = FontWeight.Medium,
-                                                maxLines = 1
-                                            )
+                                            MiniIndigoSpinner(12.dp)
                                         } else if (s.unread) {
                                             Spacer(Modifier.width(8.dp))
                                             Box(
@@ -3080,6 +3126,7 @@ fun ChatHome(
                         sending = true
                         status = ""
                         lastLocalSendAtMs = System.currentTimeMillis()
+                        lastLocalSendSid = sessionId
                         if (!wasWaiting) {
                             pendingLocalMsg = Msg(
                                 id = "local_${System.currentTimeMillis()}",
@@ -3149,6 +3196,7 @@ fun ChatHome(
                                     // 若发送期间用户已切去别的智能体或会话，不抢回前台焦点
                                     if (agentId != targetAgentId || sessionId != startSid) return@onSuccess
                                     lastLocalSendAtMs = System.currentTimeMillis()
+                                    lastLocalSendSid = sid
                                     waiting = true
                                     AppState.rememberAgentSession(prefs, targetAgentId, sid)
                                     if (sid != sessionId) {
@@ -3166,21 +3214,27 @@ fun ChatHome(
                                         }
                                         sessionId = sid
                                     } else {
-                                        io { api.messages(sid) to api.pendingTask(sid) }.onSuccess { (m, p) ->
-                                            if (sessionId != sid) return@onSuccess
-                                            pendingLocalMsg = null
-                                            pendingLocalQueued = null
-                                            val mergedM = mergeChatMessages(msgs, m)
-                                            msgs = mergedM
-                                            val sessUpd = sessions.firstOrNull { it.id == sid }?.updatedAt.orEmpty()
-                                            AppState.putHotMessages(scopeKey, sid, mergedM, sessUpd)
-                                            launch(Dispatchers.IO) { LocalStore.upsertChatMessages(scopeKey, sid, m) }
-                                            val activeP = if (isPendingAlreadyPersisted(p, mergedM)) null else p
-                                            pendingTask = activeP
-                                            pendingTaskId = activeP?.taskId
-                                            AppState.setSessionTask(sid, activeP?.taskId)
-                                            val inGrace = (System.currentTimeMillis() - lastLocalSendAtMs) < 6_000L
-                                            waiting = activeP != null || (inGrace && mergedM.lastOrNull()?.role == "user" && !stopping)
+                                        coroutineScope {
+                                            val mDef = async(Dispatchers.IO) { runCatching { api.messages(sid) } }
+                                            val pDef = async(Dispatchers.IO) { runCatching { api.pendingTask(sid) } }
+                                            val m = mDef.await().getOrNull()
+                                            val p = pDef.await().getOrNull()
+                                            if (m != null && sessionId == sid) {
+                                                pendingLocalMsg = null
+                                                pendingLocalQueued = null
+                                                val mergedM = mergeChatMessages(msgs, m)
+                                                msgs = mergedM
+                                                val sessUpd = sessions.firstOrNull { it.id == sid }?.updatedAt.orEmpty()
+                                                val tailIso = mergedM.lastOrNull { !it.isWakeupRow }?.createdAt.orEmpty()
+                                                AppState.putHotMessages(scopeKey, sid, mergedM, if (tailIso > sessUpd) tailIso else sessUpd)
+                                                launch(Dispatchers.IO) { LocalStore.upsertChatMessages(scopeKey, sid, m) }
+                                                val activeP = if (isPendingAlreadyPersisted(p, mergedM)) null else p
+                                                pendingTask = activeP
+                                                pendingTaskId = activeP?.taskId
+                                                AppState.setSessionTask(sid, activeP?.taskId)
+                                                val inGrace = lastLocalSendSid == sid && (System.currentTimeMillis() - lastLocalSendAtMs) < 6_000L
+                                                waiting = activeP != null || (inGrace && mergedM.lastOrNull()?.role == "user" && !stopping)
+                                            }
                                         }
                                         // 立即唤醒主同步循环，切入 1.4s 快轮询，绝不困在发消息前的 25s 空闲休眠里
                                         chatSyncWake.trySend(Unit)

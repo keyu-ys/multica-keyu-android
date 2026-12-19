@@ -120,6 +120,7 @@ object Notify {
     fun cleanSummary(raw: String, hasApk: Boolean, imageCount: Int): String {
         val stripped = raw
             .replace(Regex("```[\\s\\S]*?```"), " [代码] ")
+            .replace(Regex("!file\\[[^\\]]*]\\([^)]*\\)"), "")
             .replace(Regex("!\\[[^\\]]*]\\([^)]*\\)"), "")
             .replace(Regex("\\[([^\\]]+)]\\([^)]*\\)"), "$1")
             .replace(Regex("(?m)^#{1,6}\\s+"), "")
@@ -247,10 +248,12 @@ object Notify {
             }
         } else {
             val style = NotificationCompat.MessagingStyle(mePerson)
-            if (!conversationTitle.isNullOrBlank() && conversationTitle != fallbackTitle) {
+            val isGroupIssue = singleSubText == "工作"
+            if (isGroupIssue && !conversationTitle.isNullOrBlank() && conversationTitle != fallbackTitle) {
                 style.setConversationTitle(conversationTitle)
                 style.setGroupConversation(true)
             } else {
+                // 单聊智能体会话不设 groupTitle，防止系统把截断的长提问顶在智能体名字前面
                 style.setGroupConversation(false)
             }
             for (line in lines) {
