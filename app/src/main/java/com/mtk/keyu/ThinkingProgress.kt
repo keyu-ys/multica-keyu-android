@@ -3,7 +3,6 @@ package com.mtk.keyu
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -28,13 +27,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -56,6 +59,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -914,6 +918,17 @@ private fun extractThinkingNodesFromCoalesced(
     val createdTargets = linkedSetOf<String>()
     var lastEditNodeIdx = -1
 
+    fun nodePhaseGroupKey(title: String): String {
+        val t = title.trim()
+        return when {
+            t.contains("编译") || t.contains("打包") || t.contains("构建") -> "build"
+            t.contains("测试") || t.contains("检查门禁") || t.contains("验证") -> "verify"
+            t.contains("安装") || t.contains("装机") -> "install"
+            t.contains("子任务") -> "subagent"
+            else -> t
+        }
+    }
+
     fun pushNode(node: ThinkingNode, replaceIdx: Int = -1): Int {
         val t = node.title.trim()
         if (t.length < 2) return -1
@@ -922,8 +937,18 @@ private fun extractThinkingNodesFromCoalesced(
             return replaceIdx
         }
         if (result.lastOrNull()?.title == t) return result.lastIndex
-        // 避免同类非旁白短词在近 3 步内来回乒乓
-        if (!node.isThinking && result.takeLast(3).any { it.title == t }) return -1
+        // 避免同类非旁白短词在近几步内重复或来回乒乓（如「编译打包」与「等编译打包结果」）
+        if (!node.isThinking) {
+            val gKey = nodePhaseGroupKey(t)
+            val prev = result.lastOrNull()
+            if (prev != null && !prev.isThinking && nodePhaseGroupKey(prev.title) == gKey) {
+                result[result.lastIndex] = node.copy(title = t)
+                return result.lastIndex
+            }
+            if (result.takeLast(4).any { !it.isThinking && (it.title == t || nodePhaseGroupKey(it.title) == gKey) }) {
+                return -1
+            }
+        }
         result.add(node.copy(title = t))
         return result.lastIndex
     }
@@ -1068,7 +1093,19 @@ internal fun liveStepHeadline(digest: LiveThinkingDigest): String {
     }
 }
 
-/** 对话区运行中视图：无框素纸轻轨（默认露出 1 行浅灰上一步 + 当前步，可点开看全部重点）。 */
+private fun thinkingPhaseGroupKey(title: String): String {
+    val t = title.trim()
+    return when {
+        t.contains("编译") || t.contains("打包") || t.contains("构建") -> "build"
+        t.contains("测试") || t.contains("检查门禁") || t.contains("验证") -> "verify"
+        t.contains("安装") || t.contains("装机") -> "install"
+        t.contains("子任务") -> "subagent"
+        else -> t
+    }
+}
+
+/** 对话区运行中视图：清爽单行进度条；点开从底部滑出统一半屏抽屉，聊天流纹丝不动。 */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LiveThinkingBlock(
     pendingTask: PendingTask?,
@@ -1142,11 +1179,15 @@ fun LiveThinkingBlock(
     val liveSpeedActive = digest.liveTokPerSec != null && !digest.isStatic && !isCalmWait && silenceSec <= 2L
     var smoothedTps by remember(pendingTask?.taskId) { mutableIntStateOf(0) }
     LaunchedEffect(digest.liveTokPerSec, liveSpeedActive) {
-        val raw = digest.liveTokPerSec
-        smoothedTps = when {
-            !liveSpeedActive || raw == null -> 0
-            smoothedTps <= 0 -> raw
-            else -> kotlin.math.round(smoothedTps * 0.6 + raw * 0.4).toInt()
+        if (!liveSpeedActive) {
+            smoothedTps = 0
+        } else {
+            val raw = digest.liveTokPerSec ?: 0
+            smoothedTps = when {
+                raw <= 0 -> 0
+                smoothedTps <= 0 -> raw
+                else -> kotlin.math.round(smoothedTps * 0.6 + raw * 0.4).toInt()
+            }
         }
     }
     val label = when {
@@ -1159,19 +1200,9 @@ fun LiveThinkingBlock(
         else -> liveStageLabel
     }
 
-    // 紧邻当前步之前的 1 条已完成重点：让用户一眼看出「刚刚做了什么 → 现在在做什么」
-    val prevStepTitle = remember(visibleNodes, label) {
-        val last = visibleNodes.lastOrNull()?.title
-        val candidate = if (visibleNodes.isNotEmpty() && last != label) {
-            last
-        } else if (visibleNodes.size >= 2) {
-            visibleNodes[visibleNodes.size - 2].title
-        } else null
-        candidate?.takeIf { it.isNotBlank() && it != label }
-    }
-
-    var expanded by remember(pendingTask?.taskId) { mutableStateOf(false) }
-    val canExpand = visibleNodes.size >= 2 || (visibleNodes.size == 1 && visibleNodes[0].detail.isNotEmpty())
+    val view = LocalView.current
+    var sheetOpen by remember(pendingTask?.taskId) { mutableStateOf(false) }
+    val canOpenSheet = visibleNodes.isNotEmpty() || digest.hasEvents
 
     val spinAngle by pulse.animateFloat(
         initialValue = 0f,
@@ -1187,236 +1218,97 @@ fun LiveThinkingBlock(
         label = "textShimmer"
     )
 
-    val avatarLead = if (leadingAvatar != null) 27.dp else 0.dp
-
     Column(
         Modifier
             .fillMaxWidth()
             .padding(vertical = 2.dp)
-            .animateContentSize(animationSpec = tween(220, easing = FastOutSlowInEasing))
     ) {
-        if (!expanded) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .pressOutset(6.dp, 3.dp, RoundedCornerShape(9.dp), enabled = canExpand) { expanded = true }
-                    .padding(horizontal = 2.dp, vertical = 2.dp)
-            ) {
-                // 轻轨上行：仅保留紧邻的 1 条浅灰已完成重点，配 1dp 竖发丝直连下方微环
-                if (prevStepTitle != null) {
-                    Row(
-                        Modifier.fillMaxWidth().height(IntrinsicSize.Min),
-                        verticalAlignment = Alignment.Top
-                    ) {
-                        if (leadingAvatar != null) {
-                            Spacer(Modifier.width(avatarLead))
-                        }
-                        Column(
-                            Modifier.width(14.dp).fillMaxHeight(),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Spacer(Modifier.height(6.dp))
-                            Box(
-                                Modifier
-                                    .size(4.5.dp)
-                                    .background(Color(0xFFB4BAC9), CircleShape)
-                            )
-                            Box(
-                                Modifier
-                                    .padding(top = 3.dp, bottom = 1.dp)
-                                    .width(1.dp)
-                                    .weight(1f)
-                                    .heightIn(min = 10.dp)
-                                    .background(Color(0xFFE3E7F1))
-                            )
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        AnimatedContent(
-                            targetState = prevStepTitle,
-                            transitionSpec = {
-                                (fadeIn(tween(240)) + slideInVertically(tween(240)) { it / 2 }) togetherWith
-                                    (fadeOut(tween(160)) + slideOutVertically(tween(160)) { -it / 2 })
-                            },
-                            modifier = Modifier.weight(1f).padding(bottom = 5.dp).clipToBounds(),
-                            label = "prevStep"
-                        ) { text ->
-                            Text(
-                                text = text,
-                                fontSize = 12.sp,
-                                lineHeight = 16.5.sp,
-                                color = Brand.Muted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
+        // 平时始终保持干净清爽的单行进度（无上行小灰点与半截竖线）
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .pressOutset(6.dp, 3.dp, RoundedCornerShape(9.dp), enabled = canOpenSheet) {
+                    view.tickHaptic()
+                    sheetOpen = true
                 }
-
-                // 轻轨下行：当前正在推进 / 等待外部的实时状态
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (leadingAvatar != null) {
-                        leadingAvatar()
-                    }
-                    LiveStatusRing(
-                        spinAngle = spinAngle,
-                        isStatic = digest.isStatic,
-                        isCalm = isCalmWait
-                    )
-                    AnimatedContent(
-                        targetState = label,
-                        transitionSpec = {
-                            ((slideInVertically(tween(260)) { it } + fadeIn(tween(260))) togetherWith
-                                (slideOutVertically(tween(200)) { -it } + fadeOut(tween(150))))
-                                .using(SizeTransform(clip = true))
-                        },
-                        modifier = Modifier.weight(1f, fill = false).clipToBounds(),
-                        label = "liveStage"
-                    ) { text ->
-                        val textStyle = if (digest.isStatic || isCalmWait) {
-                            TextStyle(
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = Brand.Muted
-                            )
-                        } else {
-                            TextStyle(
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                brush = Brush.linearGradient(
-                                    colors = listOf(
-                                        Color(0xFF727887),
-                                        Brand.Navy,
-                                        Color(0xFF7E94DC),
-                                        Color(0xFF727887)
-                                    ),
-                                    start = Offset(shimmerShift - 64f * density, 0f),
-                                    end = Offset(shimmerShift + 64f * density, 14f * density)
-                                )
-                            )
-                        }
-                        Text(
-                            text = text,
-                            style = textStyle,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    AnimatedVisibility(
-                        visible = liveSpeedActive && smoothedTps > 0,
-                        enter = fadeIn(tween(180)),
-                        exit = fadeOut(tween(180))
-                    ) {
-                        Text(
-                            "· 约 $smoothedTps tok/s",
-                            style = TextStyle(
-                                fontSize = 12.sp,
-                                color = Brand.IndigoSoft,
-                                fontWeight = FontWeight.Medium,
-                                fontFeatureSettings = "tnum"
-                            ),
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                    if (elapsedSec > 0) {
-                        Text(
-                            "· ${formatDurationSec(elapsedSec)}",
-                            style = TextStyle(fontSize = 12.sp, color = Brand.Subtle, fontFeatureSettings = "tnum"),
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                    if (canExpand) {
-                        AppIcons.ChevronRight(Brand.Subtle, 13.dp)
-                    }
-                }
+                .padding(horizontal = 2.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (leadingAvatar != null) {
+                leadingAvatar()
             }
-        } else {
-            // 展开态：顶栏收起触发 + 完整无框重点时间轨
-            val headerSummary = when (livePhaseKind) {
-                ThinkingPhaseKind.WAITING_EXT -> liveStageLabel
-                ThinkingPhaseKind.SILENT_WAIT -> "等模型返回下一步"
-                ThinkingPhaseKind.WRAPPING_UP -> "正在整理回复"
-                else -> "推进中 · ${visibleNodes.size} 步"
-            }
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .pressOutset(6.dp, 3.dp, RoundedCornerShape(9.dp)) { expanded = false }
-                    .padding(vertical = 3.dp, horizontal = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (leadingAvatar != null) {
-                    leadingAvatar()
-                }
-                LiveStatusRing(
-                    spinAngle = spinAngle,
-                    isStatic = digest.isStatic,
-                    isCalm = isCalmWait
-                )
-                Text(
-                    text = headerSummary,
-                    style = TextStyle(
-                        fontSize = 13.sp,
+            LiveStatusRing(
+                spinAngle = spinAngle,
+                isStatic = digest.isStatic,
+                isCalm = isCalmWait
+            )
+            AnimatedContent(
+                targetState = label,
+                transitionSpec = {
+                    ((slideInVertically(tween(260)) { it } + fadeIn(tween(260))) togetherWith
+                        (slideOutVertically(tween(200)) { -it } + fadeOut(tween(150))))
+                        .using(SizeTransform(clip = true))
+                },
+                modifier = Modifier.weight(1f, fill = false).clipToBounds(),
+                label = "liveStage"
+            ) { text ->
+                val textStyle = if (digest.isStatic || isCalmWait) {
+                    TextStyle(
+                        fontSize = 13.5.sp,
                         fontWeight = FontWeight.Medium,
-                        color = if (isCalmWait) Brand.Muted else Brand.InkSoft,
+                        color = Brand.Muted
+                    )
+                } else {
+                    TextStyle(
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        brush = Brush.linearGradient(
+                            colors = listOf(
+                                Color(0xFF727887),
+                                Brand.Navy,
+                                Color(0xFF7E94DC),
+                                Color(0xFF727887)
+                            ),
+                            start = Offset(shimmerShift - 64f * density, 0f),
+                            end = Offset(shimmerShift + 64f * density, 14f * density)
+                        )
+                    )
+                }
+                Text(
+                    text = text,
+                    style = textStyle,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            AnimatedVisibility(
+                visible = liveSpeedActive && smoothedTps > 0,
+                enter = fadeIn(tween(180)),
+                exit = fadeOut(tween(180))
+            ) {
+                Text(
+                    "· 约 $smoothedTps tok/s",
+                    style = TextStyle(
+                        fontSize = 12.sp,
+                        color = Brand.IndigoSoft,
+                        fontWeight = FontWeight.Medium,
                         fontFeatureSettings = "tnum"
                     ),
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
+                    softWrap = false
                 )
-                AnimatedVisibility(
-                    visible = liveSpeedActive && smoothedTps > 0,
-                    enter = fadeIn(tween(180)),
-                    exit = fadeOut(tween(180))
-                ) {
-                    Text(
-                        "· 约 $smoothedTps tok/s",
-                        style = TextStyle(
-                            fontSize = 12.sp,
-                            color = Brand.IndigoSoft,
-                            fontWeight = FontWeight.Medium,
-                            fontFeatureSettings = "tnum"
-                        ),
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-                if (elapsedSec > 0) {
-                    Text(
-                        "· ${formatDurationSec(elapsedSec)}",
-                        style = TextStyle(fontSize = 12.sp, color = Brand.Subtle, fontFeatureSettings = "tnum"),
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-                Box(Modifier.rotate(90f)) {
-                    AppIcons.ChevronRight(Brand.Subtle, 13.dp)
-                }
             }
-
-            Box(Modifier.padding(start = avatarLead, top = 6.dp)) {
-                val railNodes = remember(visibleNodes, livePhaseKind, liveStageLabel) {
-                    val tailDistinct = liveStageLabel.isNotBlank() &&
-                        visibleNodes.lastOrNull()?.title != liveStageLabel &&
-                        (livePhaseKind == ThinkingPhaseKind.WAITING_EXT ||
-                            livePhaseKind == ThinkingPhaseKind.SILENT_WAIT ||
-                            livePhaseKind == ThinkingPhaseKind.WRAPPING_UP)
-                    if (tailDistinct) visibleNodes + ThinkingNode(liveStageLabel, isThinking = false)
-                    else visibleNodes
-                }
-                ThinkingMilestoneRail(
-                    nodes = railNodes,
-                    isLive = true,
-                    activeDotAlpha = if (isCalmWait) 0.55f + 0.35f * dotAlpha else dotAlpha,
-                    maxVisibleLive = 6
+            if (elapsedSec > 0) {
+                Text(
+                    "· ${formatDurationSec(elapsedSec)}",
+                    style = TextStyle(fontSize = 12.sp, color = Brand.Subtle, fontFeatureSettings = "tnum"),
+                    maxLines = 1,
+                    softWrap = false
                 )
+            }
+            if (canOpenSheet) {
+                AppIcons.ChevronRight(Brand.Subtle, 13.dp)
             }
         }
 
@@ -1436,6 +1328,74 @@ fun LiveThinkingBlock(
                     .padding(start = if (leadingAvatar != null) 27.dp else 22.dp, top = 6.dp, end = 4.dp)
             )
         }
+    }
+
+    if (sheetOpen) {
+        val sheetNodes = remember(visibleNodes, label) {
+            val labelGroup = thinkingPhaseGroupKey(label)
+            val trimmed = visibleNodes.toMutableList()
+            while (trimmed.isNotEmpty()) {
+                val last = trimmed.last()
+                val sameAsLive = last.title == label || (!last.isThinking && thinkingPhaseGroupKey(last.title) == labelGroup)
+                if (sameAsLive) trimmed.removeAt(trimmed.lastIndex) else break
+            }
+            trimmed
+        }
+        ThinkingProcessSheet(
+            title = "思考与推进",
+            onDismiss = { sheetOpen = false },
+            headerContent = {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFFF6F8FD), RoundedCornerShape(12.dp))
+                        .border(0.75.dp, Color(0xFFE5EBF7), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    LiveStatusRing(
+                        spinAngle = spinAngle,
+                        isStatic = digest.isStatic,
+                        isCalm = isCalmWait
+                    )
+                    Text(
+                        text = label,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Brand.Ink,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (liveSpeedActive && smoothedTps > 0) {
+                        Text(
+                            "约 $smoothedTps tok/s",
+                            style = TextStyle(
+                                fontSize = 11.5.sp,
+                                color = Brand.IndigoSoft,
+                                fontWeight = FontWeight.Medium,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    if (elapsedSec > 0) {
+                        Text(
+                            formatDurationSec(elapsedSec),
+                            style = TextStyle(fontSize = 12.sp, color = Brand.Muted, fontFeatureSettings = "tnum"),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            },
+            nodes = sheetNodes,
+            isLive = true,
+            activeDotAlpha = if (isCalmWait) 0.55f + 0.35f * dotAlpha else dotAlpha,
+            emptyHint = "正在等待首批进展…",
+        )
     }
 }
 
@@ -1485,7 +1445,8 @@ private fun LiveStatusRing(
     }
 }
 
-/** 已完成回复上方的极简可折叠思考节点条（默认收起成一行；展开后可选展示耗时三段拆解）。 */
+/** 已完成回复上方的极简单行摘要条；点开从底部滑出统一半屏抽屉，聊天流完全不跳动。 */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettledThinkingSummary(
     nodes: List<ThinkingNode>,
@@ -1497,63 +1458,134 @@ fun SettledThinkingSummary(
     val validSpeed = tokPerSec?.takeIf { it > 0 } ?: breakdown?.tokPerSec?.takeIf { it > 0 }
     if (nodes.isEmpty() && validSpeed == null && breakdown == null) return
     val expandable = nodes.isNotEmpty() || breakdown != null
-    var expanded by remember(nodes.size, breakdown != null) { mutableStateOf(false) }
+    val view = LocalView.current
+    var sheetOpen by remember(nodes.size, breakdown != null) { mutableStateOf(false) }
 
-    Column(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
-        Row(
-            Modifier
-                .pressOutset(6.dp, 3.dp, RoundedCornerShape(9.dp), enabled = expandable) { expanded = !expanded }
-                .padding(vertical = 3.dp, horizontal = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            val label = buildString {
-                if (elapsedMs != null && elapsedMs >= 1000L) {
-                    append("已思考 ${formatDurationSec(elapsedMs / 1000L)}")
-                } else if (nodes.isNotEmpty()) {
-                    append("思考过程")
-                }
-                if (nodes.isNotEmpty()) {
-                    append(" · ${nodes.size} 步")
-                }
-                if (validSpeed != null) {
-                    if (isNotEmpty()) append(" · ")
-                    append("约 $validSpeed tok/s")
-                }
+    val label = buildString {
+        if (elapsedMs != null && elapsedMs >= 1000L) {
+            append("已思考 ${formatDurationSec(elapsedMs / 1000L)}")
+        } else if (nodes.isNotEmpty()) {
+            append("思考过程")
+        }
+        if (nodes.isNotEmpty()) {
+            append(" · ${nodes.size} 步")
+        }
+        if (validSpeed != null) {
+            if (isNotEmpty()) append(" · ")
+            append("约 $validSpeed tok/s")
+        }
+    }
+
+    Row(
+        Modifier
+            .padding(bottom = 8.dp)
+            .pressOutset(6.dp, 3.dp, RoundedCornerShape(9.dp), enabled = expandable) {
+                view.tickHaptic()
+                sheetOpen = true
             }
-            Text(
-                label,
-                style = TextStyle(fontSize = 12.sp, color = Brand.Muted, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum")
-            )
-            if (expandable) {
-                Box(Modifier.rotate(if (expanded) 90f else 0f)) {
-                    AppIcons.ChevronRight(Brand.Subtle, 13.dp)
-                }
+            .padding(vertical = 3.dp, horizontal = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Text(
+            label,
+            style = TextStyle(fontSize = 12.sp, color = Brand.Muted, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum")
+        )
+        if (expandable) {
+            AppIcons.ChevronRight(Brand.Subtle, 13.dp)
+        }
+    }
+
+    if (sheetOpen && expandable) {
+        val metaCaption = buildString {
+            if (elapsedMs != null && elapsedMs >= 1000L) {
+                append("总耗时 ${formatDurationSec(elapsedMs / 1000L)}")
+            }
+            if (nodes.isNotEmpty()) {
+                if (isNotEmpty()) append(" · ")
+                append("${nodes.size} 步")
+            }
+            if (validSpeed != null) {
+                if (isNotEmpty()) append(" · ")
+                append("约 $validSpeed tok/s")
             }
         }
-
-        if (expandable) {
-            AnimatedVisibility(visible = expanded) {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(top = 6.dp, bottom = 2.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+        ThinkingProcessSheet(
+            title = "思考过程",
+            onDismiss = { sheetOpen = false },
+            headerContent = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (metaCaption.isNotEmpty()) {
+                        Text(
+                            metaCaption,
+                            style = TextStyle(fontSize = 12.sp, color = Brand.Muted, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum")
+                        )
+                    }
                     if (breakdown != null) {
                         TimingBreakdownStrip(
                             breakdown = breakdown,
                             baselineThinkMs = baselineThinkMs,
                         )
                     }
-                    if (nodes.isNotEmpty()) {
-                        ThinkingMilestoneRail(
-                            nodes = nodes,
-                            isLive = false,
-                            activeDotAlpha = 1f,
-                            maxVisibleLive = 6
-                        )
-                    }
+                }
+            },
+            nodes = nodes,
+            isLive = false,
+            activeDotAlpha = 1f,
+            emptyHint = "",
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ThinkingProcessSheet(
+    title: String,
+    onDismiss: () -> Unit,
+    headerContent: @Composable () -> Unit,
+    nodes: List<ThinkingNode>,
+    isLive: Boolean,
+    activeDotAlpha: Float,
+    emptyHint: String,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    LiquidGlassModalSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = Color.White,
+        maxHeightFraction = 0.62f,
+        showDragHandle = true,
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp)
+                .navigationBarsPadding()
+        ) {
+            SheetHeaderBar(title = title, onClose = onDismiss)
+            Spacer(Modifier.height(10.dp))
+            headerContent()
+            Spacer(Modifier.height(12.dp))
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = 18.dp)
+            ) {
+                if (nodes.isNotEmpty()) {
+                    ThinkingMilestoneRail(
+                        nodes = nodes,
+                        isLive = isLive,
+                        activeDotAlpha = activeDotAlpha,
+                    )
+                } else if (emptyHint.isNotEmpty()) {
+                    Text(
+                        emptyHint,
+                        fontSize = 12.5.sp,
+                        color = Brand.Subtle,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
                 }
             }
         }
@@ -1655,28 +1687,10 @@ private fun ThinkingMilestoneRail(
     nodes: List<ThinkingNode>,
     isLive: Boolean,
     activeDotAlpha: Float,
-    maxVisibleLive: Int,
 ) {
-    var showAll by remember { mutableStateOf(false) }
-    val collapsible = nodes.size > maxVisibleLive
-    val hiddenCount = if (collapsible && !showAll) nodes.size - maxVisibleLive else 0
-    val displayed = if (hiddenCount > 0) nodes.drop(hiddenCount) else nodes
-
-    Column(Modifier.fillMaxWidth().padding(start = 1.dp)) {
-        if (collapsible) {
-            Text(
-                if (showAll) "收起更早 ${nodes.size - maxVisibleLive} 步" else "展开更早 $hiddenCount 步",
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.Medium,
-                color = Brand.Navy,
-                modifier = Modifier
-                    .padding(start = 20.dp, bottom = 6.dp)
-                    .pressOutset(6.dp, 3.dp, RoundedCornerShape(7.dp)) { showAll = !showAll }
-                    .padding(vertical = 1.dp, horizontal = 2.dp)
-            )
-        }
-        displayed.forEachIndexed { idx, node ->
-            val isLast = idx == displayed.lastIndex
+    Column(Modifier.fillMaxWidth().padding(start = 2.dp)) {
+        nodes.forEachIndexed { idx, node ->
+            val isLast = idx == nodes.lastIndex
             val isActive = isLive && isLast
             var detailExpanded by remember(node.title) { mutableStateOf(false) }
             val hasDetail = node.detail.isNotEmpty()
