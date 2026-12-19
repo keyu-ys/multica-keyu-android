@@ -386,6 +386,7 @@ class ReplyService : Service() {
                                 summary = summary,
                                 avatarBitmap = avatarBmp,
                                 agentId = s.agentId,
+                                cleanRawContent = if (lastMsg?.failed != true) cleanSummarySource else "",
                             )
                         }
                     }

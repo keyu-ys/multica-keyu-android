@@ -116,6 +116,84 @@ object Notify {
             .setOngoing(true)
             .build()
 
+    private val DESTRUCTIVE_DECISION_RE = Regex(
+        "(?:删除|清空|销毁|卸载|强制推送|重置仓库|回滚数据库|丢弃改动|force\\s*push|reset\\s*--hard|drop\\s+table|rm\\s+-rf)",
+        RegexOption.IGNORE_CASE
+    )
+
+    data class QuickDecisionAction(
+        val label: String,
+        val replyText: String,
+    )
+
+    internal fun isDestructiveDecisionText(text: String): Boolean =
+        text.isNotBlank() && DESTRUCTIVE_DECISION_RE.containsMatchIn(text)
+
+    /**
+     * 仅在「恰好 1 道待决策题 + 恰好 1 个推荐选项 + 不含高风险破坏词」时提供通知栏一键「按推荐继续」。
+     */
+    internal fun extractSingleRecommendedDecision(cleanRaw: String): QuickDecisionAction? {
+        if (cleanRaw.isBlank()) return null
+        val digest = buildReplyDigest(cleanRaw, alreadyCleaned = true) ?: return null
+        if (digest.decisions.size != 1) return null
+        val decision = digest.decisions.first()
+        if (isDestructiveDecisionText(decision.question)) return null
+        val recommended = decision.options.filter { it.recommended }
+        if (recommended.size != 1) return null
+        val opt = recommended.first()
+        val reply = opt.replyText.trim()
+        if (reply.isEmpty()) return null
+        if (isDestructiveDecisionText(opt.label) || isDestructiveDecisionText(reply)) return null
+        return QuickDecisionAction(
+            label = opt.label.trim().ifEmpty { opt.key.ifEmpty { reply } },
+            replyText = reply,
+        )
+    }
+
+    /** 清理指定会话的内存叠行历史（如通知栏直拍板发出后，避免下一条新回复叠出旧摘要）。 */
+    fun clearSessionHistory(sessionId: String) {
+        if (sessionId.isNotEmpty()) {
+            conversationHistory.remove("s:$sessionId")
+        }
+    }
+
+    /** 原地静默更新通知栏直拍板发送状态（不震动、不响铃、不拉起 App，并保留原智能体圆形头像）。 */
+    fun updateQuickDecisionStatus(
+        ctx: Context,
+        notifId: Int,
+        sessionId: String,
+        agentId: String,
+        agentName: String,
+        statusText: String,
+        autoTimeoutMs: Long = 0L,
+    ) {
+        ensure(ctx)
+        val nm = ctx.getSystemService(NotificationManager::class.java)
+        val title = agentName.ifBlank { "智能体" }
+        val cachedAvatar = conversationHistory["s:$sessionId"]?.let { deque ->
+            synchronized(deque) { deque.lastOrNull()?.avatar }
+        } ?: renderInitialAvatar(title)
+        val b = NotificationCompat.Builder(ctx, CH_REPLY_V2)
+            .setSmallIcon(R.drawable.ic_stat)
+            .setContentTitle(title)
+            .setContentText(statusText)
+            .setLargeIcon(cachedAvatar)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(statusText))
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setAutoCancel(true)
+            .setWhen(System.currentTimeMillis())
+            .setShowWhen(true)
+            .setContentIntent(openAppIntent(ctx, sessionId, agentId.takeIf { it.isNotEmpty() }))
+        if (autoTimeoutMs > 0L) {
+            b.setTimeoutAfter(autoTimeoutMs)
+        }
+        runCatching { nm.notify(notifId, b.build()) }
+    }
+
     /** 把 Markdown 原始回复清洗成适合系统通知栏阅读的干净摘要。 */
     fun cleanSummary(raw: String, hasApk: Boolean, imageCount: Int): String {
         val stripped = raw
@@ -224,6 +302,7 @@ object Notify {
         conversationTitle: String?,
         singleSubText: String?,
         intent: PendingIntent,
+        extraActions: List<NotificationCompat.Action> = emptyList(),
     ): Notification {
         val latest = lines.last()
         val singleBody = if (singleSubText == "工作") "${latest.senderName}：${latest.text}" else latest.text
@@ -266,6 +345,7 @@ object Notify {
             }
             b.setStyle(style)
         }
+        extraActions.forEach { b.addAction(it) }
         return b.build()
     }
 
@@ -277,11 +357,45 @@ object Notify {
         summary: String,
         avatarBitmap: Bitmap? = null,
         agentId: String = "",
+        cleanRawContent: String = "",
     ) {
         ensure(ctx)
         val title = agentName.ifEmpty { "智能体" }
-        val lines = appendHistory("s:$sessionId", title, "agent:$title", summary, avatarBitmap)
+        val rec = extractSingleRecommendedDecision(cleanRawContent)
+        val displaySummary = if (rec != null) {
+            val shortLabel = rec.label.take(36)
+            if (summary.contains(shortLabel)) summary else "$summary\n推荐：$shortLabel"
+        } else {
+            summary
+        }
+        val lines = appendHistory("s:$sessionId", title, "agent:$title", displaySummary, avatarBitmap)
         val convTitle = sessionTitle.takeIf { it.isNotBlank() && it != title }?.take(24)
+        val notifId = sessionId.hashCode()
+        val actions = if (rec != null) {
+            val actionIntent = Intent(ctx, QuickDecisionReceiver::class.java).apply {
+                action = QuickDecisionReceiver.ACTION_APPROVE_RECOMMENDED
+                putExtra(QuickDecisionReceiver.EXTRA_SESSION_ID, sessionId)
+                putExtra(QuickDecisionReceiver.EXTRA_AGENT_ID, agentId)
+                putExtra(QuickDecisionReceiver.EXTRA_AGENT_NAME, title)
+                putExtra(QuickDecisionReceiver.EXTRA_REPLY_TEXT, rec.replyText)
+                putExtra(QuickDecisionReceiver.EXTRA_OPTION_LABEL, rec.label)
+                putExtra(QuickDecisionReceiver.EXTRA_NOTIF_ID, notifId)
+            }
+            val pi = PendingIntent.getBroadcast(
+                ctx,
+                ("quick_dec:$sessionId").hashCode(),
+                actionIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            listOf(
+                NotificationCompat.Action.Builder(0, "按推荐继续", pi)
+                    .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
+                    .setShowsUserInterface(false)
+                    .build()
+            )
+        } else {
+            emptyList()
+        }
         val n = buildMessageNotification(
             ctx = ctx,
             lines = lines,
@@ -289,8 +403,9 @@ object Notify {
             conversationTitle = convTitle,
             singleSubText = convTitle,
             intent = openAppIntent(ctx, sessionId, agentId.takeIf { it.isNotEmpty() }),
+            extraActions = actions,
         )
-        ctx.getSystemService(NotificationManager::class.java).notify(sessionId.hashCode(), n)
+        ctx.getSystemService(NotificationManager::class.java).notify(notifId, n)
     }
 
     /** 工作（收件箱）提醒：单条用清晰 BigTextStyle，连续多条自动叠行 MessagingStyle。 */

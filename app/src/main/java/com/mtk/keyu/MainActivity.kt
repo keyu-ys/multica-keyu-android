@@ -711,6 +711,9 @@ fun ChatHome(
         }
     }
     var menuSession by remember { mutableStateOf<Session?>(null) }
+    var pendingDecisions by remember { mutableStateOf<List<PendingDecisionItem>>(emptyList()) }
+    var decisionDeckOpen by remember { mutableStateOf(false) }
+    var decisionDeckSnapshot by remember { mutableStateOf<List<PendingDecisionItem>>(emptyList()) }
     val mutedSessions = AppState.mutedSessions.value
     val haptic = LocalHapticFeedback.current
     LaunchedEffect(scopeKey) {
@@ -2101,6 +2104,57 @@ fun ChatHome(
                     }
 
                     Spacer(Modifier.height(4.dp))
+
+                    val drawerOpeningOrOpen = drawer.isOpen || drawer.targetValue == DrawerValue.Open
+                    LaunchedEffect(drawerOpeningOrOpen, sessions.size, AppState.runningTasks.size, sessions.firstOrNull()?.updatedAt) {
+                        if (drawerOpeningOrOpen) {
+                            val snapSessions = sessions.toList()
+                            val runningIds = AppState.runningTasks.keys.toSet()
+                            val found = withContext(Dispatchers.IO) {
+                                runCatching { collectPendingChatDecisions(scopeKey, snapSessions, runningIds) }
+                                    .getOrDefault(emptyList())
+                            }
+                            pendingDecisions = found
+                        }
+                    }
+
+                    if (pendingDecisions.isNotEmpty()) {
+                        val deckView = LocalView.current
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(start = 10.dp, end = 10.dp, bottom = 6.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xFFF2F5FF))
+                                .border(0.75.dp, Color(0xFFD8E1F8), RoundedCornerShape(10.dp))
+                                .clickable {
+                                    deckView.tickHaptic()
+                                    decisionDeckSnapshot = pendingDecisions
+                                    decisionDeckOpen = true
+                                    scope.launch { drawer.close() }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(Modifier.size(6.dp).clip(CircleShape).background(Brand.Navy))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "待拍板 · ${pendingDecisions.size}",
+                                style = BrandType.CaptionNum.copy(
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                color = Brand.Navy,
+                            )
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                text = "连刷 ›",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Brand.IndigoAccent,
+                            )
+                        }
+                    }
 
                     val drawerListState = rememberLazyListState()
                     val drawerTopSessionId = sessions.firstOrNull()?.id.orEmpty()
@@ -3715,6 +3769,23 @@ fun ChatHome(
             }
         }
     }
+    }
+
+    if (decisionDeckOpen && decisionDeckSnapshot.isNotEmpty()) {
+        DecisionDeckSheet(
+            api = api,
+            items = decisionDeckSnapshot,
+            onOpenSession = { sid, aid ->
+                decisionDeckOpen = false
+                openSessionById(sid, aid)
+            },
+            onSent = { sid ->
+                pendingDecisions = pendingDecisions.filterNot { it.sessionId == sid }
+            },
+            onDismiss = {
+                decisionDeckOpen = false
+            },
+        )
     }
 
     menuSession?.let { s ->
