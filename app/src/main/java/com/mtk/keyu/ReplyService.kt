@@ -290,6 +290,8 @@ class ReplyService : Service() {
 
                 // 单轮最多补发最近 3 条，防止停服后恢复刷屏
                 for (s in changed.sortedByDescending { it.updatedAt }.take(3)) {
+                    AppState.setSessionTask(s.id, null)
+                    AppState.notifyChatSessionUpdated(s.id)
                     val inFgThisSession = AppState.appInForeground && AppState.foregroundSessionId == s.id
                     val isMuted = AppState.isSessionMuted(prefs, s.id)
                     if (inFgThisSession || isMuted) {
@@ -331,6 +333,7 @@ class ReplyService : Service() {
                     if (allMsgs.isNotEmpty()) {
                         AppState.putHotMessages(localScope, s.id, allMsgs, s.updatedAt)
                         LocalStore.upsertChatMessages(localScope, s.id, allMsgs)
+                        AppState.notifyChatSessionUpdated(s.id)
                     }
                     val latestReal = allMsgs.lastOrNull { !it.isWakeupRow }
                     if (latestReal != null && latestReal.role != "assistant") continue

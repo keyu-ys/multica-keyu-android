@@ -115,11 +115,13 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -127,6 +129,7 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -3148,6 +3151,7 @@ fun IssueScreen(
 
     // 主同步循环：并行拉取任务信息、时间线与运行态，WS 信号只排队唤醒、绝不取消在途请求
     LaunchedEffect(issueId, AppState.resumeTick.intValue) {
+        val activeIssueId = issueId
         var round = 0
         var lastTail = entries.lastOrNull()?.id.orEmpty()
         while (true) {
@@ -3243,30 +3247,40 @@ fun IssueScreen(
                             val actorName = WorkText.actorName(lastEntry.actorType, lastEntry.actorId, lastEntry.actorName).ifBlank { "工作动态" }
                             val actorAv = WorkText.actorAvatar(lastEntry.actorType, lastEntry.actorId).orEmpty()
                             val issTitle = listOf(issue?.identifier.orEmpty(), issue?.title.orEmpty()).filter { it.isNotEmpty() }.joinToString(" · ")
-                            ApkAutoUpdater.enqueueFromNewMessage(
-                                ctx = ctx,
-                                api = api,
-                                msgUniqueKey = "work_tl:$issueId:${lastEntry.id}",
-                                rawContent = lastEntry.content,
-                                atts = lastEntry.atts,
-                                source = ApkAutoUpdateSource.Work(
-                                    issueId = issueId,
-                                    issueTitle = issTitle,
-                                    senderName = actorName,
-                                    avatarUrl = actorAv,
-                                    originalDigest = Notify.cleanSummary(
-                                        if (lastEntry.actorType == "agent") {
-                                            cleanAssistantReplyText(lastEntry.content, WorkCache.getCommentPreToolNarrations(lastEntry.id))
-                                        } else lastEntry.content,
-                                        false,
-                                        0
-                                    ),
+                            runCatching {
+                                ApkAutoUpdater.enqueueFromNewMessage(
+                                    ctx = ctx,
+                                    api = api,
+                                    msgUniqueKey = "work_tl:$issueId:${lastEntry.id}",
+                                    rawContent = lastEntry.content,
+                                    atts = lastEntry.atts,
+                                    source = ApkAutoUpdateSource.Work(
+                                        issueId = issueId,
+                                        issueTitle = issTitle,
+                                        senderName = actorName,
+                                        avatarUrl = actorAv,
+                                        originalDigest = Notify.cleanSummary(
+                                            if (lastEntry.actorType == "agent") {
+                                                cleanAssistantReplyText(lastEntry.content, WorkCache.getCommentPreToolNarrations(lastEntry.id))
+                                            } else lastEntry.content,
+                                            false,
+                                            0
+                                        ),
+                                    )
                                 )
-                            )
+                            }
                         }
                         if (curAtBottom) {
-                            delay(40)
-                            withTimeoutOrNull(1_200) { listState.animateScrollToItem(0) }
+                            scope.launch {
+                                if (issueId == activeIssueId) {
+                                    delay(40)
+                                    try {
+                                        withTimeoutOrNull(1_200) { listState.animateScrollToItem(0) }
+                                    } catch (ce: CancellationException) {
+                                        if (!currentCoroutineContext().isActive) throw ce
+                                    }
+                                }
+                            }
                         } else {
                             val prevIdx = tl.indexOfLast { it.id == lastTail }
                             val newlyAdded = (if (prevIdx >= 0) tl.drop(prevIdx + 1) else emptyList())
@@ -3724,7 +3738,11 @@ fun IssueScreen(
             listState.firstVisibleItemIndex <= delta + 1 &&
             listState.firstVisibleItemScrollOffset <= showJumpPx
         ) {
-            listState.scrollToItem(0, 0)
+            try {
+                listState.scrollToItem(0, 0)
+            } catch (ce: CancellationException) {
+                if (!currentCoroutineContext().isActive) throw ce
+            }
         }
     }
     val workChapters = remember(allWithLocal, myId) {
@@ -4065,7 +4083,11 @@ fun IssueScreen(
                                 if (needExpand) {
                                     withFrameNanos { }
                                 }
-                                listState.animateScrollToItem(targetListIdx + liveHeaderCount)
+                                try {
+                                    listState.animateScrollToItem(targetListIdx + liveHeaderCount)
+                                } catch (ce: CancellationException) {
+                                    if (!currentCoroutineContext().isActive) throw ce
+                                }
                             }
                         }
                     )

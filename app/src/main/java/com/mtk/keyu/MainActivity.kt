@@ -109,13 +109,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -665,6 +668,7 @@ fun ChatHome(
     // 已完成两帧测量并锁死最底端像素的会话 ID；切换会话瞬间先置空隐藏正文（0ms），彻底消灭首帧旧滚动位闪现与顶→底跳动
     var listSettledForSession by remember { mutableStateOf("") }
     var reloadTrigger by remember { mutableIntStateOf(0) }
+    var lastChatSyncStartOrReviveMs by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     var lastLocalSendAtMs by remember { mutableLongStateOf(0L) }
     var lastLocalSendSid by remember { mutableStateOf("") }
     var hasNewBelow by remember(sessionId) { mutableStateOf(false) }
@@ -769,8 +773,12 @@ fun ChatHome(
 
     suspend fun scrollToBottom(animate: Boolean = false) {
         val lastIdx = maxOf(listState.layoutInfo.totalItemsCount - 1, msgs.size).coerceAtLeast(0)
-        if (animate) listState.animateScrollToItem(lastIdx, scrollOffset = 100_000)
-        else listState.scrollToItem(lastIdx, scrollOffset = 100_000)
+        try {
+            if (animate) listState.animateScrollToItem(lastIdx, scrollOffset = 100_000)
+            else listState.scrollToItem(lastIdx, scrollOffset = 100_000)
+        } catch (ce: CancellationException) {
+            if (!currentCoroutineContext().isActive) throw ce
+        }
     }
 
     /** 连续两帧无动画贴底：首帧把尾项带入视口触发真实测量，次帧按最终高度锁死最底端像素。 */
@@ -968,14 +976,16 @@ fun ChatHome(
                 ev.type == "task:completed" || ev.type == "task:failed" || ev.type == "task:cancelled"
             ) {
                 launch {
-                    val sRes = async(Dispatchers.IO) { runCatching { api.sessions() } }
-                    val pJob = launch(Dispatchers.IO) { api.pendingTasks() }
-                    sRes.await().onSuccess { list ->
-                        LocalStore.saveSessions(scopeKey, list)
-                        AppState.recomputeUnreadCount(list)
-                        reconcileActiveSession(list)
+                    runCatching {
+                        val sRes = async(Dispatchers.IO) { runCatching { api.sessions() } }
+                        val pJob = launch(Dispatchers.IO) { api.pendingTasks() }
+                        sRes.await().onSuccess { list ->
+                            LocalStore.saveSessions(scopeKey, list)
+                            AppState.recomputeUnreadCount(list)
+                            reconcileActiveSession(list)
+                        }
+                        pJob.join()
                     }
-                    pJob.join()
                 }
             }
         }
@@ -997,23 +1007,30 @@ fun ChatHome(
         val beforeId = nextOlderId ?: msgs.firstOrNull()?.id ?: return
         loadingOlder = true
         scope.launch {
-            io { api.messagesPage(sid, limit = 35, beforeCreatedAt = beforeAt, beforeId = beforeId) }
-                .onSuccess { page ->
-                    if (sid == sessionId) {
-                        val beforeSize = msgs.size
-                        val merged = mergeChatMessages(page.messages, msgs)
-                        val added = (merged.size - beforeSize).coerceAtLeast(0)
-                        msgs = merged
-                        hasMoreOlder = page.hasMore
-                        nextOlderCreatedAt = page.nextCreatedAt
-                        nextOlderId = page.nextId
-                        io { LocalStore.upsertChatMessages(scopeKey, sid, page.messages) }
-                        if (added > 0) {
-                            listState.scrollToItem(listState.firstVisibleItemIndex + added, listState.firstVisibleItemScrollOffset)
+            try {
+                io { api.messagesPage(sid, limit = 35, beforeCreatedAt = beforeAt, beforeId = beforeId) }
+                    .onSuccess { page ->
+                        if (sid == sessionId) {
+                            val beforeSize = msgs.size
+                            val merged = mergeChatMessages(page.messages, msgs)
+                            val added = (merged.size - beforeSize).coerceAtLeast(0)
+                            msgs = merged
+                            hasMoreOlder = page.hasMore
+                            nextOlderCreatedAt = page.nextCreatedAt
+                            nextOlderId = page.nextId
+                            io { LocalStore.upsertChatMessages(scopeKey, sid, page.messages) }
+                            if (added > 0) {
+                                try {
+                                    listState.scrollToItem(listState.firstVisibleItemIndex + added, listState.firstVisibleItemScrollOffset)
+                                } catch (ce: CancellationException) {
+                                    if (!currentCoroutineContext().isActive) throw ce
+                                }
+                            }
                         }
                     }
-                }
-            loadingOlder = false
+            } finally {
+                loadingOlder = false
+            }
         }
     }
 
@@ -1079,6 +1096,7 @@ fun ChatHome(
             hasNewBelow = false
         }
         status = ""
+        lastChatSyncStartOrReviveMs = SystemClock.elapsedRealtime()
         reloadTrigger++
         AppState.markSessionReadLocally(sid)
         AppState.rememberAgentSession(prefs, aid, sid)
@@ -1432,20 +1450,69 @@ fun ChatHome(
         }
     }
 
-    // 当前会话消息（并发首屏、拆解阻塞、不因 WS/resume 取消正常首屏请求，但切回时自动打断超 4s 的僵尸在途请求）
+    // 当前会话消息（并发首屏、拆解阻塞、不因 WS/resume 取消正常首屏请求，带存活状态与自愈看门狗）
     val chatSyncWake = remember { Channel<Unit>(Channel.CONFLATED) }
     val loadingThinkingIds = remember { java.util.Collections.synchronizedSet(HashSet<String>()) }
     val attemptedPreToolIds = remember { java.util.Collections.synchronizedSet(HashSet<String>()) }
     var chatSyncInFlightAtMs by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(wsChatTick) { if (wsChatTick > 0) chatSyncWake.trySend(Unit) }
-    LaunchedEffect(resumeTick) {
-        if (resumeTick > 0) {
-            val startedAt = chatSyncInFlightAtMs
-            if (startedAt > 0L && SystemClock.uptimeMillis() - startedAt > 4_000L) {
+    var chatSyncLoopAlive by remember { mutableStateOf(false) }
+    var chatSyncLastBeatMs by remember { mutableLongStateOf(0L) }
+
+    fun wakeOrReviveChatSync(forceIfStaleMs: Long = 4_000L) {
+        if (sessionId.isEmpty()) return
+        val now = SystemClock.elapsedRealtime()
+        val inFlightAt = chatSyncInFlightAtMs
+        val stuckInFlight = inFlightAt > 0L && (now - inFlightAt) > forceIfStaleMs
+        val inStartupHandoff = !chatSyncLoopAlive && (now - lastChatSyncStartOrReviveMs) < 900L
+        if (stuckInFlight || (!chatSyncLoopAlive && !inStartupHandoff)) {
+            android.util.Log.w("MFLOAT", "ChatSync revive sid=$sessionId alive=$chatSyncLoopAlive stuckInFlight=$stuckInFlight")
+            if (stuckInFlight) Api.resetConnections(cancelInFlight = true)
+            lastChatSyncStartOrReviveMs = now
+            reloadTrigger++
+        } else {
+            chatSyncWake.trySend(Unit)
+        }
+    }
+
+    LaunchedEffect(wsChatTick) { if (wsChatTick > 0) wakeOrReviveChatSync() }
+    LaunchedEffect(resumeTick) { if (resumeTick > 0) wakeOrReviveChatSync() }
+    var prevAppInFg by remember { mutableStateOf(appInFg) }
+    LaunchedEffect(appInFg) {
+        if (!prevAppInFg && appInFg) {
+            wakeOrReviveChatSync()
+        }
+        prevAppInFg = appInFg
+    }
+    val onChatTabNow = tab == "chat" && openIssue == null
+    var prevOnChatTab by remember { mutableStateOf(onChatTabNow) }
+    LaunchedEffect(onChatTabNow) {
+        if (!prevOnChatTab && onChatTabNow) {
+            wakeOrReviveChatSync()
+        }
+        prevOnChatTab = onChatTabNow
+    }
+    LaunchedEffect(sessionId) {
+        if (sessionId.isEmpty()) return@LaunchedEffect
+        AppState.chatSessionSignal.collect { evSid ->
+            if (evSid == sessionId) {
+                wakeOrReviveChatSync()
+            }
+        }
+    }
+    LaunchedEffect(sessionId, waiting, appInFg) {
+        if (sessionId.isEmpty() || !waiting || !appInFg) return@LaunchedEffect
+        while (true) {
+            delay(5_000L)
+            val now = SystemClock.elapsedRealtime()
+            val inFlightAt = chatSyncInFlightAtMs
+            val lastBeat = chatSyncLastBeatMs
+            val stuckInFlight = inFlightAt > 0L && (now - inFlightAt) > 16_000L
+            val silentDead = !chatSyncLoopAlive || (inFlightAt == 0L && lastBeat > 0L && (now - lastBeat) > 10_000L)
+            if (stuckInFlight || silentDead) {
+                android.util.Log.w("MFLOAT", "ChatSync watchdog revive sid=$sessionId alive=$chatSyncLoopAlive stuckInFlight=$stuckInFlight")
                 Api.resetConnections(cancelInFlight = true)
+                lastChatSyncStartOrReviveMs = now
                 reloadTrigger++
-            } else {
-                chatSyncWake.trySend(Unit)
             }
         }
     }
@@ -1457,15 +1524,23 @@ fun ChatHome(
         var firstLoad = loadKey != chatLoadedKey
         var lastVisibleTailId = msgs.lastOrNull()?.id.orEmpty()
         var syncFailStreak = 0
+        lastChatSyncStartOrReviveMs = SystemClock.elapsedRealtime()
+        chatSyncLoopAlive = true
         try {
         while (sessionId.isNotEmpty()) {
             chatSyncWake.tryReceive()
             val activeSid = sessionId
-            val fetchStartMs = SystemClock.uptimeMillis()
+            val fetchStartMs = SystemClock.elapsedRealtime()
             chatSyncInFlightAtMs = fetchStartMs
+            chatSyncLastBeatMs = fetchStartMs
             val msgDeferred = async(Dispatchers.IO) { runCatching { api.messagesPage(activeSid, limit = 35) } }
             val pendingDeferred = async(Dispatchers.IO) { runCatching { api.pendingTask(activeSid) } }
-            val pageRes = msgDeferred.await()
+            val pageRes = withTimeoutOrNull(20_000L) { msgDeferred.await() } ?: run {
+                msgDeferred.cancel()
+                pendingDeferred.cancel()
+                Api.resetConnections(cancelInFlight = true)
+                Result.failure(java.net.SocketTimeoutException("同步超时"))
+            }
             if (pageRes.isFailure) {
                 pendingDeferred.cancel()
                 syncFailStreak++
@@ -1515,7 +1590,7 @@ fun ChatHome(
                 if (merged != msgs) {
                     msgs = merged
                     AppState.putHotMessages(scopeKey, activeSid, merged, hotStamp)
-                    launch(Dispatchers.IO) { LocalStore.upsertChatMessages(scopeKey, activeSid, page.messages) }
+                    launch(Dispatchers.IO) { runCatching { LocalStore.upsertChatMessages(scopeKey, activeSid, page.messages) } }
                 } else if (page.messages.isNotEmpty()) {
                     AppState.putHotMessages(scopeKey, activeSid, merged, hotStamp)
                 }
@@ -1544,7 +1619,7 @@ fun ChatHome(
                     hasNewBelow = false
                     listSettledForSession = activeSid
                     sessionCurtain = false
-                    android.util.Log.i("MFLOAT", "ChatOpen sid=$activeSid curtain=$hadCurtain msgs=${merged.size} costMs=${SystemClock.uptimeMillis() - fetchStartMs}")
+                    android.util.Log.i("MFLOAT", "ChatOpen sid=$activeSid curtain=$hadCurtain msgs=${merged.size} costMs=${SystemClock.elapsedRealtime() - fetchStartMs}")
                     sessions.firstOrNull { it.id == activeSid }?.updatedAt?.takeIf { it.isNotEmpty() }?.let {
                         AppState.markSessionPrefetched(scopeKey, activeSid, it)
                     }
@@ -1552,6 +1627,7 @@ fun ChatHome(
 
                 // 幕布撤掉后再收尾运行态、思考过程与已读回执，加限时兜底绝不卡死同步循环
                 val p = fastPending ?: withTimeoutOrNull(14_000L) { pendingDeferred.await().getOrNull() }
+                if (p == null && pendingDeferred.isActive) pendingDeferred.cancel()
                 if (activeSid != sessionId) break
                 val nextQueuedIds = p?.queuedTasks?.mapNotNull { it.messageId.takeIf { id -> id.isNotEmpty() } }?.toSet().orEmpty()
                 val nextVisible = if (nextQueuedIds.isEmpty()) merged else merged.filterNot { it.id in nextQueuedIds }
@@ -1602,7 +1678,7 @@ fun ChatHome(
                     if (liveTaskId.isNotEmpty()) {
                         val doneId = liveTaskId
                         val doneSnapshot = liveTaskMsgs
-                        AppState.thinkingNodes[doneId]?.let { n -> launch(Dispatchers.IO) { LocalStore.saveThinking(doneId, n) } }
+                        AppState.thinkingNodes[doneId]?.let { n -> launch(Dispatchers.IO) { runCatching { LocalStore.saveThinking(doneId, n) } } }
                         liveTaskId = ""
                         liveTaskMsgs = emptyList()
                         lastLiveEventLocalMs = 0L
@@ -1610,42 +1686,44 @@ fun ChatHome(
                         if (loadingThinkingIds.add(doneId)) {
                             launch {
                                 try {
-                                    val since = doneSnapshot.lastOrNull()?.seq ?: 0
-                                    val tail = io { api.taskMessages(doneId, since) }.getOrNull().orEmpty()
-                                    val complete = (doneSnapshot + tail).associateBy { it.seq }.values.sortedBy { it.seq }
-                                    if (complete.isNotEmpty()) {
-                                        val nodes = extractThinkingNodes(complete)
-                                        if (nodes.isNotEmpty()) {
-                                            AppState.thinkingNodes[doneId] = nodes
-                                            io { LocalStore.saveThinking(doneId, nodes) }
-                                        }
-                                        val narrs = extractPreToolNarrations(complete)
-                                        AppState.preToolNarrations[doneId] = narrs
-                                        io { LocalStore.savePreToolNarrations(doneId, narrs) }
-                                        val spd = extractSettledTokPerSec(complete)
-                                        AppState.thinkingSpeeds[doneId] = spd ?: 0
-                                        io { LocalStore.saveThinkingSpeed(doneId, spd) }
-                                        val elapsedForBd = merged.lastOrNull { it.taskId == doneId }?.elapsedMs
-                                            ?: parseEpochMs(complete.firstOrNull()?.createdAt)?.let { (System.currentTimeMillis() - it).coerceAtLeast(0L) }
-                                        val bd = extractTaskTimingBreakdown(complete, elapsedForBd)
-                                        if (bd != null) {
-                                            AppState.thinkingBreakdowns[doneId] = bd
-                                            io { LocalStore.saveThinkingBreakdown(doneId, bd) }
-                                            val ag = AppState.agent(agentId)
-                                            if (ag != null && ag.model.isNotBlank()) {
-                                                val prov = AppState.runtime(ag.runtimeId)?.provider.orEmpty()
-                                                io {
-                                                    LocalStore.recordModelPerfSample(
-                                                        LocalStore.ModelPerfSample(
-                                                            taskId = doneId,
-                                                            provider = prov,
-                                                            model = ag.model,
-                                                            tokPerSec = bd.tokPerSec ?: 0,
-                                                            thinkMs = bd.thinkMs,
-                                                            totalMs = bd.totalMs,
-                                                            recordedAtMs = System.currentTimeMillis(),
+                                    runCatching {
+                                        val since = doneSnapshot.lastOrNull()?.seq ?: 0
+                                        val tail = io { api.taskMessages(doneId, since) }.getOrNull().orEmpty()
+                                        val complete = (doneSnapshot + tail).associateBy { it.seq }.values.sortedBy { it.seq }
+                                        if (complete.isNotEmpty()) {
+                                            val nodes = extractThinkingNodes(complete)
+                                            if (nodes.isNotEmpty()) {
+                                                AppState.thinkingNodes[doneId] = nodes
+                                                io { LocalStore.saveThinking(doneId, nodes) }
+                                            }
+                                            val narrs = extractPreToolNarrations(complete)
+                                            AppState.preToolNarrations[doneId] = narrs
+                                            io { LocalStore.savePreToolNarrations(doneId, narrs) }
+                                            val spd = extractSettledTokPerSec(complete)
+                                            AppState.thinkingSpeeds[doneId] = spd ?: 0
+                                            io { LocalStore.saveThinkingSpeed(doneId, spd) }
+                                            val elapsedForBd = merged.lastOrNull { it.taskId == doneId }?.elapsedMs
+                                                ?: parseEpochMs(complete.firstOrNull()?.createdAt)?.let { (System.currentTimeMillis() - it).coerceAtLeast(0L) }
+                                            val bd = extractTaskTimingBreakdown(complete, elapsedForBd)
+                                            if (bd != null) {
+                                                AppState.thinkingBreakdowns[doneId] = bd
+                                                io { LocalStore.saveThinkingBreakdown(doneId, bd) }
+                                                val ag = AppState.agent(agentId)
+                                                if (ag != null && ag.model.isNotBlank()) {
+                                                    val prov = AppState.runtime(ag.runtimeId)?.provider.orEmpty()
+                                                    io {
+                                                        LocalStore.recordModelPerfSample(
+                                                            LocalStore.ModelPerfSample(
+                                                                taskId = doneId,
+                                                                provider = prov,
+                                                                model = ag.model,
+                                                                tokPerSec = bd.tokPerSec ?: 0,
+                                                                thinkMs = bd.thinkMs,
+                                                                totalMs = bd.totalMs,
+                                                                recordedAtMs = System.currentTimeMillis(),
+                                                            )
                                                         )
-                                                    )
+                                                    }
                                                 }
                                             }
                                         }
@@ -1698,80 +1776,82 @@ fun ChatHome(
                 if (backfillTargets.isNotEmpty()) {
                     launch {
                         try {
-                            for ((msgItem, tid) in backfillTargets) {
-                                if (activeSid != sessionId) break
-                                val diskNodes = if (tid == latestTid && tid !in AppState.thinkingNodes) {
-                                    io { LocalStore.loadThinking(tid) }.getOrNull()
-                                } else null
-                                if (diskNodes != null) {
-                                    AppState.thinkingNodes[tid] = diskNodes
-                                }
-                                if (tid !in AppState.thinkingSpeeds) {
-                                    io { LocalStore.loadThinkingSpeed(tid) }.getOrNull()?.let {
-                                        AppState.thinkingSpeeds[tid] = it
+                            runCatching {
+                                for ((msgItem, tid) in backfillTargets) {
+                                    if (activeSid != sessionId) break
+                                    val diskNodes = if (tid == latestTid && tid !in AppState.thinkingNodes) {
+                                        io { LocalStore.loadThinking(tid) }.getOrNull()
+                                    } else null
+                                    if (diskNodes != null) {
+                                        AppState.thinkingNodes[tid] = diskNodes
                                     }
-                                }
-                                if (tid !in AppState.thinkingBreakdowns) {
-                                    io { LocalStore.loadThinkingBreakdown(tid) }.getOrNull()?.let {
-                                        AppState.thinkingBreakdowns[tid] = it
+                                    if (tid !in AppState.thinkingSpeeds) {
+                                        io { LocalStore.loadThinkingSpeed(tid) }.getOrNull()?.let {
+                                            AppState.thinkingSpeeds[tid] = it
+                                        }
                                     }
-                                }
-                                val diskNarrs = io { LocalStore.loadPreToolNarrations(tid) }.getOrNull()
-                                if (diskNarrs != null) {
-                                    AppState.preToolNarrations[tid] = diskNarrs
-                                }
-                                val stillNeedThinking = tid == latestTid &&
-                                    tid !in AppState.thinkingNodes &&
-                                    (msgItem.elapsedMs ?: 0L) >= 3000L
-                                val stillNeedSpeed = tid == latestTid &&
-                                    tid !in AppState.thinkingSpeeds &&
-                                    (msgItem.elapsedMs ?: 0L) >= 1500L
-                                val stillNeedBreakdown = tid == latestTid &&
-                                    tid !in AppState.thinkingBreakdowns &&
-                                    (msgItem.elapsedMs ?: 0L) >= 2500L
-                                val stillNeedPre = tid !in AppState.preToolNarrations
-                                if (stillNeedThinking || stillNeedPre || stillNeedSpeed || stillNeedBreakdown) {
-                                    val historyTaskMsgs = io { api.taskMessages(tid) }.getOrNull()
-                                    if (historyTaskMsgs != null) {
-                                        if (historyTaskMsgs.isNotEmpty()) {
-                                            if (tid == latestTid) {
-                                                val extracted = extractThinkingNodes(historyTaskMsgs)
-                                                if (extracted.isNotEmpty()) {
-                                                    AppState.thinkingNodes[tid] = extracted
-                                                    io { LocalStore.saveThinking(tid, extracted) }
-                                                }
-                                            }
-                                            val narrs = extractPreToolNarrations(historyTaskMsgs)
-                                            AppState.preToolNarrations[tid] = narrs
-                                            io { LocalStore.savePreToolNarrations(tid, narrs) }
-                                            val spd = extractSettledTokPerSec(historyTaskMsgs)
-                                            AppState.thinkingSpeeds[tid] = spd ?: 0
-                                            io { LocalStore.saveThinkingSpeed(tid, spd) }
-                                            val bd = extractTaskTimingBreakdown(historyTaskMsgs, msgItem.elapsedMs)
-                                            if (bd != null) {
-                                                AppState.thinkingBreakdowns[tid] = bd
-                                                io { LocalStore.saveThinkingBreakdown(tid, bd) }
-                                                val ag = AppState.agent(agentId)
-                                                if (ag != null && ag.model.isNotBlank()) {
-                                                    val prov = AppState.runtime(ag.runtimeId)?.provider.orEmpty()
-                                                    val recAt = parseEpochMs(msgItem.createdAt) ?: System.currentTimeMillis()
-                                                    io {
-                                                        LocalStore.recordModelPerfSample(
-                                                            LocalStore.ModelPerfSample(
-                                                                taskId = tid,
-                                                                provider = prov,
-                                                                model = ag.model,
-                                                                tokPerSec = bd.tokPerSec ?: 0,
-                                                                thinkMs = bd.thinkMs,
-                                                                totalMs = bd.totalMs,
-                                                                recordedAtMs = recAt,
-                                                            )
-                                                        )
+                                    if (tid !in AppState.thinkingBreakdowns) {
+                                        io { LocalStore.loadThinkingBreakdown(tid) }.getOrNull()?.let {
+                                            AppState.thinkingBreakdowns[tid] = it
+                                        }
+                                    }
+                                    val diskNarrs = io { LocalStore.loadPreToolNarrations(tid) }.getOrNull()
+                                    if (diskNarrs != null) {
+                                        AppState.preToolNarrations[tid] = diskNarrs
+                                    }
+                                    val stillNeedThinking = tid == latestTid &&
+                                        tid !in AppState.thinkingNodes &&
+                                        (msgItem.elapsedMs ?: 0L) >= 3000L
+                                    val stillNeedSpeed = tid == latestTid &&
+                                        tid !in AppState.thinkingSpeeds &&
+                                        (msgItem.elapsedMs ?: 0L) >= 1500L
+                                    val stillNeedBreakdown = tid == latestTid &&
+                                        tid !in AppState.thinkingBreakdowns &&
+                                        (msgItem.elapsedMs ?: 0L) >= 2500L
+                                    val stillNeedPre = tid !in AppState.preToolNarrations
+                                    if (stillNeedThinking || stillNeedPre || stillNeedSpeed || stillNeedBreakdown) {
+                                        val historyTaskMsgs = io { api.taskMessages(tid) }.getOrNull()
+                                        if (historyTaskMsgs != null) {
+                                            if (historyTaskMsgs.isNotEmpty()) {
+                                                if (tid == latestTid) {
+                                                    val extracted = extractThinkingNodes(historyTaskMsgs)
+                                                    if (extracted.isNotEmpty()) {
+                                                        AppState.thinkingNodes[tid] = extracted
+                                                        io { LocalStore.saveThinking(tid, extracted) }
                                                     }
                                                 }
+                                                val narrs = extractPreToolNarrations(historyTaskMsgs)
+                                                AppState.preToolNarrations[tid] = narrs
+                                                io { LocalStore.savePreToolNarrations(tid, narrs) }
+                                                val spd = extractSettledTokPerSec(historyTaskMsgs)
+                                                AppState.thinkingSpeeds[tid] = spd ?: 0
+                                                io { LocalStore.saveThinkingSpeed(tid, spd) }
+                                                val bd = extractTaskTimingBreakdown(historyTaskMsgs, msgItem.elapsedMs)
+                                                if (bd != null) {
+                                                    AppState.thinkingBreakdowns[tid] = bd
+                                                    io { LocalStore.saveThinkingBreakdown(tid, bd) }
+                                                    val ag = AppState.agent(agentId)
+                                                    if (ag != null && ag.model.isNotBlank()) {
+                                                        val prov = AppState.runtime(ag.runtimeId)?.provider.orEmpty()
+                                                        val recAt = parseEpochMs(msgItem.createdAt) ?: System.currentTimeMillis()
+                                                        io {
+                                                            LocalStore.recordModelPerfSample(
+                                                                LocalStore.ModelPerfSample(
+                                                                    taskId = tid,
+                                                                    provider = prov,
+                                                                    model = ag.model,
+                                                                    tokPerSec = bd.tokPerSec ?: 0,
+                                                                    thinkMs = bd.thinkMs,
+                                                                    totalMs = bd.totalMs,
+                                                                    recordedAtMs = recAt,
+                                                                )
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            } else {
+                                                attemptedPreToolIds.add(tid)
                                             }
-                                        } else {
-                                            attemptedPreToolIds.add(tid)
                                         }
                                     }
                                 }
@@ -1791,7 +1871,7 @@ fun ChatHome(
                     val needMarkRead = (!firstLoad && (merged.size != prevCount || newVisibleArrived)) ||
                         (firstLoad && prevCount > 0 && (merged.size != prevCount || newVisibleArrived))
                     if (needMarkRead) {
-                        launch { io { api.markRead(activeSid) } }
+                        launch { runCatching { io { api.markRead(activeSid) } } }
                     }
                 }
                 // 前台停留或刚收到新回复（≤15秒内）时，若包含 APK 卡片则即时交由幂等自动更新引擎静默更新已装应用
@@ -1802,43 +1882,53 @@ fun ChatHome(
                         System.currentTimeMillis() - ms in -30_000L..18_000L
                     }.getOrDefault(false)
                     if (freshEnough) {
-                        val sessMeta = sessions.firstOrNull { it.id == activeSid }
-                        val agObj = sessMeta?.agentId?.let { AppState.agent(it) }
-                        val agName = agObj?.name?.takeIf { it.isNotBlank() } ?: "智能体"
-                        ApkAutoUpdater.enqueueFromNewMessage(
-                            ctx = ctx,
-                            api = api,
-                            msgUniqueKey = "chat:$activeSid:${tailAssistant.id}",
-                            rawContent = tailAssistant.content,
-                            atts = tailAssistant.atts,
-                            source = ApkAutoUpdateSource.Chat(
-                                sessionId = activeSid,
-                                agentId = sessMeta?.agentId.orEmpty(),
-                                senderName = agName,
-                                sessionTitle = stripMentionProtocolForDisplay(sessMeta?.title.orEmpty()),
-                                avatarUrl = agObj?.avatarUrl.orEmpty(),
-                                originalDigest = Notify.cleanSummary(
-                                    cleanAssistantReplyText(
-                                        tailAssistant.content,
-                                        tailAssistant.taskId?.let { AppState.preToolNarrations[it] ?: LocalStore.loadPreToolNarrations(it) }
+                        runCatching {
+                            val sessMeta = sessions.firstOrNull { it.id == activeSid }
+                            val agObj = sessMeta?.agentId?.let { AppState.agent(it) }
+                            val agName = agObj?.name?.takeIf { it.isNotBlank() } ?: "智能体"
+                            ApkAutoUpdater.enqueueFromNewMessage(
+                                ctx = ctx,
+                                api = api,
+                                msgUniqueKey = "chat:$activeSid:${tailAssistant.id}",
+                                rawContent = tailAssistant.content,
+                                atts = tailAssistant.atts,
+                                source = ApkAutoUpdateSource.Chat(
+                                    sessionId = activeSid,
+                                    agentId = sessMeta?.agentId.orEmpty(),
+                                    senderName = agName,
+                                    sessionTitle = stripMentionProtocolForDisplay(sessMeta?.title.orEmpty()),
+                                    avatarUrl = agObj?.avatarUrl.orEmpty(),
+                                    originalDigest = Notify.cleanSummary(
+                                        cleanAssistantReplyText(
+                                            tailAssistant.content,
+                                            tailAssistant.taskId?.let { AppState.preToolNarrations[it] ?: LocalStore.loadPreToolNarrations(it) }
+                                        ),
+                                        false,
+                                        0
                                     ),
-                                    false,
-                                    0
-                                ),
+                                )
                             )
-                        )
+                        }
                     }
                 }
                 if (!firstLoad) {
                     if ((newVisibleArrived || promotedFromQueue || liveGrew) && wasBottom) {
-                        delay(45)
-                        withTimeoutOrNull(1_200) { scrollToBottom(animate = true) }
                         hasNewBelow = false
+                        scope.launch {
+                            if (sessionId == activeSid) {
+                                delay(45)
+                                withTimeoutOrNull(1_200) { scrollToBottom(animate = true) }
+                            }
+                        }
                     } else if (newVisibleArrived && !wasBottom) {
                         hasNewBelow = true
                     }
                 } else if ((liveGrew || fastQueuedIds.isNotEmpty() || (activePending != null && fastPending == null)) && isAtBottom) {
-                    withTimeoutOrNull(600) { scrollToBottom(animate = false) }
+                    scope.launch {
+                        if (sessionId == activeSid) {
+                            withTimeoutOrNull(600) { scrollToBottom(animate = false) }
+                        }
+                    }
                 }
                 lastVisibleTailId = nextTailId
                 firstLoad = false
@@ -1846,6 +1936,7 @@ fun ChatHome(
                 status = ""
             }
             chatSyncInFlightAtMs = 0L
+            chatSyncLastBeatMs = SystemClock.elapsedRealtime()
             val nextDelay = when {
                 syncFailStreak >= 2 -> (1400L * syncFailStreak).coerceAtMost(5_000L)
                 waiting -> 1400L
@@ -1871,6 +1962,7 @@ fun ChatHome(
             }
         }
         } finally {
+            chatSyncLoopAlive = false
             chatSyncInFlightAtMs = 0L
         }
     }
@@ -2013,14 +2105,24 @@ fun ChatHome(
                     val drawerListState = rememberLazyListState()
                     val drawerTopSessionId = sessions.firstOrNull()?.id.orEmpty()
                     LaunchedEffect(drawer.isOpen) {
-                        if (drawer.isOpen) drawerListState.scrollToItem(0)
+                        if (drawer.isOpen) {
+                            try {
+                                drawerListState.scrollToItem(0)
+                            } catch (ce: CancellationException) {
+                                if (!currentCoroutineContext().isActive) throw ce
+                            }
+                        }
                     }
                     // 抽屉打开期间若有新会话/新回复顶到首位且用户停留在顶部，自动跟顶防锚点拽偏藏住最新消息
                     LaunchedEffect(drawer.isOpen, drawerTopSessionId) {
                         if (drawer.isOpen && drawerTopSessionId.isNotEmpty() &&
                             drawerListState.firstVisibleItemIndex <= 1 && !drawerListState.isScrollInProgress
                         ) {
-                            drawerListState.scrollToItem(0)
+                            try {
+                                drawerListState.scrollToItem(0)
+                            } catch (ce: CancellationException) {
+                                if (!currentCoroutineContext().isActive) throw ce
+                            }
                         }
                     }
 

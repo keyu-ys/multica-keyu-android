@@ -8,6 +8,8 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.CopyOnWriteArrayList
@@ -156,6 +158,12 @@ object AppState {
 
     /** 正在运行/排队中的聊天会话映射：chatSessionId -> taskId。 */
     val runningTasks = mutableStateMapOf<String, String>()
+    /** 进程内会话更新信号：供 ReplyService / runningTasks 收口后即时唤醒前台聊天页。 */
+    private val _chatSessionSignal = MutableSharedFlow<String>(extraBufferCapacity = 32)
+    val chatSessionSignal: SharedFlow<String> = _chatSessionSignal
+    fun notifyChatSessionUpdated(sessionId: String) {
+        if (sessionId.isNotEmpty()) _chatSessionSignal.tryEmit(sessionId)
+    }
     /** 记录局部会话运行态写入的本机单调时间戳（防止慢返回的批量快照覆写刚发出或刚结束的状态）。 */
     private val runningTaskLocalStamp = java.util.concurrent.ConcurrentHashMap<String, Pair<String?, Long>>()
     @Volatile private var lastAppliedPendingStartedAtMs = 0L
@@ -753,6 +761,7 @@ object AppState {
             val toRemove = runningTasks.keys.filter { it !in merged }
             for (k in toRemove) {
                 runningTasks.remove(k)
+                _chatSessionSignal.tryEmit(k)
                 changed = true
             }
             for ((k, v) in merged) {
@@ -775,7 +784,12 @@ object AppState {
         onMain {
             val prev = runningTasks[sessionId]
             if (prev == normalized) return@onMain
-            if (normalized == null) runningTasks.remove(sessionId) else runningTasks[sessionId] = normalized
+            if (normalized == null) {
+                runningTasks.remove(sessionId)
+                _chatSessionSignal.tryEmit(sessionId)
+            } else {
+                runningTasks[sessionId] = normalized
+            }
             unreadCount.intValue = countUnreadSessions(sessions)
             notifyBubble()
         }

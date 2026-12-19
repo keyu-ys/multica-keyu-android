@@ -228,6 +228,7 @@ class Api(private val prefs: SharedPreferences) {
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(12, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
+            .callTimeout(18, TimeUnit.SECONDS)
             .build()
 
         private val wsVerifyLock = Any()
