@@ -129,6 +129,16 @@ data class RuntimeRateLimitSnapshot(
     val credits: RuntimeRateLimitCredits? = null,
     val observedAt: String = "",
 )
+data class RuntimeUsageRow(
+    val runtimeId: String,
+    val provider: String,
+    val model: String,
+    val date: String,
+    val inputTokens: Long,
+    val outputTokens: Long,
+    val cacheReadTokens: Long,
+    val cacheWriteTokens: Long,
+)
 data class Session(
     val id: String,
     val agentId: String,
@@ -823,6 +833,33 @@ class Api(private val prefs: SharedPreferences) {
         AppState.runtimeRateLimitsCache[runtimeId] = snap
         return snap
     }
+
+    /** 拉取单个运行端近 N 天按天按模型汇总的真实用量（含缓存命中/未命中/写入），供「速度与缓存」账本使用。 */
+    fun runtimeUsage(runtimeId: String, days: Int = 7): List<RuntimeUsageRow> = runCatching {
+        val raw = callFast("/api/runtimes/$runtimeId/usage?days=${days.coerceIn(1, 30)}")
+        val trimmed = raw.trimStart()
+        val arr = if (trimmed.startsWith("[")) {
+            JSONArray(trimmed)
+        } else {
+            val o = JSONObject(trimmed)
+            o.optJSONArray("usage") ?: o.optJSONArray("items") ?: JSONArray()
+        }
+        (0 until arr.length()).mapNotNull { i ->
+            val r = arr.optJSONObject(i) ?: return@mapNotNull null
+            val model = r.str("model").trim()
+            if (model.isEmpty()) return@mapNotNull null
+            RuntimeUsageRow(
+                runtimeId = r.str("runtime_id").ifEmpty { runtimeId },
+                provider = r.str("provider").trim(),
+                model = model,
+                date = r.str("date").trim(),
+                inputTokens = r.optLong("input_tokens", 0L).coerceAtLeast(0L),
+                outputTokens = r.optLong("output_tokens", 0L).coerceAtLeast(0L),
+                cacheReadTokens = r.optLong("cache_read_tokens", 0L).coerceAtLeast(0L),
+                cacheWriteTokens = r.optLong("cache_write_tokens", 0L).coerceAtLeast(0L),
+            )
+        }
+    }.getOrDefault(emptyList())
 
     /** 更新智能体轻量基础配置：仅提交发生改动的字段，不触碰 MCP / 环境变量等桌面端重配置。 */
     fun updateAgent(

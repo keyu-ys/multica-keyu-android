@@ -30,6 +30,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -78,6 +81,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import kotlin.math.roundToInt
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -514,6 +518,12 @@ fun RuntimeQuotaScreen(
     var lastAutoFetchAt by remember { mutableLongStateOf(0L) }
     var sloshTrigger by remember { mutableIntStateOf(0) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var quotaTab by remember { mutableStateOf("quota") }
+    var usageRows by remember(scopeKey) { mutableStateOf<List<RuntimeUsageRow>>(emptyList()) }
+    var usageLoading by remember { mutableStateOf(false) }
+    var usageFetchedAt by remember { mutableLongStateOf(0L) }
+    var perfSort by remember { mutableStateOf("tok") }
+    var perfTick by remember { mutableIntStateOf(0) }
 
     val snapshots = remember(scopeKey) {
         mutableStateMapOf<String, RuntimeRateLimitSnapshot>().apply {
@@ -654,9 +664,46 @@ fun RuntimeQuotaScreen(
         }
     }
 
+    fun refreshPerfUsage(force: Boolean) {
+        val now = System.currentTimeMillis()
+        if (!force && usageRows.isNotEmpty() && now - usageFetchedAt < 30_000L) {
+            perfTick++
+            return
+        }
+        if (usageLoading) return
+        usageLoading = true
+        scope.launch {
+            try {
+                if (AppState.allRuntimes().isEmpty()) {
+                    io { api.runtimes() }.onFailure { e -> if (e is AuthExpired) onAuthExpired() }
+                }
+                val myAgentRtIds = AppState.allAgents()
+                    .filter { it.isOwner && it.runtimeId.isNotEmpty() }
+                    .map { it.runtimeId }
+                    .toSet()
+                val candidates = AppState.allRuntimes().filter { it.canUse }
+                val mine = candidates.filter { it.ownerId == myId || it.id in myAgentRtIds }
+                val targetRts = (if (mine.isNotEmpty()) mine else candidates).distinctBy { it.id }
+                val collected = coroutineScope {
+                    targetRts.map { rt ->
+                        async(Dispatchers.IO) { api.runtimeUsage(rt.id, days = 7) }
+                    }.awaitAll().flatten()
+                }
+                usageRows = collected
+                usageFetchedAt = System.currentTimeMillis()
+                perfTick++
+            } finally {
+                usageLoading = false
+            }
+        }
+    }
+
     // 进页面自动同步（先 0ms 展示缓存，再拉一次服务端最新列表与快照）
     LaunchedEffect(scopeKey) {
         refreshMachine(currentMachine, force = false)
+    }
+    LaunchedEffect(quotaTab, scopeKey) {
+        if (quotaTab == "perf") refreshPerfUsage(force = false)
     }
 
     val channels = remember(currentMachine, snapshots.toMap(), scanningRuntimeIds, nowMs) {
@@ -695,7 +742,31 @@ fun RuntimeQuotaScreen(
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Brand.Ink)
                 }
 
-                if (currentMachine == null) {
+                if (quotaTab == "perf") {
+                    Text(
+                        "额度",
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Brand.Ink,
+                    )
+                    IconButton(
+                        enabled = !usageLoading,
+                        onClick = {
+                            view.tickHaptic()
+                            refreshPerfUsage(force = true)
+                        }
+                    ) {
+                        if (usageLoading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = Brand.Navy
+                            )
+                        } else {
+                            Icon(Icons.Default.Refresh, "刷新", tint = Brand.InkSoft)
+                        }
+                    }
+                } else if (currentMachine == null) {
                     Text(
                         "额度",
                         fontSize = 17.sp,
@@ -766,7 +837,60 @@ fun RuntimeQuotaScreen(
                 }
             }
 
-            if (currentMachine == null) {
+            // 极简二段切换：剩余额度 | 速度与缓存
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 22.dp, vertical = 4.dp)
+                    .height(36.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFFEDF0F7))
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                listOf("quota" to "剩余额度", "perf" to "速度与缓存").forEach { (key, label) ->
+                    val active = quotaTab == key
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(CircleShape)
+                            .then(
+                                if (active) Modifier.shadow(1.5.dp, CircleShape, ambientColor = Color(0x14000000), spotColor = Color(0x14000000)).background(Color.White)
+                                else Modifier
+                            )
+                            .clickable {
+                                if (quotaTab != key) {
+                                    view.tickHaptic()
+                                    quotaTab = key
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            label,
+                            fontSize = 12.5.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (active) Brand.Ink else Brand.Muted,
+                        )
+                    }
+                }
+            }
+
+            if (quotaTab == "perf") {
+                val localSummaries = remember(perfTick, scopeKey) { LocalStore.loadModelPerfSummaries(days = 7) }
+                ModelPerfLedgerView(
+                    usageRows = usageRows,
+                    localSummaries = localSummaries,
+                    loading = usageLoading,
+                    sortKey = perfSort,
+                    onSortChange = {
+                        view.tickHaptic()
+                        perfSort = it
+                    },
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                )
+            } else if (currentMachine == null) {
                 // 空态：默认未关注任何机器，自由按需添加
                 EmptyQuotaStage(
                     animTime = animTime,
@@ -1826,5 +1950,268 @@ private fun FollowedMachineSheet(
                 modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
             )
         }
+    }
+}
+
+// ---------------- 速度与缓存账本（近 7 天） ----------------
+
+private data class ModelLedgerRow(
+    val key: String,
+    val provider: String,
+    val model: String,
+    val runCount: Int,
+    val medianTokPerSec: Int?,
+    val medianThinkMs: Long?,
+    val cacheHitPct: Int?,
+    val hasServerUsage: Boolean,
+    val totalTokens: Long,
+)
+
+@Composable
+private fun ModelPerfLedgerView(
+    usageRows: List<RuntimeUsageRow>,
+    localSummaries: List<LocalStore.ModelPerfSummary>,
+    loading: Boolean,
+    sortKey: String,
+    onSortChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val rows = remember(usageRows, localSummaries, sortKey) {
+        data class ServerAgg(
+            val provider: String,
+            val model: String,
+            var input: Long = 0L,
+            var output: Long = 0L,
+            var cacheRead: Long = 0L,
+            var cacheWrite: Long = 0L,
+        )
+        val srvMap = LinkedHashMap<String, ServerAgg>()
+        usageRows.forEach { r ->
+            val key = "${r.provider.trim().lowercase()}|${r.model.trim().lowercase()}"
+            val agg = srvMap.getOrPut(key) { ServerAgg(r.provider, r.model) }
+            agg.input += r.inputTokens
+            agg.output += r.outputTokens
+            agg.cacheRead += r.cacheReadTokens
+            agg.cacheWrite += r.cacheWriteTokens
+        }
+        val localMap = localSummaries.associateBy { "${it.provider.trim().lowercase()}|${it.model.trim().lowercase()}" }
+        val allKeys = (srvMap.keys + localMap.keys).distinct()
+
+        val merged = allKeys.map { k ->
+            val s = srvMap[k]
+            val l = localMap[k]
+            val denom = if (s != null) s.input + s.cacheRead + s.cacheWrite else 0L
+            val hitPct = if (s != null && denom > 0L) ((s.cacheRead * 100.0) / denom).roundToInt().coerceIn(0, 100) else null
+            val prov = (l?.provider?.takeIf { it.isNotBlank() } ?: s?.provider.orEmpty())
+            val mdl = (l?.model?.takeIf { it.isNotBlank() } ?: s?.model.orEmpty())
+            ModelLedgerRow(
+                key = k,
+                provider = prov,
+                model = mdl,
+                runCount = l?.runCount ?: 0,
+                medianTokPerSec = l?.medianTokPerSec,
+                medianThinkMs = l?.medianThinkMs,
+                cacheHitPct = hitPct,
+                hasServerUsage = s != null,
+                totalTokens = if (s != null) denom + s.output else 0L,
+            )
+        }
+
+        when (sortKey) {
+            "think" -> merged.sortedWith(
+                compareBy<ModelLedgerRow> { it.medianThinkMs == null }
+                    .thenBy { it.medianThinkMs ?: Long.MAX_VALUE }
+                    .thenByDescending { it.cacheHitPct ?: -1 }
+            )
+            "cache" -> merged.sortedWith(
+                compareByDescending<ModelLedgerRow> { it.cacheHitPct ?: -1 }
+                    .thenByDescending { it.medianTokPerSec ?: -1 }
+                    .thenByDescending { it.totalTokens }
+            )
+            else -> merged.sortedWith(
+                compareByDescending<ModelLedgerRow> { it.medianTokPerSec ?: -1 }
+                    .thenByDescending { it.cacheHitPct ?: -1 }
+                    .thenByDescending { it.totalTokens }
+            )
+        }
+    }
+
+    Column(
+        modifier
+            .padding(horizontal = 22.dp)
+            .navigationBarsPadding()
+    ) {
+        Spacer(Modifier.height(12.dp))
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            listOf("tok" to "按吐字", "think" to "按响应", "cache" to "按缓存").forEach { (k, lbl) ->
+                val active = sortKey == k
+                Text(
+                    lbl,
+                    fontSize = 12.sp,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (active) Color.White else Brand.Muted,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (active) Brand.Ink else Color(0xFFEDF0F7))
+                        .clickable { onSortChange(k) }
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            Text(
+                "近 7 天",
+                fontSize = 11.5.sp,
+                color = Brand.Subtle,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        if (rows.isEmpty() && loading) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = Brand.Navy)
+            }
+        } else if (rows.isEmpty()) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("暂无模型速度与缓存记录", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Brand.InkSoft)
+                    Spacer(Modifier.height(5.dp))
+                    Text(
+                        "正常聊天几轮后会自动沉淀中位吐字与响应数据",
+                        fontSize = 12.sp,
+                        color = Brand.Muted,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+        } else {
+            val listState = rememberLazyListState()
+            LaunchedEffect(sortKey) { listState.scrollToItem(0) }
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                items(rows, key = { it.key }) { r ->
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 11.dp)
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    r.model,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Brand.Ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                val eng = providerShortName(r.provider)
+                                if (eng.isNotBlank()) {
+                                    Text(
+                                        eng,
+                                        fontSize = 11.sp,
+                                        color = Brand.Subtle,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                            Text(
+                                when {
+                                    r.runCount > 0 -> "${r.runCount} 次实测"
+                                    r.hasServerUsage -> "运行端汇总"
+                                    else -> ""
+                                },
+                                style = TextStyle(fontSize = 11.sp, color = Color(0xFF969EB0), fontFeatureSettings = "tnum"),
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            LedgerMetricTile(
+                                label = "中位吐字",
+                                value = r.medianTokPerSec?.let { "约 $it tok/s" } ?: "—",
+                                highlight = sortKey == "tok" && r.medianTokPerSec != null,
+                                modifier = Modifier.weight(1f)
+                            )
+                            LedgerMetricTile(
+                                label = "中位思考",
+                                value = r.medianThinkMs?.let { formatBriefSec(it) } ?: "—",
+                                highlight = sortKey == "think" && r.medianThinkMs != null,
+                                modifier = Modifier.weight(1f)
+                            )
+                            LedgerMetricTile(
+                                label = "7 天缓存",
+                                value = r.cacheHitPct?.let { "$it%" } ?: "—",
+                                highlight = sortKey == "cache" && r.cacheHitPct != null,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                    Box(Modifier.fillMaxWidth().height(0.6.dp).background(Color(0xFFECEFF6)))
+                }
+                item {
+                    Text(
+                        "吐字与思考取自本机近期对话实测中位数；缓存命中率来自运行端近 7 天真实汇总（更新存在短暂延迟）。",
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                        color = Color(0xFF8E96A9),
+                        modifier = Modifier.padding(top = 12.dp, bottom = 18.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LedgerMetricTile(
+    label: String,
+    value: String,
+    highlight: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier
+            .clip(RoundedCornerShape(9.dp))
+            .background(if (highlight) Color(0xFFEEF2FD) else Color(0xFFF6F8FC))
+            .padding(horizontal = 9.dp, vertical = 7.dp)
+    ) {
+        Text(label, fontSize = 10.5.sp, color = Brand.Subtle, maxLines = 1)
+        Spacer(Modifier.height(2.dp))
+        Text(
+            value,
+            style = TextStyle(
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (highlight) Brand.Navy else Brand.InkSoft,
+                fontFeatureSettings = "tnum"
+            ),
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }

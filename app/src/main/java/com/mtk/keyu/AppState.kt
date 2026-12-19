@@ -147,6 +147,7 @@ object AppState {
             thinkingNodes.clear()
             preToolNarrations.clear()
             thinkingSpeeds.clear()
+            thinkingBreakdowns.clear()
             workingStatus.value = null
             unreadCount.intValue = countUnreadSessions(sessions)
             notifyBubble()
@@ -357,6 +358,8 @@ object AppState {
     val thinkingNodes = mutableStateMapOf<String, List<ThinkingNode>>()
     /** 任务完成后估算的连续流式输出速率（约 tok/s；0 表示已核实无达标流式段，避免重复拉取）。 */
     val thinkingSpeeds = mutableStateMapOf<String, Int>()
+    /** 任务完成后拆解的 思考 / 工具 / 吐字 耗时结构（按 taskId 索引）。 */
+    val thinkingBreakdowns = mutableStateMapOf<String, TaskTimingBreakdown>()
     /** 任务在最后一次工具调用前吐出的原始阶段性旁白（按 taskId 索引，供正文/精读抽屉/复制精准剥离拼接前缀）。 */
     val preToolNarrations = mutableStateMapOf<String, List<String>>()
 
@@ -510,6 +513,7 @@ object AppState {
             thinkingNodes.clear()
             preToolNarrations.clear()
             thinkingSpeeds.clear()
+            thinkingBreakdowns.clear()
             meProfile.value = null
             workspaceIssuePrefix.value = ""
             inAppBanner.value = null

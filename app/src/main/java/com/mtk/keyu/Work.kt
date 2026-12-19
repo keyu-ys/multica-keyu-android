@@ -1612,6 +1612,7 @@ object WorkCache {
         val nodes: List<ThinkingNode>,
         val elapsedMs: Long?,
         val tokPerSec: Int? = null,
+        val breakdown: TaskTimingBreakdown? = null,
     )
     private data class FinishedTaskMeta(
         val taskId: String,
@@ -1619,6 +1620,7 @@ object WorkCache {
         val preToolNarrations: List<String>?,
         val elapsedMs: Long?,
         val tokPerSec: Int? = null,
+        val breakdown: TaskTimingBreakdown? = null,
     )
     private val commentThinking = java.util.concurrent.ConcurrentHashMap<String, CommentThinkingInfo>()
     private val commentPreTool = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
@@ -1636,29 +1638,33 @@ object WorkCache {
         elapsedMs: Long?,
         preToolNarrations: List<String>? = null,
         tokPerSec: Int? = null,
+        breakdown: TaskTimingBreakdown? = null,
     ) {
-        if (issueId.isEmpty() || (nodes.isEmpty() && preToolNarrations == null && tokPerSec == null)) return
+        if (issueId.isEmpty() || (nodes.isEmpty() && preToolNarrations == null && tokPerSec == null && breakdown == null)) return
         val key = "$issueId|$agentId"
         val prev = finishedTaskCache[key]
         val mergedNodes = if (nodes.isNotEmpty()) nodes else prev?.nodes.orEmpty()
         val mergedNarrs = preToolNarrations ?: prev?.preToolNarrations
         val mergedElapsed = elapsedMs ?: prev?.elapsedMs
         val mergedSpeed = tokPerSec ?: prev?.tokPerSec
-        finishedTaskCache[key] = FinishedTaskMeta(taskId, mergedNodes, mergedNarrs, mergedElapsed, mergedSpeed)
+        val mergedBreakdown = breakdown ?: prev?.breakdown
+        finishedTaskCache[key] = FinishedTaskMeta(taskId, mergedNodes, mergedNarrs, mergedElapsed, mergedSpeed, mergedBreakdown)
         if (taskId.isNotEmpty()) {
             if (mergedNodes.isNotEmpty()) LocalStore.saveThinking(taskId, mergedNodes)
             if (mergedNarrs != null) LocalStore.savePreToolNarrations(taskId, mergedNarrs)
             if (mergedSpeed != null) LocalStore.saveThinkingSpeed(taskId, mergedSpeed)
+            if (mergedBreakdown != null) LocalStore.saveThinkingBreakdown(taskId, mergedBreakdown)
             // 若新评论已先落地并绑定了该 taskId，异步尾段补拉完成后立即回填
             val boundCommentId = taskToCommentId[taskId]
             if (!boundCommentId.isNullOrEmpty()) {
                 var changed = false
-                if (mergedNodes.isNotEmpty() || mergedSpeed != null) {
+                if (mergedNodes.isNotEmpty() || mergedSpeed != null || mergedBreakdown != null) {
                     val existing = commentThinking[boundCommentId]
                     val nextInfo = CommentThinkingInfo(
                         nodes = if (mergedNodes.isNotEmpty()) mergedNodes else existing?.nodes.orEmpty(),
                         elapsedMs = existing?.elapsedMs ?: mergedElapsed,
                         tokPerSec = mergedSpeed ?: existing?.tokPerSec,
+                        breakdown = mergedBreakdown ?: existing?.breakdown,
                     )
                     if (nextInfo != existing) {
                         commentThinking[boundCommentId] = nextInfo
@@ -1684,8 +1690,8 @@ object WorkCache {
             taskToCommentId[hit.taskId] = comment.id
         }
         var changed = false
-        if ((hit.nodes.isNotEmpty() || hit.tokPerSec != null) && !commentThinking.containsKey(comment.id)) {
-            commentThinking[comment.id] = CommentThinkingInfo(hit.nodes, hit.elapsedMs, hit.tokPerSec)
+        if ((hit.nodes.isNotEmpty() || hit.tokPerSec != null || hit.breakdown != null) && !commentThinking.containsKey(comment.id)) {
+            commentThinking[comment.id] = CommentThinkingInfo(hit.nodes, hit.elapsedMs, hit.tokPerSec, hit.breakdown)
             changed = true
         }
         if (hit.preToolNarrations != null) {
@@ -3130,6 +3136,7 @@ fun IssueScreen(
                             elapsedMs = elapsed,
                             preToolNarrations = extractPreToolNarrations(complete),
                             tokPerSec = extractSettledTokPerSec(complete),
+                            breakdown = extractTaskTimingBreakdown(complete, elapsed),
                         )
                     }
                 } finally {
@@ -6259,11 +6266,12 @@ private fun CommentItem(
                     )
                 }
                 Spacer(Modifier.height(6.dp))
-                if (thinkingSummary != null && (thinkingSummary.nodes.isNotEmpty() || thinkingSummary.tokPerSec != null)) {
+                if (thinkingSummary != null && (thinkingSummary.nodes.isNotEmpty() || thinkingSummary.tokPerSec != null || thinkingSummary.breakdown != null)) {
                     SettledThinkingSummary(
                         nodes = thinkingSummary.nodes,
                         elapsedMs = thinkingSummary.elapsedMs,
                         tokPerSec = thinkingSummary.tokPerSec,
+                        breakdown = thinkingSummary.breakdown,
                     )
                 }
                 quote()

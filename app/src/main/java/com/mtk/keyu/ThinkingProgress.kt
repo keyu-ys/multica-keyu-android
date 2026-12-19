@@ -18,6 +18,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -662,6 +663,79 @@ fun extractSettledTokPerSec(rawMessages: List<TaskMsg>): Int? {
 }
 
 /**
+ * 单次回复的真实耗时三段拆解：
+ * - toolMs：配对的 tool_use → tool_result 执行耗时（不含模型思考）
+ * - genMs：所有 >=2 段连续流式 text/thinking 的输出时长
+ * - thinkMs：其余模型思考与首响等待时间
+ */
+data class TaskTimingBreakdown(
+    val totalMs: Long,
+    val thinkMs: Long,
+    val toolMs: Long,
+    val genMs: Long,
+    val tokPerSec: Int? = null,
+)
+
+fun extractTaskTimingBreakdown(
+    rawMessages: List<TaskMsg>,
+    totalElapsedMs: Long?,
+): TaskTimingBreakdown? {
+    if (rawMessages.isEmpty()) return null
+    val sorted = rawMessages.sortedBy { it.seq }
+    val validStamps = sorted.mapNotNull { parseEpochMs(it.createdAt) }
+    val firstMs = validStamps.minOrNull()
+    val lastMs = validStamps.maxOrNull()
+    val totalMs = totalElapsedMs?.takeIf { it >= 1_000L }
+        ?: if (firstMs != null && lastMs != null && lastMs > firstMs) lastMs - firstMs else 0L
+    if (totalMs < 2_500L) return null
+
+    var toolMs = 0L
+    var pendingToolStart: Long? = null
+    for (m in sorted) {
+        val ts = parseEpochMs(m.createdAt) ?: continue
+        when (m.type) {
+            "tool_use" -> if (pendingToolStart == null) pendingToolStart = ts
+            "tool_result" -> {
+                val start = pendingToolStart
+                if (start != null && ts >= start) {
+                    toolMs += (ts - start)
+                }
+                pendingToolStart = null
+            }
+        }
+    }
+    toolMs = toolMs.coerceIn(0L, totalMs)
+
+    val genMs = extractStreamingSegments(rawMessages)
+        .filter { it.size >= 2 }
+        .sumOf { (it.last().tsMs - it.first().tsMs).coerceAtLeast(0L) }
+        .coerceIn(0L, (totalMs - toolMs).coerceAtLeast(0L))
+
+    val thinkMs = (totalMs - toolMs - genMs).coerceAtLeast(0L)
+    val tokPerSec = extractSettledTokPerSec(rawMessages)
+    return TaskTimingBreakdown(
+        totalMs = totalMs,
+        thinkMs = thinkMs,
+        toolMs = toolMs,
+        genMs = genMs,
+        tokPerSec = tokPerSec,
+    )
+}
+
+internal fun formatBriefSec(ms: Long): String {
+    val safe = ms.coerceAtLeast(0L)
+    return when {
+        safe < 1_000L -> {
+            val tenths = ((safe + 50L) / 100L).coerceAtLeast(1L)
+            "${tenths / 10}.${tenths % 10}s"
+        }
+        safe < 10_000L -> String.format(java.util.Locale.US, "%.1fs", safe / 1000.0)
+        safe < 60_000L -> "${(safe + 500L) / 1000L}s"
+        else -> formatDurationSec(safe / 1000L)
+    }
+}
+
+/**
  * 从原始任务事件流中提炼面向用户的实时阶段摘要：
  * - 不报文件名，聚焦重点变化与阶段切换；
  * - 区分「自己推进」「等外部返回」「长静默等待」「正在整理回复」；
@@ -1069,12 +1143,10 @@ fun LiveThinkingBlock(
     var smoothedTps by remember(pendingTask?.taskId) { mutableIntStateOf(0) }
     LaunchedEffect(digest.liveTokPerSec, liveSpeedActive) {
         val raw = digest.liveTokPerSec
-        smoothedTps = if (!liveSpeedActive || raw == null) {
-            0
-        } else if (smoothedTps <= 0) {
-            raw
-        } else {
-            kotlin.math.round(smoothedTps * 0.6 + raw * 0.4).toInt()
+        smoothedTps = when {
+            !liveSpeedActive || raw == null -> 0
+            smoothedTps <= 0 -> raw
+            else -> kotlin.math.round(smoothedTps * 0.6 + raw * 0.4).toInt()
         }
     }
     val label = when {
@@ -1413,17 +1485,19 @@ private fun LiveStatusRing(
     }
 }
 
-/** 已完成回复上方的极简可折叠思考节点条（默认收起成一行）。 */
+/** 已完成回复上方的极简可折叠思考节点条（默认收起成一行；展开后可选展示耗时三段拆解）。 */
 @Composable
 fun SettledThinkingSummary(
     nodes: List<ThinkingNode>,
     elapsedMs: Long?,
     tokPerSec: Int? = null,
+    breakdown: TaskTimingBreakdown? = null,
+    baselineThinkMs: Long? = null,
 ) {
-    val validSpeed = tokPerSec?.takeIf { it > 0 }
-    if (nodes.isEmpty() && validSpeed == null) return
-    val expandable = nodes.isNotEmpty()
-    var expanded by remember(nodes.size) { mutableStateOf(false) }
+    val validSpeed = tokPerSec?.takeIf { it > 0 } ?: breakdown?.tokPerSec?.takeIf { it > 0 }
+    if (nodes.isEmpty() && validSpeed == null && breakdown == null) return
+    val expandable = nodes.isNotEmpty() || breakdown != null
+    var expanded by remember(nodes.size, breakdown != null) { mutableStateOf(false) }
 
     Column(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
         Row(
@@ -1460,15 +1534,118 @@ fun SettledThinkingSummary(
 
         if (expandable) {
             AnimatedVisibility(visible = expanded) {
-                Box(Modifier.padding(top = 6.dp, bottom = 2.dp)) {
-                    ThinkingMilestoneRail(
-                        nodes = nodes,
-                        isLive = false,
-                        activeDotAlpha = 1f,
-                        maxVisibleLive = 6
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp, bottom = 2.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (breakdown != null) {
+                        TimingBreakdownStrip(
+                            breakdown = breakdown,
+                            baselineThinkMs = baselineThinkMs,
+                        )
+                    }
+                    if (nodes.isNotEmpty()) {
+                        ThinkingMilestoneRail(
+                            nodes = nodes,
+                            isLive = false,
+                            activeDotAlpha = 1f,
+                            maxVisibleLive = 6
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TimingBreakdownStrip(
+    breakdown: TaskTimingBreakdown,
+    baselineThinkMs: Long?,
+) {
+    val total = breakdown.totalMs.coerceAtLeast(1L)
+    val thinkColor = Color(0xFF94A3C8)
+    val toolColor = Color(0xFFCBD2DF)
+    val genColor = Color(0xFF3B52A8)
+
+    val parts = buildList {
+        if (breakdown.thinkMs >= 100L) add(Triple("思考", breakdown.thinkMs, thinkColor))
+        if (breakdown.toolMs >= 100L) add(Triple("工具", breakdown.toolMs, toolColor))
+        if (breakdown.genMs >= 100L) add(Triple("吐字", breakdown.genMs, genColor))
+    }
+    if (parts.isEmpty()) return
+
+    val diag: Pair<String, Color>? = when {
+        breakdown.toolMs >= 3_000L && breakdown.toolMs * 100L >= total * 55L ->
+            "耗时主要在工具执行，模型本身响应正常" to Brand.Muted
+        baselineThinkMs != null && baselineThinkMs >= 1_000L &&
+            breakdown.thinkMs >= (baselineThinkMs * 2.5).toLong() && breakdown.thinkMs >= 8_000L ->
+            "本次思考等待 ${formatBriefSec(breakdown.thinkMs)}，高于近期中位数（${formatBriefSec(baselineThinkMs)}）" to Color(0xFFB45309)
+        breakdown.thinkMs >= 10_000L && breakdown.thinkMs * 100L >= total * 70L ->
+            "主要耗时在思考与首响等待（可能排队或缓存重建）" to Brand.IndigoSoft
+        else -> null
+    }
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(Color(0xFFF7F8FC), RoundedCornerShape(10.dp))
+            .border(0.75.dp, Color(0xFFECEFF5), RoundedCornerShape(10.dp))
+            .padding(horizontal = 11.dp, vertical = 9.dp)
+    ) {
+        Row(
+            Modifier.fillMaxWidth().height(3.5.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            parts.forEach { (_, ms, color) ->
+                val weightVal = (ms.toFloat() / total.toFloat()).coerceAtLeast(0.05f)
+                Box(
+                    Modifier
+                        .weight(weightVal)
+                        .fillMaxHeight()
+                        .background(color, RoundedCornerShape(2.dp))
+                )
+            }
+        }
+        Spacer(Modifier.height(7.dp))
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            parts.forEach { (label, ms, color) ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Box(Modifier.size(6.dp).background(color, CircleShape))
+                    Text(
+                        "$label ${formatBriefSec(ms)}",
+                        style = TextStyle(
+                            fontSize = 11.5.sp,
+                            color = Brand.Muted,
+                            fontWeight = FontWeight.Medium,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
+        }
+        if (diag != null) {
+            Spacer(Modifier.height(6.dp))
+            Box(Modifier.fillMaxWidth().height(0.5.dp).background(Color(0xFFEAEFF7)))
+            Spacer(Modifier.height(5.dp))
+            Text(
+                diag.first,
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp,
+                color = diag.second,
+                fontWeight = FontWeight.Medium,
+            )
         }
     }
 }

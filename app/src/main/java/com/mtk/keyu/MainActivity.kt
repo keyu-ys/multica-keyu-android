@@ -1625,6 +1625,30 @@ fun ChatHome(
                                         val spd = extractSettledTokPerSec(complete)
                                         AppState.thinkingSpeeds[doneId] = spd ?: 0
                                         io { LocalStore.saveThinkingSpeed(doneId, spd) }
+                                        val elapsedForBd = merged.lastOrNull { it.taskId == doneId }?.elapsedMs
+                                            ?: parseEpochMs(complete.firstOrNull()?.createdAt)?.let { (System.currentTimeMillis() - it).coerceAtLeast(0L) }
+                                        val bd = extractTaskTimingBreakdown(complete, elapsedForBd)
+                                        if (bd != null) {
+                                            AppState.thinkingBreakdowns[doneId] = bd
+                                            io { LocalStore.saveThinkingBreakdown(doneId, bd) }
+                                            val ag = AppState.agent(agentId)
+                                            if (ag != null && ag.model.isNotBlank()) {
+                                                val prov = AppState.runtime(ag.runtimeId)?.provider.orEmpty()
+                                                io {
+                                                    LocalStore.recordModelPerfSample(
+                                                        LocalStore.ModelPerfSample(
+                                                            taskId = doneId,
+                                                            provider = prov,
+                                                            model = ag.model,
+                                                            tokPerSec = bd.tokPerSec ?: 0,
+                                                            thinkMs = bd.thinkMs,
+                                                            totalMs = bd.totalMs,
+                                                            recordedAtMs = System.currentTimeMillis(),
+                                                        )
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
                                 } finally {
                                     loadingThinkingIds.remove(doneId)
@@ -1649,6 +1673,10 @@ fun ChatHome(
                     latestTid !in AppState.thinkingSpeeds &&
                     (latestAssistant.elapsedMs ?: 0L) >= 1500L &&
                     latestTid !in attemptedPreToolIds
+                val needLatestBreakdown = latestTid != null &&
+                    latestTid !in AppState.thinkingBreakdowns &&
+                    (latestAssistant.elapsedMs ?: 0L) >= 2500L &&
+                    latestTid !in attemptedPreToolIds
                 val backfillTargets = merged.asReversed()
                     .filter {
                         it.role == "assistant" && !it.failed &&
@@ -1661,7 +1689,7 @@ fun ChatHome(
                         val needPre = tid !in AppState.preToolNarrations &&
                             tid !in attemptedPreToolIds &&
                             ((msgItem.elapsedMs ?: 0L) >= 1500L || msgItem.elapsedMs == null || looksLikeLeadingProgress(msgItem.content))
-                        needPre || (tid == latestTid && (needLatestThinking || needLatestSpeed))
+                        needPre || (tid == latestTid && (needLatestThinking || needLatestSpeed || needLatestBreakdown))
                     }
                     .mapNotNull { msgItem ->
                         val tid = msgItem.taskId!!
@@ -1683,6 +1711,11 @@ fun ChatHome(
                                         AppState.thinkingSpeeds[tid] = it
                                     }
                                 }
+                                if (tid !in AppState.thinkingBreakdowns) {
+                                    io { LocalStore.loadThinkingBreakdown(tid) }.getOrNull()?.let {
+                                        AppState.thinkingBreakdowns[tid] = it
+                                    }
+                                }
                                 val diskNarrs = io { LocalStore.loadPreToolNarrations(tid) }.getOrNull()
                                 if (diskNarrs != null) {
                                     AppState.preToolNarrations[tid] = diskNarrs
@@ -1693,8 +1726,11 @@ fun ChatHome(
                                 val stillNeedSpeed = tid == latestTid &&
                                     tid !in AppState.thinkingSpeeds &&
                                     (msgItem.elapsedMs ?: 0L) >= 1500L
+                                val stillNeedBreakdown = tid == latestTid &&
+                                    tid !in AppState.thinkingBreakdowns &&
+                                    (msgItem.elapsedMs ?: 0L) >= 2500L
                                 val stillNeedPre = tid !in AppState.preToolNarrations
-                                if (stillNeedThinking || stillNeedPre || stillNeedSpeed) {
+                                if (stillNeedThinking || stillNeedPre || stillNeedSpeed || stillNeedBreakdown) {
                                     val historyTaskMsgs = io { api.taskMessages(tid) }.getOrNull()
                                     if (historyTaskMsgs != null) {
                                         if (historyTaskMsgs.isNotEmpty()) {
@@ -1711,6 +1747,29 @@ fun ChatHome(
                                             val spd = extractSettledTokPerSec(historyTaskMsgs)
                                             AppState.thinkingSpeeds[tid] = spd ?: 0
                                             io { LocalStore.saveThinkingSpeed(tid, spd) }
+                                            val bd = extractTaskTimingBreakdown(historyTaskMsgs, msgItem.elapsedMs)
+                                            if (bd != null) {
+                                                AppState.thinkingBreakdowns[tid] = bd
+                                                io { LocalStore.saveThinkingBreakdown(tid, bd) }
+                                                val ag = AppState.agent(agentId)
+                                                if (ag != null && ag.model.isNotBlank()) {
+                                                    val prov = AppState.runtime(ag.runtimeId)?.provider.orEmpty()
+                                                    val recAt = parseEpochMs(msgItem.createdAt) ?: System.currentTimeMillis()
+                                                    io {
+                                                        LocalStore.recordModelPerfSample(
+                                                            LocalStore.ModelPerfSample(
+                                                                taskId = tid,
+                                                                provider = prov,
+                                                                model = ag.model,
+                                                                tokPerSec = bd.tokPerSec ?: 0,
+                                                                thinkMs = bd.thinkMs,
+                                                                totalMs = bd.totalMs,
+                                                                recordedAtMs = recAt,
+                                                            )
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         } else {
                                             attemptedPreToolIds.add(tid)
                                         }
@@ -2504,6 +2563,7 @@ fun ChatHome(
                                         api = api,
                                         m = m,
                                         isLatestAssistant = m.id == lastAssistantId,
+                                        modelName = currentAgent?.model.orEmpty(),
                                         onShare = if (m.role != "user" && !m.isWakeupRow) { { dismissKeyboard(); shareCollabReq = true to m } } else null,
                                         onLongPress = if (m.role == "user" && !m.isWakeupRow) { { dismissKeyboard(); msgMenu = m } } else null,
                                         smartDigest = AppState.smartDigestEnabled.value,
@@ -2839,6 +2899,92 @@ fun ChatHome(
                             }
                         }
                     )
+                }
+
+                // 老会话缓存过期轻提醒：长对话 + 静默超 45 分钟 + 空草稿时淡出，一键同智能体开新会话，输入即隐去
+                val dismissedStaleSids = remember { mutableStateMapOf<String, Boolean>() }
+                val staleHintInfo = remember(
+                    sessionId,
+                    msgs,
+                    waiting,
+                    loadingSession,
+                    queuedTasks.size,
+                    input,
+                    images.size,
+                    dismissedStaleSids[sessionId],
+                ) {
+                    if (sessionId.isEmpty() || waiting || loadingSession || queuedTasks.isNotEmpty() ||
+                        input.isNotBlank() || images.isNotEmpty() || dismissedStaleSids[sessionId] == true
+                    ) {
+                        null
+                    } else {
+                        val turns = msgs.count { it.role == "user" }
+                        val lastTs = msgs.lastOrNull()?.createdAt?.let { parseEpochMs(it) }
+                        if ((turns < 16 && msgs.size < 30) || lastTs == null) {
+                            null
+                        } else {
+                            val idleMin = (System.currentTimeMillis() - lastTs) / 60_000L
+                            if (idleMin < 45L) null
+                            else {
+                                val idleLabel = when {
+                                    idleMin < 60L -> "${idleMin} 分钟"
+                                    idleMin < 120L -> "超 1 小时"
+                                    idleMin < 1440L -> "${idleMin / 60L} 小时"
+                                    else -> "${idleMin / 1440L} 天"
+                                }
+                                turns to idleLabel
+                            }
+                        }
+                    }
+                }
+                AnimatedVisibility(
+                    visible = staleHintInfo != null,
+                    enter = fadeIn(tween(180)),
+                    exit = fadeOut(tween(140)),
+                ) {
+                    val info = staleHintInfo ?: return@AnimatedVisibility
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 4.dp)
+                            .background(Color(0xFFF5F7FB), RoundedCornerShape(12.dp))
+                            .border(0.75.dp, Brand.Border, RoundedCornerShape(12.dp))
+                            .padding(start = 12.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            "已聊 ${info.first} 轮且间隔 ${info.second}，缓存可能已过期",
+                            fontSize = 11.5.sp,
+                            color = Brand.Muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            "新开",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Brand.Navy,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(7.dp))
+                                .clickable {
+                                    dismissedStaleSids[sessionId] = true
+                                    resetCurrentSessionToNewChat(preserveDraft = false)
+                                }
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = "关闭提醒",
+                            tint = Brand.Subtle,
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .clickable { dismissedStaleSids[sessionId] = true }
+                                .padding(4.dp),
+                        )
+                    }
                 }
 
                 // 底部输入胶囊 + 专属微条统一热区：
@@ -4285,6 +4431,7 @@ fun MessageRow(
     api: Api,
     m: Msg,
     isLatestAssistant: Boolean = true,
+    modelName: String = "",
     onShare: (() -> Unit)? = null,
     onLongPress: (() -> Unit)? = null,
     smartDigest: Boolean = false,
@@ -4398,8 +4545,19 @@ fun MessageRow(
             }
             val cachedSpeed = remember(m.taskId) { m.taskId?.let { LocalStore.loadThinkingSpeed(it) } }
             val settledTokPerSec = (m.taskId?.let { AppState.thinkingSpeeds[it] } ?: cachedSpeed)?.takeIf { it > 0 }
-            if (nodes.isNotEmpty() || settledTokPerSec != null) {
-                SettledThinkingSummary(nodes = nodes, elapsedMs = m.elapsedMs, tokPerSec = settledTokPerSec)
+            val cachedBreakdown = remember(m.taskId) { m.taskId?.let { LocalStore.loadThinkingBreakdown(it) } }
+            val breakdown = m.taskId?.let { AppState.thinkingBreakdowns[it] } ?: cachedBreakdown
+            val baselineThinkMs = remember(modelName, breakdown) {
+                if (modelName.isNotBlank() && breakdown != null) LocalStore.medianThinkMsForModel(modelName) else null
+            }
+            if (nodes.isNotEmpty() || settledTokPerSec != null || breakdown != null) {
+                SettledThinkingSummary(
+                    nodes = nodes,
+                    elapsedMs = m.elapsedMs,
+                    tokPerSec = settledTokPerSec,
+                    breakdown = breakdown,
+                    baselineThinkMs = baselineThinkMs,
+                )
             }
             if (m.failed) {
                 Text("处理失败", color = Brand.Danger, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(bottom = 4.dp))

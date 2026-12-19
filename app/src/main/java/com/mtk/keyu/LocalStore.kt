@@ -72,6 +72,7 @@ object LocalStore {
     private val thinkingMem = java.util.concurrent.ConcurrentHashMap<String, List<ThinkingNode>>()
     private val preToolMem = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
     private val tokSpeedMem = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val breakdownMem = java.util.concurrent.ConcurrentHashMap<String, TaskTimingBreakdown>()
     private const val THINKING_KEEP = 160
 
     private fun thinkingPrefs() = appCtx?.getSharedPreferences("thinking_cache", Context.MODE_PRIVATE)
@@ -129,6 +130,156 @@ object LocalStore {
         e.apply()
     }
 
+    fun loadThinkingBreakdown(taskId: String): TaskTimingBreakdown? {
+        if (taskId.isEmpty()) return null
+        breakdownMem[taskId]?.let { return it }
+        val raw = thinkingPrefs()?.getString("b1_$taskId", null) ?: return null
+        val b = runCatching {
+            val o = org.json.JSONObject(raw)
+            TaskTimingBreakdown(
+                totalMs = o.optLong("tot", 0L),
+                thinkMs = o.optLong("th", 0L),
+                toolMs = o.optLong("tl", 0L),
+                genMs = o.optLong("gn", 0L),
+                tokPerSec = o.optInt("sp", 0).takeIf { it > 0 },
+            )
+        }.getOrNull()?.takeIf { it.totalMs > 0L } ?: return null
+        breakdownMem[taskId] = b
+        return b
+    }
+
+    fun saveThinkingBreakdown(taskId: String, breakdown: TaskTimingBreakdown?) {
+        if (taskId.isEmpty() || breakdown == null || breakdown.totalMs <= 0L) return
+        if (breakdownMem[taskId] == breakdown) return
+        breakdownMem[taskId] = breakdown
+        val p = thinkingPrefs() ?: return
+        val o = org.json.JSONObject()
+            .put("tot", breakdown.totalMs)
+            .put("th", breakdown.thinkMs)
+            .put("tl", breakdown.toolMs)
+            .put("gn", breakdown.genMs)
+            .put("sp", breakdown.tokPerSec ?: 0)
+        val e = p.edit()
+            .putString("b1_$taskId", o.toString())
+            .putLong("ts_$taskId", System.currentTimeMillis())
+        trimThinkingPrefs(p, e, taskId)
+        e.apply()
+    }
+
+    // ---------------- 近 7 天模型体感账本（本机实测中位吐字 / 中位思考） ----------------
+    data class ModelPerfSample(
+        val taskId: String,
+        val provider: String,
+        val model: String,
+        val tokPerSec: Int,
+        val thinkMs: Long,
+        val totalMs: Long,
+        val recordedAtMs: Long,
+    )
+
+    data class ModelPerfSummary(
+        val provider: String,
+        val model: String,
+        val runCount: Int,
+        val medianTokPerSec: Int?,
+        val medianThinkMs: Long?,
+    )
+
+    private fun perfPrefs() = appCtx?.getSharedPreferences("model_perf_ledger", Context.MODE_PRIVATE)
+    private val perfLock = Any()
+
+    private fun readPerfSamplesUnsafe(p: android.content.SharedPreferences): MutableList<ModelPerfSample> {
+        val raw = p.getString("samples_v1", null) ?: return mutableListOf()
+        return runCatching {
+            val arr = org.json.JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val tid = o.optString("id")
+                val model = o.optString("m")
+                if (tid.isEmpty() || model.isEmpty()) return@mapNotNull null
+                ModelPerfSample(
+                    taskId = tid,
+                    provider = o.optString("p"),
+                    model = model,
+                    tokPerSec = o.optInt("sp", 0),
+                    thinkMs = o.optLong("th", 0L),
+                    totalMs = o.optLong("tot", 0L),
+                    recordedAtMs = o.optLong("at", 0L),
+                )
+            }.toMutableList()
+        }.getOrDefault(mutableListOf())
+    }
+
+    fun recordModelPerfSample(sample: ModelPerfSample) {
+        if (sample.taskId.isEmpty() || sample.model.isBlank()) return
+        val p = perfPrefs() ?: return
+        val cutoff = System.currentTimeMillis() - 7L * 86_400_000L
+        synchronized(perfLock) {
+            val list = readPerfSamplesUnsafe(p)
+                .filter { it.recordedAtMs >= cutoff && it.taskId != sample.taskId }
+                .toMutableList()
+            list.add(sample)
+            val kept = if (list.size > 200) list.takeLast(200) else list
+            val arr = org.json.JSONArray()
+            kept.forEach {
+                arr.put(
+                    org.json.JSONObject()
+                        .put("id", it.taskId)
+                        .put("p", it.provider)
+                        .put("m", it.model)
+                        .put("sp", it.tokPerSec)
+                        .put("th", it.thinkMs)
+                        .put("tot", it.totalMs)
+                        .put("at", it.recordedAtMs)
+                )
+            }
+            p.edit().putString("samples_v1", arr.toString()).apply()
+        }
+    }
+
+    private fun medianLong(values: List<Long>): Long? {
+        if (values.isEmpty()) return null
+        val s = values.sorted()
+        val mid = s.size / 2
+        return if (s.size % 2 == 1) s[mid] else (s[mid - 1] + s[mid]) / 2L
+    }
+
+    fun loadModelPerfSummaries(days: Int = 7): List<ModelPerfSummary> {
+        val p = perfPrefs() ?: return emptyList()
+        val cutoff = System.currentTimeMillis() - days.coerceIn(1, 30) * 86_400_000L
+        val samples = synchronized(perfLock) {
+            readPerfSamplesUnsafe(p).filter { it.recordedAtMs >= cutoff }
+        }
+        return samples
+            .groupBy { "${it.provider.trim().lowercase()}|${it.model.trim().lowercase()}" }
+            .values
+            .map { group ->
+                val rep = group.last()
+                val speeds = group.mapNotNull { it.tokPerSec.takeIf { v -> v > 0 }?.toLong() }
+                val thinks = group.mapNotNull { it.thinkMs.takeIf { v -> v >= 200L } }
+                ModelPerfSummary(
+                    provider = rep.provider,
+                    model = rep.model,
+                    runCount = group.size,
+                    medianTokPerSec = medianLong(speeds)?.toInt(),
+                    medianThinkMs = medianLong(thinks),
+                )
+            }
+    }
+
+    fun medianThinkMsForModel(model: String, days: Int = 7): Long? {
+        val key = model.trim().lowercase()
+        if (key.isEmpty()) return null
+        val p = perfPrefs() ?: return null
+        val cutoff = System.currentTimeMillis() - days.coerceIn(1, 30) * 86_400_000L
+        val thinks = synchronized(perfLock) {
+            readPerfSamplesUnsafe(p)
+                .filter { it.recordedAtMs >= cutoff && it.model.trim().lowercase() == key && it.thinkMs >= 200L }
+                .map { it.thinkMs }
+        }
+        return if (thinks.size >= 3) medianLong(thinks) else null
+    }
+
     private fun trimThinkingPrefs(p: android.content.SharedPreferences, e: android.content.SharedPreferences.Editor, keepTaskId: String) {
         val stamps = p.all.filterKeys { it.startsWith("ts_") }
         if (stamps.size >= THINKING_KEEP) {
@@ -138,10 +289,11 @@ object LocalStore {
                 .forEach {
                     val id = it.key.removePrefix("ts_")
                     if (id != keepTaskId) {
-                        e.remove("ts_$id").remove("t_$id").remove("t2_$id").remove("p_$id").remove("p2_$id").remove("p3_$id").remove("s1_$id")
+                        e.remove("ts_$id").remove("t_$id").remove("t2_$id").remove("p_$id").remove("p2_$id").remove("p3_$id").remove("s1_$id").remove("b1_$id")
                         thinkingMem.remove(id)
                         preToolMem.remove(id)
                         tokSpeedMem.remove(id)
+                        breakdownMem.remove(id)
                     }
                 }
         }
